@@ -1,0 +1,6 @@
+# WiFi name and password (copy wifi_config.example.h)
+wifi_config.h
+# recordings
+data/
+host/settings.json
+__pycache__/

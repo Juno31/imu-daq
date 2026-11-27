@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spine View</title>
+<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/spine.css">
+<script>/* ?embed: only the 3D rendering (used inside the main GUI) */ if (new URLSearchParams(location.search).has("embed")) document.documentElement.classList.add("embed");</script>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="logo">◆</span> Spine view</div>
+  <div class="chip" id="connChip"><span class="dot" id="connDot"></span><span id="connText">Connecting…</span></div>
+  <div class="badge" id="stateBadge">—</div>
+  <div class="spacer"></div>
+  <div class="chip mono" id="calChip">not calibrated</div>
+  <a class="chip linkchip" href="/" title="Connection, session and recording">← IMU Wireless</a>
+</header>
+
+<main class="spine-layout">
+  <aside class="side">
+    <section class="card">
+      <h2>Sensor placement</h2>
+      <div class="grid2" id="mapGrid"></div>
+      <p class="hint">Mount each IMU flat on the spinous process. Board orientation does not matter: calibration finds it.</p>
+    </section>
+
+    <section class="card">
+      <h2>Calibration</h2>
+      <ol class="steps">
+        <li id="stepN"><b>Neutral.</b> Subject stands upright, arms relaxed, looking ahead. Hold still.
+          <button class="btn" id="btnNeutral">Capture neutral (3 s)</button></li>
+        <li id="stepF"><b>Flexion axis.</b> Slowly bend forward about 40–60° and come back up.
+          <button class="btn" id="btnFlex">Capture bend (6 s)</button></li>
+      </ol>
+      <div class="calmsg" id="calMsg">Do step 1, then step 2.</div>
+      <p class="hint">Recalibrate after an IMU restart or a board reset: the sensors' heading reference restarts with them.</p>
+    </section>
+
+    <section class="card">
+      <h2>Model</h2>
+      <label class="row">Participant height
+        <input type="number" id="heightCm" min="100" max="230" step="0.5" placeholder="180" style="width:80px"> cm
+        <span class="mono" id="scaleV">×1.00</span></label>
+      <p class="hint">Uniform scaling: height ÷ 180 cm (Gait2392 generic subject), same in X, Y and Z. Saved with the spine calibration.</p>
+      <label class="row"><input type="checkbox" id="showRibs" checked> Ribs</label>
+      <label class="row"><input type="checkbox" id="showTrail"> <span data-seg="up">T6</span> path trail</label>
+      <div class="btnrow">
+        <button class="btn ghost" data-view="side">Side</button>
+        <button class="btn ghost" data-view="front">Front</button>
+        <button class="btn ghost" data-view="back">Back</button>
+        <button class="btn ghost" data-view="iso">3/4</button>
+      </div>
+    </section>
+  </aside>
+
+  <section class="stage card">
+    <div id="three" class="three"></div>
+    <div class="overlay" id="overlay">Loading 3D…</div>
+    <div class="calgate hidden" id="calGate" role="status">
+      <div class="cg-icon">◎</div>
+      <b id="calGateTitle">Static calibration not done</b>
+      <p id="calGateText">The spine model is shown once the participant's neutral posture and body axes are known.</p>
+      <ol class="cg-steps">
+        <li id="cgStill"><span>a</span>Still hold <kbd>C</kbd></li>
+        <li id="cgBend"><span>b</span>Forward bend <kbd>B</kbd></li>
+      </ol>
+      <p class="cg-where" id="calGateWhere">Step 4 · Calibration in IMU Wireless</p>
+    </div>
+  </section>
+
+  <aside class="side">
+    <section class="card">
+      <h2><span data-seg="up">T6</span> relative to <span data-seg="lo">T11</span> <span class="sub">(thoracic)</span></h2>
+      <div class="angles" id="angRel"></div>
+    </section>
+    <section class="card">
+      <h2><span data-seg="lo">T11</span> relative to standing <span class="sub">(trunk, incl. pelvis)</span></h2>
+      <div class="angles" id="angT11"></div>
+    </section>
+    <section class="card">
+      <h2><span data-seg="up">T6</span> relative to standing</h2>
+      <div class="angles" id="angT6"></div>
+    </section>
+    <section class="card">
+      <h2><span data-seg="up">T6</span>–<span data-seg="lo">T11</span>, last 10 s</h2>
+      <canvas id="plot" class="splot" height="160"></canvas>
+      <div class="legend"><span class="lg flex">Flexion +fwd</span><span class="lg lat">Lat. bend +left</span><span class="lg axi">Axial rot +left</span></div>
+    </section>
+  </aside>
+</main>
+
+<script src="/static/stream.js"></script>
+<script type="module" src="/static/spine.js"></script>
+</body>
+</html>

@@ -17,6 +17,9 @@ data packet (TX1 → P0.0) and a SYNC pulse (pin 2 → AI31), so IMU and EMG sha
 
 The older two-IMU XIAO ESP32 setup (`firmware/imu_daq`) is still supported; its pins are in that sketch's header.
 
+**IMU-only, wireless:** [imu_wireless/](imu_wireless/README.md) is a separate GUI for the six-IMU set without the DAQ and EMG.
+It uses a Teensy 4.1 that logs to SD and a XIAO ESP32-S3 WiFi bridge for live plots and Start/Stop.
+
 ## Install (Windows)
 
 1. **Get the code:** `git clone https://github.com/Juno31/imu-daq.git` (or *Code → Download ZIP*).

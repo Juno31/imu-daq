@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Review · IMU Wireless</title>
+<link rel="icon" href="/favicon.ico">
+<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/wl.css">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="logo">◆</span> IMU Wireless · Review</div>
+  <div class="chip mono" id="rvName">no recording open</div>
+  <div class="spacer"></div>
+  <a class="chip linkchip" href="/#record">← Record</a>
+</header>
+
+<main class="rvlayout">
+  <aside class="card">
+    <div class="cardhead"><h2>Recordings</h2><input id="rvFilter" placeholder="filter" spellcheck="false" style="width:120px"></div>
+    <div class="rvlist" id="rvList"><div class="empty">Loading…</div></div>
+  </aside>
+
+  <section class="card">
+    <div class="metaline" id="rvMeta"><span class="hint">Pick a recording on the left.</span></div>
+    <div class="transportbar">
+      <button class="btn small" id="rvPlay" disabled>▶ Play</button>
+      <select id="rvSpeed" style="width:auto"><option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+      <input type="range" id="rvTime" min="0" max="1000" value="0" disabled>
+      <span class="mono" id="rvClock">0.00 s</span>
+    </div>
+    <div class="rvplots">
+      <div class="rvplot"><span class="ttl" id="ttlSpine">Spine angles</span><canvas id="cvSpine"></canvas></div>
+      <div class="rvplot"><span class="ttl">IMU <select id="rvImu" style="width:auto;padding:2px 6px;font-size:12px"></select>
+        roll / pitch / yaw from the first frame</span><canvas id="cvImu"></canvas></div>
+      <div class="rvplot"><span class="ttl">Data quality: frames from the link (blue) and filled from SD (orange); IMUs without data (red)</span><canvas id="cvQual" style="height:70px"></canvas></div>
+    </div>
+    <p class="legend"><i style="background:var(--roll)"></i>flexion / roll <i style="background:var(--pitch)"></i>lateral / pitch <i style="background:var(--yaw)"></i>axial / yaw · markers are dashed lines · click a plot to jump</p>
+    <div class="frow end"><button class="btn small ghost" id="rvOpen" disabled>Open folder</button></div>
+  </section>
+
+  <section class="card rvspine">
+    <div class="cardhead"><h2>Spine replay</h2>
+      <select id="rvView" style="width:auto"><option value="side">side</option><option value="front">front</option><option value="back">back</option><option value="iso">3/4</option></select></div>
+    <div class="stage3d" id="rvStage"><div class="gate" id="rvGate">Open a recording.</div></div>
+    <p class="hint" id="rvCalSrc"></p>
+  </section>
+</main>
+
+<script type="module" src="/static/review.js"></script>
+</body>
+</html>

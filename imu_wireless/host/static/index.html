@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IMU Wireless</title>
+<link rel="icon" href="/favicon.ico">
+<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/wl.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="logo">◆</span> IMU Wireless</div>
+  <div class="chip" id="connChip" title="Link to the board"><span class="dot" id="connDot"></span><span id="connText">Connecting to the server…</span></div>
+  <div class="chip mono hidden" id="rssiChip" title="WiFi signal at the bridge"></div>
+  <div class="chip mono" id="rateChip" title="Frames per second arriving at the PC">— Hz</div>
+  <div class="badge" id="stateBadge">—</div>
+  <div class="spacer"></div>
+  <a class="chip linkchip" href="/spine" target="_blank" title="Full spine view in a new tab">Spine view ↗</a>
+  <a class="chip linkchip" href="/review">Review</a>
+  <button class="chip linkchip" id="helpBtn" title="Keyboard shortcuts (?)">?</button>
+</header>
+
+<nav class="flow" id="flow">
+  <a href="#connect" data-v="connect"><span class="fn">1</span>Connect</a><i>›</i>
+  <a href="#session" data-v="session"><span class="fn">2</span>Session</a><i>›</i>
+  <a href="#participant" data-v="participant"><span class="fn">3</span>Participant</a><i>›</i>
+  <a href="#cal" data-v="cal"><span class="fn">4</span>Calibration</a><i>›</i>
+  <a href="#record" data-v="record"><span class="fn">5</span>Record</a><i>›</i>
+  <a href="/review"><span class="fn">6</span>Review</a>
+  <span class="spacer"></span>
+  <span class="flowsub mono" id="who">—</span>
+</nav>
+
+<div id="banners"></div>
+
+<!-- ================= 1 · Connect ================= -->
+<section class="view" id="v-connect">
+  <div class="cols3">
+    <div class="card">
+      <div class="cardhead"><h2>Board</h2><span class="hint" id="linkNote"></span></div>
+      <h3>WiFi bridges found</h3>
+      <div id="wifiList" class="blist"><div class="empty">Looking for bridges…</div></div>
+      <p class="hint" id="beaconHint"></p>
+      <div class="frow">
+        <input id="addr" class="mono" placeholder="192.168.4.1 or imu-wifi.local" spellcheck="false">
+        <button class="btn" id="connWifi">Connect WiFi</button>
+      </div>
+      <h3>USB cable (Teensy)</h3>
+      <div class="frow">
+        <select id="usbPort"></select>
+        <button class="btn" id="connUsb">Connect USB</button>
+      </div>
+      <div class="frow end"><button class="btn ghost" id="disconnect">Disconnect</button></div>
+    </div>
+
+    <div class="card">
+      <div class="cardhead"><h2>Link and board</h2>
+        <span><button class="btn small" id="cmdRestart" title="Restart the IMUs (r)">Restart IMUs</button>
+        <button class="btn small ghost" id="cmdStatus" title="Pod status lines in the log (s)">Status</button></span></div>
+      <table class="kv mono" id="linkTable"></table>
+      <h3>Options</h3>
+      <label class="tgl"><input type="checkbox" id="optFill"> After a recording with missing frames, fetch the SD copy and fill the gaps</label>
+      <label class="tgl"><input type="checkbox" id="optAuto"> Reconnect to the last WiFi board when the server starts</label>
+    </div>
+
+    <div class="card">
+      <div class="cardhead"><h2>IMUs</h2><span class="hint">Mux A (Wire1): T1 T7 T12 · Mux B (Wire): L3 L5 S2</span></div>
+      <table class="podtab mono" id="podTable"></table>
+      <p class="hint">Hz = reports per second at the Teensy (120 expected). Fresh = frames with a new quaternion.</p>
+    </div>
+  </div>
+  <div class="card logcard">
+    <div class="cardhead"><h2>Log</h2><label class="tgl"><input type="checkbox" id="logBoard" checked> board messages</label></div>
+    <div class="log mono" id="log"></div>
+  </div>
+</section>
+
+<!-- ================= 2 · Session ================= -->
+<section class="view hidden" id="v-session">
+  <div class="card formcard">
+    <div class="cardhead"><h2>Session</h2><span class="hint" id="sessSaved"></span></div>
+    <div class="form">
+      <label>Test date<input type="date" id="date"></label>
+      <label>Subject ID<input id="subject" placeholder="sub01" spellcheck="false"></label>
+      <label>Start time<input type="time" id="s_start"></label>
+      <label>Location<input id="s_location" placeholder="SID Lab"></label>
+      <label>Protocol<input id="s_protocol" placeholder="spine ROM v1"></label>
+      <label>IRB no.<input id="s_irb"></label>
+      <label class="wide">Team (names and roles)<input id="s_team" placeholder="Kim (operator), Lee (assistant)"></label>
+      <label class="wide">Notes<textarea id="s_notes" rows="3"></textarea></label>
+    </div>
+    <div class="frow end"><button class="btn start" id="saveSession">Save session</button></div>
+    <p class="hint">Saved as <span class="mono">data/&lt;date&gt;/&lt;subject&gt;/session_info.json</span> and copied into every trial recorded afterwards.</p>
+  </div>
+</section>
+
+<!-- ================= 3 · Participant ================= -->
+<section class="view hidden" id="v-participant">
+  <div class="card formcard">
+    <div class="cardhead"><h2>Participant</h2><span class="hint" id="partSaved"></span></div>
+    <div class="form">
+      <label>Age<input type="number" id="p_age" min="0" max="120"></label>
+      <label>Sex<select id="p_sex"><option value=""></option><option>female</option><option>male</option><option>other</option></select></label>
+      <label>Height (cm)<input type="number" id="p_height" min="50" max="250" step="0.1"></label>
+      <label>Weight (kg)<input type="number" id="p_weight" min="10" max="300" step="0.1"></label>
+      <label>BMI<input id="p_bmi" disabled></label>
+      <label>Dominant side<select id="p_side"><option value=""></option><option>right</option><option>left</option><option>both</option></select></label>
+      <label>Group<input id="p_group" placeholder="healthy / LBP"></label>
+      <label>Back pain now (0–10)<input type="number" id="p_pain" min="0" max="10"></label>
+      <label class="wide">History / exclusion notes<textarea id="p_history" rows="2"></textarea></label>
+      <label class="tgl wide"><input type="checkbox" id="p_consent"> Written consent signed</label>
+    </div>
+    <div class="frow end"><button class="btn start" id="saveParticipant">Save participant</button></div>
+    <p class="hint">The height also scales the spine model (step 4).</p>
+  </div>
+</section>
+
+<!-- ================= 4 · Calibration ================= -->
+<section class="view hidden" id="v-cal">
+  <iframe id="calFrame" class="calframe" title="Spine view and static calibration" data-src="/spine"></iframe>
+</section>
+
+<!-- ================= 5 · Record ================= -->
+<section class="view hidden" id="v-record">
+  <div class="reclayout">
+    <div class="side">
+      <div class="card">
+        <div class="cardhead"><h2>Record</h2><span class="hint mono" id="recWho"></span></div>
+        <div class="form two">
+          <label>Task<input id="task" list="tasks" value="flexion" spellcheck="false"></label>
+          <label>Trial<input type="number" id="trial" min="1" value="1"></label>
+        </div>
+        <datalist id="tasks">
+          <option>static</option><option>flexion</option><option>extension</option><option>lateral_left</option>
+          <option>lateral_right</option><option>rotation_left</option><option>rotation_right</option>
+          <option>sit_to_stand</option><option>lifting</option><option>walking</option>
+        </datalist>
+        <p class="hint mono" id="outPath">—</p>
+        <button class="btn start big" id="recBtn" disabled>Start <kbd class="k">Space</kbd></button>
+        <div class="frow">
+          <input id="markText" placeholder="marker text" spellcheck="false">
+          <button class="btn" id="markBtn" disabled>Marker <kbd>M</kbd></button>
+        </div>
+        <div class="stats">
+          <div><span class="sl">time</span><span class="sv mono" id="stTime">0.0 s</span></div>
+          <div><span class="sl">frames</span><span class="sv mono" id="stFrames">0</span></div>
+          <div><span class="sl">missing</span><span class="sv mono" id="stMissing">0</span></div>
+          <div><span class="sl">markers</span><span class="sv mono" id="stMarkers">0</span></div>
+        </div>
+        <p class="hint mono" id="stSd">SD: —</p>
+      </div>
+      <div class="card">
+        <div class="cardhead"><h2>Recordings</h2><label class="tgl"><input type="checkbox" id="recAll"> all subjects</label></div>
+        <div id="recList" class="reclist"><div class="empty">None yet.</div></div>
+      </div>
+    </div>
+    <div class="main">
+      <div class="card">
+        <div class="cardhead"><h2>Live IMUs</h2>
+          <span class="legend"><i style="background:var(--roll)"></i>roll <i style="background:var(--pitch)"></i>pitch <i style="background:var(--yaw)"></i>yaw
+          <button class="btn small ghost" id="zeroBtn" title="Zero the display (recorded data unchanged)">Zero <kbd>Z</kbd></button></span></div>
+        <div class="imugrid" id="imuGrid"></div>
+      </div>
+    </div>
+    <div class="card spinecard">
+      <div class="cardhead"><h2>Spine</h2><a class="hint" href="#cal">calibrate in step 4</a></div>
+      <iframe id="spineFrame" class="spineframe" title="Spine model" data-src="/spine?embed"></iframe>
+    </div>
+  </div>
+</section>
+
+<div class="keyshelp hidden" id="keys">
+  <div class="card">
+    <h2>Keyboard</h2>
+    <table class="kv">
+      <tr><td><kbd>Space</kbd></td><td>Start / stop recording</td></tr>
+      <tr><td><kbd>M</kbd></td><td>Marker (uses the marker text)</td></tr>
+      <tr><td><kbd>Z</kbd></td><td>Zero the IMU display</td></tr>
+      <tr><td><kbd>1</kbd>–<kbd>5</kbd></td><td>Steps</td></tr>
+      <tr><td><kbd>Esc</kbd></td><td>Leave a text field · close this</td></tr>
+    </table>
+  </div>
+</div>
+<div class="toasts" id="toasts"></div>
+
+<script src="/static/stream.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
