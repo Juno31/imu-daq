@@ -13,12 +13,16 @@ import math
 import threading
 import time
 
-PODS = ["C7", "T3", "T6", "T9", "T11", "L1", "L3", "S1"]
+PODS = ["C7", "T3", "T6", "T9", "T11", "L1", "L3", "S1"]          # senior's brace: A ch0-3, B ch0-3
+PODS6 = ["T1", "T7", "T12", "L3", "L5", "S2"]                     # second set: A ch0-2, B ch0-2
 FRAME_US = 8333
 
 
 class FakeSidlabSerial:
-    def __init__(self, sd=True, missing_pod=None):
+    def __init__(self, sd=True, missing_pod=None, pods=None):
+        self.pods = list(pods or PODS)
+        per = 4 if len(self.pods) == 8 else 3
+        self.where = {q: f"{'AB'[i // per]}{i % per}" for i, q in enumerate(self.pods)}
         self.is_open = True
         self.written = []
         self.sd = sd
@@ -34,7 +38,7 @@ class FakeSidlabSerial:
         self.last_closed, self.last_closed_lines = "", []
         self.last_frame_t = time.perf_counter()
         self._stop = threading.Event()
-        self._emit("# SID Lab Teensy 4.1 spine IMU logger (8 pods, 2 muxes)")
+        self._emit(f"# SID Lab Teensy 4.1 spine IMU logger ({len(self.pods)} pods, 2 muxes)")
         self._scan()
         self.th = threading.Thread(target=self._run, daemon=True)
         self.th.start()
@@ -73,18 +77,19 @@ class FakeSidlabSerial:
     # ---- firmware behaviour ----
     def _scan(self):
         """startPods(): one line per pod, then the column header (as at power-up and after 'r')."""
-        for i, p in enumerate(PODS):
+        for p in self.pods:
+            w = self.where[p]
             if p == self.missing:
-                self._emit(f"# {p}: no BNO086 on mux {'AB'[i // 4]} ch{i % 4}")
+                self._emit(f"# {p}: no BNO086 on mux {w[0]} ch{w[1]} (tried 0x4B, 0x4A)")
             else:
-                self._emit(f"# {p}: OK (mux {'AB'[i // 4]} ch{i % 4}, report every 7 ms)")
+                self._emit(f"# {p}: OK (mux {w[0]} ch{w[1]}, addr 0x4A, report every 7 ms)")
         self._emit("# columns: " + self.header())
 
     def header(self):
         cols = ["F", "frame", "t_us"]
-        for p in PODS:
+        for p in self.pods:
             cols += [f"{p}_ok", f"{p}_fresh", f"{p}_w", f"{p}_x", f"{p}_y", f"{p}_z"]
-        cols += [f"{p}_age_us" for p in PODS]
+        cols += [f"{p}_age_us" for p in self.pods]
         return ",".join(cols)
 
     def _emit(self, line):
@@ -106,7 +111,7 @@ class FakeSidlabSerial:
         elif c == "h":
             self._emit("# columns: " + self.header())
         elif c == "s":
-            for p in PODS:
+            for p in self.pods:
                 ok = int(p != self.missing)
                 self._emit(f"# {p} ok={ok} updates={self.frame * ok} empty_reads=0 fresh_frames={100.0 * ok:.1f}%")
             self._emit(f"# frames={self.frame} late_resyncs=0 I2C_HZ=400000 REPORT_MS=7 (frame {FRAME_US} us)")
@@ -125,12 +130,12 @@ class FakeSidlabSerial:
     def _line(self, fr, t_us):
         parts = ["F", str(fr), str(t_us & 0xFFFFFFFF)]
         ang = 0.3 * math.sin(t_us / 1e6)
-        for i, p in enumerate(PODS):
+        for i, p in enumerate(self.pods):
             ok = p != self.missing
             w, z = math.cos(ang / 2 * (i + 1) / 8), math.sin(ang / 2 * (i + 1) / 8)
             parts += [str(int(ok)), str(int(ok))] + ([f"{w:.5f}", "0.00000", "0.00000", f"{z:.5f}"] if ok else
                                                      ["1.00000", "0.00000", "0.00000", "0.00000"])
-        parts += [str(3600 if p != self.missing else 0) for p in PODS]
+        parts += [str(3600 if p != self.missing else 0) for p in self.pods]
         return ",".join(parts)
 
     def _run(self):
@@ -162,7 +167,7 @@ class FakeSidlabSerial:
                                f"0 buffer overruns, max buffer 1024 bytes")
             if now - stat >= 2.0:
                 stat = now
-                hz = " ".join(f"{p} {0.0 if p == self.missing else 138.2:.1f}" for p in PODS)
+                hz = " ".join(f"{p} {0.0 if p == self.missing else 138.2:.1f}" for p in self.pods)
                 self._emit(f"# Hz: {hz} | I2C err A 0 B 0 | read A 1472 us B 1580 us | bus busy A 80% B 92% | "
                            f"max loop 900 us | late 0")
                 self._emit("# DAQ clock: edges 1234 | missed edges 0 | max frame lag after edge 300 us | "

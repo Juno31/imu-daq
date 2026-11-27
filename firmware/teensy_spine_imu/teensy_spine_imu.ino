@@ -1,10 +1,10 @@
 // =====================================================================
-//  SID Lab spine brace - Teensy 4.1 IMU logger: 8 x BNO086 (game rotation vector) through 2 Qwiic muxes,
+//  SID Lab spine brace - Teensy 4.1 IMU logger: 6 x BNO086/BNO085 (game rotation vector) through 2 muxes,
 //  framed by the NI DAQ clock, recorded to the built-in SD card and streamed over USB.
 //
 //  WIRING
-//   Bus A = Wire1: pin 16 SCL1 (yellow), pin 17 SDA1 (blue) -> Mux A (0x70): ch0 C7, ch1 T3, ch2 T6, ch3 T9
-//   Bus B = Wire : pin 19 SCL  (yellow), pin 18 SDA  (blue) -> Mux B (0x70): ch0 T11, ch1 L1, ch2 L3, ch3 S1
+//   Bus A = Wire1: pin 16 SCL1 (yellow), pin 17 SDA1 (blue) -> Mux A (0x70): ch0 T1, ch1 T7, ch2 T12 (ch3 free)
+//   Bus B = Wire : pin 19 SCL  (yellow), pin 18 SDA  (blue) -> Mux B (0x70): ch0 L3, ch1 L5, ch2 S2 (ch3 free)
 //   Red = 3.3 V, black = GND. BNO086 / SparkFun at 0x4B; Adafruit BNO085 (default 0x4A) also found, per pod (see startPods).
 //   pin 4 <- DAQ frame clock (6363 counter output, 3.3 V logic; divider if 5 V).  Teensy pins are NOT 5 V tolerant.
 //   pin 2 -> SYNC: one pulse per frame, recorded on DAQ terminal 59. Its width carries the frame number (see syncWidth),
@@ -95,8 +95,8 @@ struct Pod {
   uint8_t addr;                        // I2C address this pod answered at (BNO_ADDR or BNO_ADDR_ALT, set in startPods)
 };
 Pod pods[] = {
-  {"C7", &busA, 0}, {"T3", &busA, 1}, {"T6", &busA, 2}, {"T9", &busA, 3},
-  {"T11", &busB, 0}, {"L1", &busB, 1}, {"L3", &busB, 2}, {"S1", &busB, 3},
+  {"T1", &busA, 0}, {"T7", &busA, 1}, {"T12", &busA, 2},      // second set: six IMUs (senior's brace: 8, C7 ... S1)
+  {"L3", &busB, 0}, {"L5", &busB, 1}, {"S2", &busB, 2},
 };
 const int NPODS = sizeof(pods) / sizeof(pods[0]);
 static_assert(NPODS <= 8, "ok/fresh bits in the DAQ packet are one byte");
@@ -121,10 +121,10 @@ IntervalTimer simClock;
 
 // ---------------- IMU data to the DAQ ----------------
 // One binary packet per frame on Serial1 TX (pin 1) -> DAQ digital input P0.0 (terminal 65), so the DAQ records the
-// IMU data with the EMG on one clock (tools/record_daq.py decodes it). 110 bytes, little-endian:
-//   A5 5A | frame u32 | t_us u32 | ok bits u8 | fresh bits u8 | 8 x (w,x,y,z) int16 Q14 | 8 x age_us int32 | Fletcher-16
+// IMU data with the EMG on one clock (tools/record_daq.py decodes it). 12 + 12 x NPODS + 2 bytes (6 pods: 86), little-endian:
+//   A5 5A | frame u32 | t_us u32 | ok bits u8 | fresh bits u8 | NPODS x (w,x,y,z) int16 Q14 | NPODS x age_us int32 | Fletcher-16
 // The first start bit goes out at the frame (with the SYNC pulse), unless an earlier packet is still sending.
-const uint32_t DATA_BAUD = 230400;   // 110 bytes = 4.8 ms per frame: fits 120 Hz (8.3 ms)
+const uint32_t DATA_BAUD = 230400;   // 86 bytes = 3.7 ms per frame (8 pods: 110 bytes, 4.8 ms): fits 120 Hz (8.3 ms)
 static uint8_t dataTxMem[2048];      // ~18 packets: catch-up frames after a stall never block the loop
 uint32_t dataDropped = 0;
 
@@ -334,7 +334,24 @@ inline void wdtFeed() { WDOG3_CNT = 0xB480A602; }
 //  1. read away whatever is queued (start-up messages, or old reports), with the same reader as the main loop
 //  2. send one Set Feature command: game rotation vector every REPORT_MS
 //  3. wait for the first quaternion
+// Adafruit BNO085 (0x4A) often ignores the Set Feature when it is still streaming from before, or right after power-up:
+// if no quaternion comes, startPod soft-resets the pod (SHTP channel 1, command 1), reads away its boot messages and
+// tries once more with a longer wait. A pod that starts on the first try (the senior's BNO086) is never reset.
+bool startPodOnce(Pod& p, uint32_t waitMs);
 bool startPod(Pod& p) {
+  if (startPodOnce(p, 400)) return true;
+  static uint8_t seq1 = 0;
+  Bus& b = *p.bus;
+  uint8_t rst[5] = {5, 0, 1, seq1++, 1};                        // SHTP header: length 5, channel 1 (executable); 1 = reset
+  b.w->beginTransmission(p.addr); b.w->write(rst, sizeof rst);
+  if (b.w->endTransmission() != 0) return false;
+  uint32_t t0 = millis();
+  while (millis() - t0 < 300) { wdtFeed(); delay(10); }          // reboot
+  for (int k = 0; k < 2; k++) if (startPodOnce(p, 800)) return true;
+  return false;
+}
+
+bool startPodOnce(Pod& p, uint32_t waitMs) {
   Bus& b = *p.bus;
   uint32_t t0 = millis(); int empty = 0;
   while (millis() - t0 < 400 && empty < 3) { wdtFeed(); readPod(p); empty = lastPktLen == 0 ? empty + 1 : 0; delay(2); }
@@ -352,7 +369,7 @@ bool startPod(Pod& p) {
   }
   if (!sent) return false;
   t0 = millis();
-  while (millis() - t0 < 400) { wdtFeed(); if (readPod(p) == 1) return true; delay(2); }
+  while (millis() - t0 < waitMs) { wdtFeed(); if (readPod(p) == 1) return true; delay(2); }
   return false;
 }
 
@@ -501,14 +518,14 @@ void startPods() {
     Pod& p = pods[i];
     p.ok = false; p.fresh = false; p.updates = p.updatesWin = p.emptyReads = p.framesFresh = 0;
     p.q[0] = 1; p.q[1] = p.q[2] = p.q[3] = 0;
-    if (!selectChan(*p.bus, p.chan)) { Serial.printf("# %s: mux %s did not answer at 0x70\n", p.name, p.bus->name); continue; }
+    if (!selectChan(*p.bus, p.chan)) { Serial.printf("# %s: mux %s did not answer at 0x70 (ch%d)\n", p.name, p.bus->name, p.chan); continue; }
     p.addr = 0;
     for (uint8_t a : {BNO_ADDR, BNO_ADDR_ALT}) {     // 0x4B first, then 0x4A (Adafruit BNO085)
       p.bus->w->beginTransmission(a);
       if (p.bus->w->endTransmission() == 0) { p.addr = a; break; }
     }
     if (!p.addr) { Serial.printf("# %s: no BNO086 on mux %s ch%d (tried 0x%02X, 0x%02X)\n", p.name, p.bus->name, p.chan, BNO_ADDR, BNO_ADDR_ALT); continue; }
-    if (!startPod(p)) { Serial.printf("# %s: answered but sent no quaternion after the start command\n", p.name); continue; }
+    if (!startPod(p)) { Serial.printf("# %s: answered but sent no quaternion after the start command (mux %s ch%d, addr 0x%02X)\n", p.name, p.bus->name, p.chan, p.addr); continue; }
     p.ok = true;
     p.lastRepUs = p.nextPollUs = micros();
     Serial.printf("# %s: OK (mux %s ch%d, addr 0x%02X, report every %u ms)\n", p.name, p.bus->name, p.chan, p.addr, REPORT_MS);
@@ -581,7 +598,7 @@ void setup() {
   delay(1500);                               // BNO086 boot time
   Wire.begin();  Wire.setClock(I2C_HZ);
   Wire1.begin(); Wire1.setClock(I2C_HZ);
-  Serial.println("# SID Lab Teensy 4.1 spine IMU logger (8 pods, 2 muxes)");
+  Serial.printf("# SID Lab Teensy 4.1 spine IMU logger (%d pods, 2 muxes)\n", NPODS);
 #if FRAME_CLOCK == 1
   pinMode(FRAME_IN_PIN, INPUT_PULLDOWN);       // unconnected pin stays low: no fake frames or trial files
   attachInterrupt(digitalPinToInterrupt(FRAME_IN_PIN), onFrameEdge, RISING);

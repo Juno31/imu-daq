@@ -1,4 +1,5 @@
-// Spine view: eight IMUs (C7, T3, T6, T9, T11, L1, L3, S1) -> calibrated segment orientations -> 3D spine model.
+// Spine view: the brace's IMUs (8: C7 T3 T6 T9 T11 L1 L3 S1, or the second set's 6: T1 T7 T12 L3 L5 S2; see braces.js)
+// -> calibrated segment orientations -> 3D spine model.
 //
 // Conventions
 //  * Quaternions are [w, x, y, z]; an IMU quaternion q rotates sensor-frame vectors into the
@@ -12,7 +13,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
-import { SENSOR_SEGS, SENSOR_NODES, jointsFromSensors } from "/static/spinemodel.js";
+import { SENSOR_SEGS, SENSOR_NODES, UP, LO, useBrace, jointsFromSensors } from "/static/spinemodel.js";
 
 const $ = (id) => document.getElementById(id);
 const D = 180 / Math.PI;
@@ -75,7 +76,7 @@ let status = null, podNames = [];
 const live = {};                             // pod name -> latest quaternion
 const cal = load("spineCal") || { q0: null, B: null, map: null, when: null };
 let capture = null;                          // {kind, until, samples: {name: []}}
-const hist = { t: [], a: [] };               // T6-vs-T11 angles
+const hist = { t: [], a: [] };               // UP-vs-LO angles (T6-T11, or T7-T12)
 
 function load(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }
 function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } }
@@ -97,7 +98,7 @@ function setMsg(text, cls = "") { const m = $("calMsg"); m.textContent = text; m
 function startCapture(kind, secs) {
   const m = mapping();
   const names = mappedNames(m), missing = names.filter((n) => !live[n]);
-  if (names.length < 2 || !m.T6 || !m.T11) { setMsg("Assign at least the T6 and T11 sensors.", "warn"); return; }
+  if (names.length < 2 || !m[UP] || !m[LO]) { setMsg(`Assign at least the ${UP} and ${LO} sensors.`, "warn"); return; }
   if (missing.length) { setMsg(`No data from ${missing.join(", ")} yet. Check the connection on the Acquisition page.`, "warn"); return; }
   if (new Set(names).size !== names.length) { setMsg("Each position needs a different sensor.", "warn"); return; }
   if (kind === "flex" && !cal.q0) { setMsg("Capture neutral first.", "warn"); return; }
@@ -291,7 +292,10 @@ function connect() {
       if (m.s.spine_cal_rev != null && spineRev != null && m.s.spine_cal_rev !== spineRev) { spineRev = m.s.spine_cal_rev; syncCal(); }
       status = m.s;
       const pods = status.hello && status.hello.pods ? status.hello.pods.split(",").map((s) => s.split(":")[0]) : [];
-      if (pods.join() !== podNames.join()) { podNames = pods; fillMap(); updateGate(); }
+      if (pods.join() !== podNames.join()) {
+        if (pods.length && useBrace(pods) && !capture) { location.reload(); return; }   // other brace: rebuild for its sensors
+        podNames = pods; fillMap(); updateGate();
+      }
       $("connDot").className = "dot " + (status.state && status.state !== "disconnected" ? "ok" : "");
       $("connText").textContent = status.port ? status.port : "No board";
       const b = $("stateBadge"); b.textContent = status.state === "recording" ? "REC" : (status.state || "—").toUpperCase();
@@ -305,7 +309,7 @@ function connect() {
           live[podNames[k]] = [r[o + 2], r[o + 3], r[o + 4], r[o + 5]];
         }
         onCaptureSample();
-        const mp = mapping(), a = segment(mp.T6), b = segment(mp.T11);
+        const mp = mapping(), a = segment(mp[UP]), b = segment(mp[LO]);
         if (a && b) {
           hist.t.push(r[0] / 1e6); hist.a.push(eulerXYZ(qmul(qconj(b), a)));
           const cut = hist.t[hist.t.length - 1] - H;
@@ -420,22 +424,22 @@ document.querySelectorAll("[data-view]").forEach((b) => (b.onclick = () => { if 
 const wp = new THREE.Vector3();
 function updateModel() {
   const mp = mapping(), live3d = isCalibrated();       // not calibrated: static neutral model, no angles
-  const qT6 = live3d ? segment(mp.T6) : null, qT11 = live3d ? segment(mp.T11) : null;
+  const qUp = live3d ? segment(mp[UP]) : null, qLo = live3d ? segment(mp[LO]) : null;   // upper / lower sensor
   const segQ = live3d ? Object.fromEntries(SENSOR_SEGS.map((s) => [s, mp[s] ? segment(mp[s]) : null])) : null;
   const J = jointsFromSensors(segQ, LUMBAR_SHARE);   // joint rotation of each segment w.r.t. the one below
   three.nodes.forEach((nd, i) => nd.node.quaternion.copy(toOs(J[i])));
   for (const r of three.ribs) r.visible = $("showRibs").checked;
   const t = three; t.trail.visible = $("showTrail").checked;
-  if (t.trail.visible && qT6) {
-    const n7 = t.nodes[idx.T6].node; n7.updateWorldMatrix(true, false);
+  if (t.trail.visible && qUp) {
+    const n7 = t.nodes[idx[UP]].node; n7.updateWorldMatrix(true, false);
     wp.set(-6, 3, 0).applyMatrix4(n7.matrixWorld);
     t.trailPos.copyWithin(0, 3); t.trailPos.set([wp.x, wp.y, wp.z], (t.trailN - 1) * 3);
     if (t.trailCount < t.trailN) { for (let k = 0; k < t.trailN - 1; k++) t.trailPos.set([wp.x, wp.y, wp.z], k * 3); t.trailCount = t.trailN; }
     t.trail.geometry.attributes.position.needsUpdate = true;
   } else t.trailCount = 0;
-  angleBox($("angRel"), qT6 && qT11 ? eulerXYZ(qmul(qconj(qT11), qT6)) : null);
-  angleBox($("angT11"), qT11 ? eulerXYZ(qT11) : null);
-  angleBox($("angT6"), qT6 ? eulerXYZ(qT6) : null);
+  angleBox($("angRel"), qUp && qLo ? eulerXYZ(qmul(qconj(qLo), qUp)) : null);
+  angleBox($("angT11"), qLo ? eulerXYZ(qLo) : null);
+  angleBox($("angT6"), qUp ? eulerXYZ(qUp) : null);
 }
 
 // ---------------- plot ----------------

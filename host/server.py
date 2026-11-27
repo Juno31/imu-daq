@@ -880,6 +880,7 @@ class App:
                     "stalls": p["stalls"], "restarts": p["restarts"],
                     "rec_fresh": round(100.0 * p["rec_fresh"] / p["rec_frames"], 1) if p["rec_frames"] else None,
                     "where": self.dev.pod_where.get(name, ""),
+                    "i2c": self.dev.pod_addr.get(name, ""),
                     "hz": self.dev.hz.get(name),
                     "diag": self.dev.pod_diag.get(name),
                     "age_us": self.dev.ages[k] if k < len(self.dev.ages) else None,

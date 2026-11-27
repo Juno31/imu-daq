@@ -39,13 +39,12 @@ const idx = Object.fromEntries(ORDER.map((n, i) => [n, i]));
 const toOs = (q) => new THREE.Quaternion(-q[2], q[3], -q[1], q[0]);   // body frame -> OpenSim frame
 const MODEL_HEIGHT_CM = 180;
 
-// IMU placement: the SID Lab spine brace (8 sensors). S1 sits on the sacrum, so it drives the pelvis segment;
-// the model has no C7, so the C7 sensor drives T1 (the top vertebra of the model).
-export const SENSOR_SEGS = ["C7", "T3", "T6", "T9", "T11", "L1", "L3", "S1"];
-export const NODE_OF = { S1: "pelvis", C7: "T1" };
+// IMU layouts (which levels carry a sensor) live in braces.js, shared with the main page's classic scripts.
+import { NODE_OF, SENSOR_SEGS, SENSOR_NODES } from "/static/braces.js";
+export { BRACES, NODE_OF, BRACE, SENSOR_SEGS, UP, LO, SENSOR_NODES, braceFor, useBrace, labelBrace } from "/static/braces.js";
 const nodeOf = (s) => NODE_OF[s] || s;
 // segQ: {segment name: body-frame rotation from standing, or null}. Levels between two sensors share
-// the relative rotation equally; levels above the top sensor follow it. Without a pelvis (S1) sensor,
+// the relative rotation equally; levels above the top sensor follow it. Without a pelvis (S1 / S2) sensor,
 // (1 - share) of the lowest sensor's rotation goes to the pelvis and the rest is spread up to it.
 export function jointsFromSensors(segQ, share = 0.7) {
   const J = ORDER.map(() => [1, 0, 0, 0]);
@@ -66,7 +65,6 @@ export function jointsFromSensors(segQ, share = 0.7) {
   }
   return J;
 }
-export const SENSOR_NODES = new Set(SENSOR_SEGS.map(nodeOf));
 
 export async function createSpine(host) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
@@ -91,7 +89,7 @@ export async function createSpine(host) {
     head: new THREE.MeshStandardMaterial({ color: 0xeee6d3, roughness: 0.6, transparent: true, opacity: 0.85 }),
   };
   const sensorMat = new THREE.MeshStandardMaterial({ color: 0xea7a1a, roughness: 0.4, emissive: 0x3a1a00 });
-  const nodes = [], ribs = [], piv = model.pivots, root = new THREE.Group();
+  const nodes = [], ribs = [], bones = [], piv = model.pivots, root = new THREE.Group();
   scene.add(root);
   let parent = root, prev = [0, 0, 0];
   for (const name of ORDER) {
@@ -108,20 +106,25 @@ export async function createSpine(host) {
     g.setAttribute("position", new THREE.Float32BufferAttribute(m.pos, 3));
     g.setIndex(m.idx);
     const geo = mergeVertices(g, 1e-3); geo.computeVertexNormals();
-    const isSensor = m.kind === "bone" && SENSOR_NODES.has(m.segment);
-    const mesh = new THREE.Mesh(geo, isSensor ? mats.sensorBone : mats[m.kind] || mats.bone);
+    const mesh = new THREE.Mesh(geo, mats[m.kind] || mats.bone);
     if (m.kind === "ribs") { ribs.push(mesh); mesh.renderOrder = 2; }
     nodes[i].holder.add(mesh);
-    if (isSensor) {
+    if (m.kind === "bone") {                 // every bone gets a sensor box; markSensors shows the used ones
       const a = geo.attributes.position; let best = 0;
       for (let k = 1; k < a.count; k++) if (a.getX(k) < a.getX(best)) best = k;
       const s = new THREE.Mesh(new THREE.BoxGeometry(0.5, 2.0, 2.6), sensorMat);
       s.position.set(a.getX(best) - 0.45, a.getY(best), a.getZ(best));
       nodes[i].holder.add(s);
+      bones.push({ mesh, box: s, seg: m.segment });
     }
+  }
+  function markSensors() {                   // the current layout's sensor levels: blue bone + orange box
+    for (const b of bones) { const on = SENSOR_NODES.has(b.seg); b.mesh.material = on ? mats.sensorBone : mats.bone; b.box.visible = on; }
+    dirty = true;
   }
 
   let scale = 1, view = "side", dirty = true;
+  markSensors();
   function resize() {
     const w = host.clientWidth, h = host.clientHeight;
     renderer.setSize(w, h, false); renderer.domElement.style.width = w + "px"; renderer.domElement.style.height = h + "px";
@@ -143,7 +146,7 @@ export async function createSpine(host) {
   })();
 
   return {
-    setView,
+    setView, markSensors,
     setHeight(cm) { scale = cm >= 100 && cm <= 230 ? cm / MODEL_HEIGHT_CM : 1; root.scale.setScalar(scale); setView(view); },
     setRibs(on) { for (const r of ribs) r.visible = on; dirty = true; },
     pose(segQ, share = 0.7) {               // {segment: q}; null = neutral standing pose

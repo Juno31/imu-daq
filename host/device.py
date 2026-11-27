@@ -110,6 +110,7 @@ class Device:
         self.recording = False     # sidlab: frame lines count as recorded frames ("F") only while this is set
         self.ages = []             # sidlab: age_us per pod of the last frame
         self.pod_where = {}        # sidlab: pod -> "A0" (mux bus + channel), from the start-up lines
+        self.pod_addr = {}         # sidlab: pod -> "0x4B" / "0x4A" (repo firmware: the address it answered at)
         self.sd = {}               # sidlab: last "# SD:" facts (recording / closed file, frames)
         self.hz = {}               # sidlab: pod -> report rate from the "# Hz:" line
         self.status_line = ""      # sidlab: last "# Hz:" line
@@ -137,6 +138,7 @@ class Device:
         self.unwrap.reset()
         self.hello, self.pod_names, self.bad_lines = {}, [], 0
         self.proto, self.recording, self.ages, self.pod_where, self.sd, self.hz = None, False, [], {}, {}, {}
+        self.pod_addr = {}
         self._dt, self._last_t, self.dumping, self.status_line = [], None, False, ""
         self.pod_diag, self.bus, self.scan_t, self.sid_banner = {}, {}, None, False
         self.stop_evt.clear()
@@ -311,6 +313,10 @@ class Device:
     SD_REC = re.compile(r"# SD: recording (\S+)")
     SD_CLOSED = re.compile(r"# SD: (\S+) closed: (\d+) frames, (\d+) missed edges, (\d+) buffer overruns")
     POD_OK = re.compile(r"# (\w+): OK \(mux (\w) ch(\d)")
+    # where a pod sits and the address it answered at, from any of its start-up lines (the repo firmware names the
+    # mux and channel in every one; the senior's original only in the OK and "no BNO086" lines)
+    POD_WHERE = re.compile(r"# (\w+): .*?\bmux (\w)\b.*?\bch(\d)")
+    POD_ADDR = re.compile(r"# (\w+): .*?\baddr 0x([0-9A-Fa-f]{2})")
     # per-pod lines of the start-up / 'r' scan and of the running loop -> link state for the Connections view
     POD_DIAG = [
         (re.compile(r"# (\w+): OK \(mux (\w) ch(\d)"), "ok", True),
@@ -374,7 +380,7 @@ class Device:
         f = {"fw": "teensy_spine_imu", "board": "Teensy41", "link": "usb", "proto": "sidlab",
              "ver": "(SID Lab)",
              # mux bus + channel: from the start-up lines if seen, else the firmware's fixed order (A ch0-3, B ch0-3)
-             "pods": ",".join(f"{p}:{self.pod_where.get(p) or ('AB'[i // 4] + str(i % 4) if i < 8 else '')}"
+             "pods": ",".join(f"{p}:{self.pod_where.get(p) or ('AB'[i // 4] + str(i % 4) if len(self.pod_names) == 8 else '')}"
                               for i, p in enumerate(self.pod_names)),
              "frame_us": str(frame_us), "report_ms": str(max(1, round(frame_us / 1000))), "rec": "0",
              "quat": "game", "data_line": "P0.0"}
@@ -414,9 +420,12 @@ class Device:
                     "nothing to dump" in line or "cannot open" in line):
                 self.dump_error = line[2:]
                 self.dump_done.set()
-            m = self.POD_OK.match(line)
-            if m:
+            m = self.POD_WHERE.match(line)
+            if m and (m.group(1) in self.pod_names or not self.pod_names):
                 self.pod_where[m.group(1)] = f"{m.group(2)}{m.group(3)}"
+                a = self.POD_ADDR.match(line)
+                if a:
+                    self.pod_addr[m.group(1)] = "0x" + a.group(2).upper()
             self._sidlab_diag(line)
             m = self.SD_REC.match(line)
             if m:

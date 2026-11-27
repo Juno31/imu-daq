@@ -62,5 +62,29 @@ def main():
     print("connections parsing: OK")
 
 
+def six_pods():
+    """Second set (repo firmware): six pods, every start-up line names mux + channel, OK lines the address."""
+    dev = device.Device(lambda *a: None, lambda *a: None, lambda *a: None, lambda *a: None)
+    dev.send_raw = lambda *a: None
+    pods = ["T1", "T7", "T12", "L3", "L5", "S2"]
+    feed(dev, "# SID Lab Teensy 4.1 spine IMU logger (6 pods, 2 muxes)",
+         "# T1: OK (mux A ch0, addr 0x4A, report every 7 ms)",
+         "# T7: OK (mux A ch1, addr 0x4B, report every 7 ms)",
+         "# T12: answered but sent no quaternion after the start command (mux A ch2, addr 0x4A)",
+         "# L3: mux B did not answer at 0x70 (ch0)",
+         "# L5: no BNO086 on mux B ch1 (tried 0x4B, 0x4A)",
+         "# S2: OK (mux B ch2, addr 0x4A, report every 7 ms)")
+    cols = "F,frame,t_us," + ",".join(f"{p}_ok,{p}_fresh,{p}_w,{p}_x,{p}_y,{p}_z" for p in pods) + "," + \
+        ",".join(f"{p}_age_us" for p in pods)
+    feed(dev, "# columns: " + cols)
+    assert dev.pod_names == pods, dev.pod_names
+    assert dev.pod_where == {"T1": "A0", "T7": "A1", "T12": "A2", "L3": "B0", "L5": "B1", "S2": "B2"}, dev.pod_where
+    assert dev.pod_addr == {"T1": "0x4A", "T7": "0x4B", "T12": "0x4A", "S2": "0x4A"}, dev.pod_addr
+    d = dev.pod_diag
+    assert [d[p]["state"] for p in pods] == ["ok", "ok", "no_quat", "no_mux", "no_imu", "ok"], d
+    print("six-pod parsing: OK")
+
+
 if __name__ == "__main__":
     main()
+    six_pods()

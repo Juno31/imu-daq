@@ -20,7 +20,7 @@ sys.path.insert(0, HERE)
 import device                       # noqa: E402
 import server                       # noqa: E402
 import sidlab_link as sl            # noqa: E402
-from fake_sidlab_board import FakeSidlabSerial, PODS, FRAME_US   # noqa: E402
+from fake_sidlab_board import FakeSidlabSerial, PODS, PODS6, FRAME_US   # noqa: E402
 
 
 def wait(cond, secs, what):
@@ -32,24 +32,25 @@ def wait(cond, secs, what):
     raise AssertionError(f"timeout: {what}")
 
 
-def test_server_with_fake_board(tmp):
+def test_server_with_fake_board(tmp, pods=PODS):
     boards = []
+    n = len(pods)
 
     def fake_serial(*a, **k):
-        b = FakeSidlabSerial(sd=True)
+        b = FakeSidlabSerial(sd=True, pods=pods)
         boards.append(b)
         return b
     device.serial.Serial = fake_serial
     server.guess_port = lambda: "FAKE"
-    app = server.App(os.path.join(tmp, "data"))
+    app = server.App(os.path.join(tmp, f"data{n}"))
     app.gopro.cfg["enabled"] = False
     app.daq_cfg["enabled"] = False              # no NI DAQ on this PC: IMU-only recording
     wait(lambda: app.state == "idle", 5, "idle after connect")
     assert app.dev.proto == "sidlab", app.dev.proto
-    assert app.dev.pod_names == PODS, app.dev.pod_names
+    assert app.dev.pod_names == pods, app.dev.pod_names
     wait(lambda: app.recent_t and len(app.recent_t) > 50, 3, "live frames while idle")
     st = app.status()
-    assert len(st["pods"]) == 8 and all(p["ok"] for p in st["pods"]), st["pods"]
+    assert len(st["pods"]) == n and all(p["ok"] for p in st["pods"]), st["pods"]
     assert abs(int(app.dev.hello["frame_us"]) - FRAME_US) < 300, app.dev.hello
     assert app.session is None and not app.stray_noted, "idle frames must not look like a stray recording"
     wait(lambda: app.fw_status.get("status", "").startswith("Hz:"), 3, "status line")
@@ -69,7 +70,7 @@ def test_server_with_fake_board(tmp):
     assert summ["sd_card"]["frames"] == summ["frames_received"]
     d = r["dir"]
     head = open(os.path.join(d, "imu.csv")).readline().strip().split(",")
-    assert head[:2] == ["frame", "t_us"] and "S1_age_us" in head and len(head) == 2 + 7 * 8, head
+    assert head[:2] == ["frame", "t_us"] and f"{pods[-1]}_age_us" in head and len(head) == 2 + 7 * n, head
     row = open(os.path.join(d, "imu.csv")).readlines()[1].strip().split(",")
     assert len(row) == len(head) and row[-1] == "3600", row
     assert os.path.exists(os.path.join(d, "imu_sd.csv")) and os.path.exists(os.path.join(d, "imu_live.csv"))
@@ -88,7 +89,7 @@ def test_server_with_fake_board(tmp):
     s2 = app.stop()
     assert s2["first_frame"] == 0 and s2["sd_card"]["file"] != summ["sd_card"]["file"], s2.get("sd_card")
     app.shutdown()
-    print("server + fake board: OK")
+    print(f"server + fake board ({n} pods): OK")
 
 
 def uart_samples(packets_bytes, starts_s, total_s, fs=sl.DI_FS, baud=sl.BAUD):
@@ -103,12 +104,12 @@ def uart_samples(packets_bytes, starts_s, total_s, fs=sl.DI_FS, baud=sl.BAUD):
     return x
 
 
-def packet(fr, t_us):
+def packet(fr, t_us, n=8):
     import struct
     b = bytearray([0xA5, 0x5A]) + struct.pack("<IIBB", fr, t_us & 0xFFFFFFFF, 0xFF, 0xFF)
-    for k in range(8):
+    for k in range(n):
         b += struct.pack("<4h", 16384, 0, 0, 0)
-    for k in range(8):
+    for k in range(n):
         b += struct.pack("<i", 3600)
     s1 = s2 = 0
     for c in b[2:]:
@@ -117,20 +118,23 @@ def packet(fr, t_us):
     return bytes(b + bytes([s1, s2]))
 
 
-def test_daq_side(tmp):
+def test_daq_side(tmp, pods=PODS):
+    npod = len(pods)
     period = FRAME_US / 1e6
     frames = np.arange(0, 300)
     t_frame = 0.05 + frames * period * 1.00005          # Teensy clock vs DAQ clock: +50 ppm
     # data line through the chunked decoder, in uneven chunks as the DAQ reader would deliver them
-    x = uart_samples([packet(int(f), int(1e6 + f * FRAME_US)) for f in frames], t_frame, t_frame[-1] + 0.02)
+    x = uart_samples([packet(int(f), int(1e6 + f * FRAME_US), npod) for f in frames], t_frame, t_frame[-1] + 0.02)
     dec, rows, i = sl.Decoder(), [], 0
     rng = np.random.default_rng(3)
     while i < len(x):
         n = int(rng.integers(50_000, 150_000))
         rows += dec.feed(x[i:i + n])
         i += n
-    assert len(rows) == len(frames) and dec.bad == 0, (len(rows), dec.bad)
-    note = sl.write_packets(os.path.join(tmp, "imu_daq.csv"), rows, PODS)
+    assert len(rows) == len(frames) and dec.bad == 0 and dec.npods == npod, (len(rows), dec.bad, dec.npods)
+    note = sl.write_packets(os.path.join(tmp, "imu_daq.csv"), rows, pods)
+    head = open(os.path.join(tmp, "imu_daq.csv")).readline().strip().split(",")
+    assert len(head) == 5 + 7 * npod and head[-1] == f"{pods[-1]}_age_us", head
     assert note["packets"] == 300 and note["missing_frames"] == 0, note
     tab = sl.frame_time_table(rows)
     err = max(abs(tab[f] - t_frame[f]) for f in frames)
@@ -143,11 +147,12 @@ def test_daq_side(tmp):
     ft, rep = sl.align_coded(pulses, rate, frames[10:], FRAME_US)
     assert rep["ok"], rep
     assert np.nanmax(np.abs(ft[10:300] - t_frame[10:])) < 1.0 / rate, "SYNC frame times"
-    print("DAQ side (P0.0 packets, frame-coded SYNC): OK")
+    print(f"DAQ side ({npod} pods: P0.0 packets, frame-coded SYNC): OK")
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
-        test_daq_side(tmp)
-        test_server_with_fake_board(tmp)
+        for pods in (PODS, PODS6):            # senior's 8-IMU brace, second set's 6 IMUs
+            test_daq_side(tmp, pods)
+            test_server_with_fake_board(tmp, pods)
     print("all OK")

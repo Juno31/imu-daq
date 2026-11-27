@@ -13,8 +13,12 @@ So every pulse can be given its absolute frame number: frame = block * 64 + posi
 import numpy as np
 
 BAUD, DI_FS = 230400, 2_000_000
-NPODS = 8
-PKT = 12 + NPODS * 12 + 2          # 110 bytes
+NPODS = 8                          # most pods a packet can carry (ok/fresh bits are one byte each)
+PKT = 12 + NPODS * 12 + 2          # 110 bytes: the senior's 8-pod brace; the six-IMU set sends 86
+
+
+def pkt_len(npods):
+    return 12 + 12 * npods + 2
 
 
 # ---------------- data line (P0.0) ----------------
@@ -41,34 +45,58 @@ def decode_uart(edges, levels, first, fs=DI_FS, baud=BAUD):
     return np.array(out, np.uint8), np.array(starts, np.int64)
 
 
-def parse_packets(data, starts):
+def _check(p):
+    s1 = s2 = 0
+    for c in p[2:-2]:
+        s1 = (s1 + c) & 255
+        s2 = (s2 + s1) & 255
+    return (s1, s2) == (p[-2], p[-1])
+
+
+def detect_npods(data):
+    """Pod count of the packets in data (the firmware's NPODS: 8 for the senior's brace, 6 for the second set):
+    the size at which two packets in a row pass the checksum, else one valid packet that ends the data.
+    None if not found yet."""
+    n = len(data)
+    heads = np.flatnonzero((data[:-1] == 0xA5) & (data[1:] == 0x5A))
+    for i in heads:
+        for k in range(NPODS, 0, -1):
+            L = pkt_len(k)
+            if i + 2 * L <= n and data[i + L] == 0xA5 and data[i + L + 1] == 0x5A \
+                    and _check(data[i:i + L].tobytes()) and _check(data[i + L:i + 2 * L].tobytes()):
+                return k
+    for i in heads:
+        for k in range(NPODS, 0, -1):
+            if i + pkt_len(k) == n and _check(data[i:n].tobytes()):
+                return k
+    return None
+
+
+def parse_packets(data, starts, npods=NPODS):
     """Bytes -> (packets as dicts, bad checksums, bytes used: the rest may be an unfinished packet)."""
-    rows, bad, i, n = [], 0, 0, len(data)
-    while i + PKT <= n:
+    rows, bad, i, n, L = [], 0, 0, len(data), pkt_len(npods)
+    while i + L <= n:
         if data[i] != 0xA5 or data[i + 1] != 0x5A:
             i += 1
             continue
-        p = data[i:i + PKT].tobytes()
-        s1 = s2 = 0
-        for c in p[2:-2]:
-            s1 = (s1 + c) & 255
-            s2 = (s2 + s1) & 255
-        if (s1, s2) != (p[-2], p[-1]):
+        p = data[i:i + L].tobytes()
+        if not _check(p):
             bad += 1
             i += 1
             continue
         fr, t_us = np.frombuffer(p[2:10], "<u4")
-        q = np.frombuffer(p[12:12 + 8 * NPODS], "<i2").reshape(NPODS, 4) / 16384.0
-        age = np.frombuffer(p[12 + 8 * NPODS:12 + 12 * NPODS], "<i4")
+        q = np.frombuffer(p[12:12 + 8 * npods], "<i2").reshape(npods, 4) / 16384.0
+        age = np.frombuffer(p[12 + 8 * npods:12 + 12 * npods], "<i4")
         rows.append(dict(frame=int(fr), t_us=int(t_us), ok=p[10], fresh=p[11], q=q, age=age, start=int(starts[i])))
-        i += PKT
+        i += L
     return rows, bad, i
 
 
 class Decoder:
     """Data-line samples in chunks -> finished packets. Undecoded line activity is carried to the next chunk."""
 
-    def __init__(self):
+    def __init__(self, npods=None):
+        self.npods = npods                 # None: found from the first packets (detect_npods)
         self.n = 0
         self.last = None
         self.e = np.zeros(0, np.int64)
@@ -90,7 +118,12 @@ class Decoder:
         data, starts = decode_uart(self.e, self.l, 1)
         done = starts < self.n - 11 * tb                                   # bytes fully received
         data, starts = data[done], starts[done]
-        rows, bad, used = parse_packets(data, starts)
+        if self.npods is None:
+            self.npods = detect_npods(data)
+        if self.npods is None:                                             # not sure yet: keep the bytes
+            rows, bad, used = [], 0, (0 if len(data) < 4 * PKT else len(data) - 2 * PKT)
+        else:
+            rows, bad, used = parse_packets(data, starts, self.npods)
         self.bad += bad
         if used < len(data):
             self.cut = starts[used]                                        # unfinished packet: decode it again
@@ -124,7 +157,8 @@ def packet_times(rows, fs=DI_FS):
 
 def write_packets(path, rows, pod_names, fs=DI_FS):
     """imu_daq.csv: one row per packet received on the DAQ data line. Returns a summary dict."""
-    names = list(pod_names)[:NPODS] + [f"pod{k + 1}" for k in range(len(pod_names), NPODS)]
+    n = len(rows[0]["q"]) if rows else min(len(pod_names), NPODS) or NPODS
+    names = list(pod_names)[:n] + [f"pod{k + 1}" for k in range(len(pod_names), n)]
     cols = ["frame", "daq_t_s", "frame_t_s", "late_ms", "t_us"]
     for p in names:
         cols += [f"{p}_ok", f"{p}_fresh", f"{p}_w", f"{p}_x", f"{p}_y", f"{p}_z"]
@@ -134,7 +168,7 @@ def write_packets(path, rows, pod_names, fs=DI_FS):
         f.write(",".join(cols) + "\n")
         for r, ts, fts, lt in zip(rows, t, ft, late):
             v = [str(r["frame"]), f"{ts:.6f}", f"{fts:.6f}", f"{lt:.3f}", str(r["t_us"])]
-            for k in range(NPODS):
+            for k in range(n):
                 v += [str(r["ok"] >> k & 1), str(r["fresh"] >> k & 1)] + [f"{x:.5f}" for x in r["q"][k]]
             v += [str(a) for a in r["age"]]
             f.write(",".join(v) + "\n")

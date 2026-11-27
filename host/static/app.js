@@ -12,6 +12,16 @@ let windowSec = LS.get("window", 10);
 const pods = new Map();       // name -> pod view
 const MAXKEEP = 35;           // seconds of samples kept per pod
 let lastLogLevelFilter = "all";
+// IMU layout (braces.js): the senior's 8-IMU brace or the second set's 6 IMUs, picked from the board's pod names
+let BR = null, brPods = "";
+import("/static/braces.js").then((m) => { BR = m; brPods = ""; }).catch(() => {});
+function braceSync(s) {
+  const p = s && s.hello && s.hello.pods ? s.hello.pods.split(",").map((x) => x.split(":")[0]) : [];
+  if (!BR || !p.length || p.join() === brPods) return;
+  brPods = p.join(); BR.useBrace(p); BR.labelBrace();
+}
+const brace = () => (BR ? { sensors: BR.SENSOR_SEGS, up: BR.UP, lo: BR.LO }
+  : { sensors: ["C7", "T3", "T6", "T9", "T11", "L1", "L3", "S1"], up: "T6", lo: "T11" });
 let FRAME_HOOK = null;         // workflow.js: jig capture (pod view, quaternion valid)
 
 // ---------------- math ----------------
@@ -1008,6 +1018,7 @@ function setText(id, v) { const el = $(id); if (el.textContent !== String(v)) el
 function applyStatus(s) {
   const prevState = S ? S.state : null;
   S = s;
+  braceSync(s);
   const st = s.state;
   // connection chip
   const conn = $("connChip"), dot = $("connDot");
@@ -1399,8 +1410,9 @@ function applyCalToViews(cur) {
     const names = Object.keys(sc.q0);
     if (!sc.map && names.length >= 2) {
       sc.map = {};                                // pods named after their segment map to it
-      for (const s of ["C7", "T3", "T6", "T9", "T11", "L1", "L3", "S1"]) if (names.includes(s)) sc.map[s] = s;
-      if (!sc.map.T6 || !sc.map.T11) sc.map = { T6: names[0], T11: names[1] };
+      const br = brace();
+      for (const s of br.sensors) if (names.includes(s)) sc.map[s] = s;
+      if (!sc.map[br.up] || !sc.map[br.lo]) sc.map = { [br.up]: names[0], [br.lo]: names[1] };
     }
     sc.when = new Date().toISOString();
     localStorage.setItem("spineCal", JSON.stringify(sc));
@@ -1475,7 +1487,7 @@ function runBend() {
   if (!bendAllowed()) { toast(S ? `Not now: ${S.state}` : "Server not connected", true); return; }
   if (bend) return;
   if (!sc || !sc.q0 || Object.keys(sc.q0).length < 2) { toast("Do the static calibration first", true); return; }
-  const names = sc.map ? [sc.map.T6, sc.map.T11] : Object.keys(sc.q0).slice(0, 2);
+  const br = brace(), names = sc.map && sc.map[br.up] && sc.map[br.lo] ? [sc.map[br.up], sc.map[br.lo]] : Object.keys(sc.q0).slice(0, 2);
   if (!names.every((n) => sc.q0[n] && pods.has(n) && pods.get(n).q)) { toast("No live data from both IMUs", true); return; }
   bend = { until: performance.now() + BEND_SECS * 1000, samples: Object.fromEntries(names.map((n) => [n, []])) };
   if (window.showRoute) showRoute("equip-imu");

@@ -127,9 +127,11 @@ Wiring of the SID Lab spine brace, reset to the senior's handover (2026-11-25: `
 
 ![SID Lab spine brace wiring: Teensy 4.1, 2 Qwiic muxes, 8 BNO086, NI USB-6363, 8 EMG](hardware/wiring/teensy41_wiring.png)
 
-**Second set (Adafruit PCA9546A muxes + Adafruit BNO085 at 0x4A):** same Teensy pins and mux channels, drawn in
+**Second set (Adafruit PCA9546A muxes + six Adafruit BNO085 at 0x4A):** same Teensy pins and buses; Mux A (Wire1)
+ch0–2 = T1 T7 T12, Mux B (Wire) ch0–2 = L3 L5 S2, ch3 free. Pin-level drawing (still shows the 8-IMU channels):
 [hardware/wiring/teensy41_wiring_adafruit.html](hardware/wiring/teensy41_wiring_adafruit.html)
-(`python hardware/wiring/gen_wiring_adafruit.py`). It needs `firmware/teensy_spine_imu`, which also finds IMUs at 0x4A.
+(`python hardware/wiring/gen_wiring_adafruit.py`). It needs `firmware/teensy_spine_imu` (six pods, also finds IMUs at
+0x4A). The GUI picks the 8- or 6-IMU layout from the pod names the board reports.
 
 **Teensy pins are 3.3 V only. Never put 5 V on any pin or on the Qwiic red wire.**
 

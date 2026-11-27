@@ -2,7 +2,8 @@
 // 3a · Connections: live pin-out of the SID Lab spine brace (teensy_spine_imu, handover 2026-11-25).
 // Every wire and part of the real wiring is drawn pin by pin and coloured by what the live data says about it:
 //   Teensy USB, Teensy -> DAQ (pin 1 data -> P0.0 / 65, pin 2 SYNC -> AI31 / 59, GND -> D GND / 82),
-//   Wire (19/18) -> Mux B -> T11 L1 L3 S1, Wire1 (17/16) -> Mux A -> C7 T3 T6 T9, EMG 1-8 -> AI16-23.
+//   Wire (19/18) -> Mux B, Wire1 (17/16) -> Mux A, EMG 1-8 -> AI16-23. The IMUs behind each mux follow the board:
+//   senior's brace Mux A C7 T3 T6 T9 / Mux B T11 L1 L3 S1, second set Mux A T1 T7 T12 / Mux B L3 L5 S2 (ch3 free).
 // Evidence: frame lines (per pod ok / new data), the firmware's per-pod scan lines ('r') and I2C counters
 // ("# Hz:" every 2 s), and the DAQ preview (SYNC pulses, P0.0 packets, EMG floating / clipping / RMS).
 // Uses app.js globals: $, S, api, toast, LS; workflow.js calls connRender() on every status tick.
@@ -21,8 +22,27 @@
     R1: ["gnd", "busB"], R2: ["v33", "busB"], R7: ["scl", "busB"], R8: ["sda", "busB"],
     R9: ["sda", "busA"], R10: ["scl", "busA"], R14: ["gnd", "busA"],
   };
-  const PODS_B = ["T11", "L1", "L3", "S1"], PODS_A = ["C7", "T3", "T6", "T9"];   // firmware order: A ch0-3, B ch0-3
-  const ORDER = [...PODS_A, ...PODS_B];
+  // IMU layout: mux -> pod name per channel (null = free). From the board's pods (their mux / channel), else the last seen.
+  const LAYOUTS = [
+    { A: ["C7", "T3", "T6", "T9"], B: ["T11", "L1", "L3", "S1"] },          // senior's brace (8)
+    { A: ["T1", "T7", "T12", null], B: ["L3", "L5", "S2", null] },          // second set (6)
+  ];
+  let LAY = null, PODS_A = [], PODS_B = [], ORDER = [];
+  function setLayout(l) { LAY = l; PODS_A = l.A; PODS_B = l.B; ORDER = [...PODS_A, ...PODS_B].filter(Boolean); }
+  setLayout(LS.get("connLayout", null) || LAYOUTS[0]);
+  function layoutFrom(pods) {
+    if (!pods.length) return null;
+    const names = pods.map((pd) => pd.name);
+    const known = LAYOUTS.find((l) => names.every((n) => l.A.includes(n) || l.B.includes(n)));
+    if (known) return known;
+    const l = { A: [null, null, null, null], B: [null, null, null, null] }, rest = [];
+    for (const pd of pods) {                               // another firmware's pods: place them where they say
+      const w = pd.where, b = w && w[0], c = w ? +w.slice(1) : -1;
+      if (l[b] && c >= 0 && c < 4 && !l[b][c]) l[b][c] = pd.name; else rest.push(pd.name);
+    }
+    for (const n of rest) { const b = l.A.includes(null) ? "A" : "B", c = l[b].indexOf(null); if (c >= 0) l[b][c] = n; }
+    return l;
+  }
   const CH_Y = { B: [270, 310, 350, 390], A: [480, 520, 560, 600] };
   const MUX = { B: { y0: 240, y1: 420, label: "Mux B", bus: "Wire · 19 / 18" }, A: { y0: 450, y1: 630, label: "Mux A", bus: "Wire1 · 17 / 16" } };
   const MX = [800, 910], IX = [1010, 1232];
@@ -134,12 +154,13 @@
         const name = (m === "A" ? PODS_A : PODS_B)[c];
         el("rect", { x: MX[1] - 6, y: y - 7, width: 12, height: 14, rx: 2, class: "cx-sock" }, pins);
         txt(g, MX[1] - 10, y + 3.5, "ch" + c, "cx-pl", "end");
+        if (!name) { txt(pins, MX[1] + 14, y + 3.5, "free", "cx-s"); return; }
         link("q_" + name, "qwiic", [[MX[1], y], [IX[0], y]], { cable: true });
         el("rect", { x: IX[0] - 6, y: y - 7, width: 12, height: 14, rx: 2, class: "cx-sock" }, pins);
         const n = ORDER.indexOf(name) + 1;
         const ig = part("imu_" + name, IX[0], y - 16, IX[1] - IX[0], 32, "sensor");
         txt(ig, IX[0] + 12, y + 4, `IMU${n} · ${name}`, "cx-t");
-        txt(ig, IX[0] + 98, y + 4, "0x4B", "cx-s mono");
+        txt(ig, IX[0] + 98, y + 4, "0x4B", "cx-s mono").setAttribute("data-addr", name);
         txt(ig, IX[1] - 10, y + 4, "—", "cx-badge", "end");
       });
     }
@@ -176,8 +197,11 @@
 
   // ---------------- live state ----------------
   const set = (k, s, badge, title, facts, fix) => { ST[k] = { s, badge, title, facts: facts || [], fix: fix || "" }; };
-  const podBus = (pd, i) => (pd.where && pd.where[0]) || (i < 4 ? "A" : "B");
-  const podCh = (pd, i) => (pd.where ? +pd.where.slice(1) : i % 4);
+  const layBus = (name) => (LAY.A.includes(name) ? "A" : "B");
+  const podBus = (pd) => (pd.where && pd.where[0]) || layBus(pd.name);
+  const podCh = (pd) => (pd.where ? +pd.where.slice(1) : LAY[layBus(pd.name)].indexOf(pd.name));
+  // repo firmware reports the address each IMU answered at (0x4B BNO086, 0x4A Adafruit BNO085); the senior's: always 0x4B
+  const addrOf = (pd) => (pd && pd.i2c) || (((S && S.pods) || []).some((x) => x.i2c) ? "—" : "0x4B");
   const ago = (t, now) => (t ? Math.max(0, now - t).toFixed(0) + " s ago" : "not seen");
 
   function compute() {
@@ -205,11 +229,13 @@
     const busPods = { A: [], B: [] };
     ORDER.forEach((name, j) => {
       const hit = byName[name];
-      const pd = hit ? hit[0] : null, i = hit ? hit[1] : j;
-      const b = pd ? podBus(pd, i) : (j < 4 ? "A" : "B"), ch = pd ? podCh(pd, i) : j % 4;
+      const pd = hit ? hit[0] : null;
+      const b = pd ? podBus(pd) : layBus(name), ch = pd ? podCh(pd) : LAY[b].indexOf(name);
       busPods[b].push(pd);
-      const where = `mux ${b} ch${ch}`;
-      const facts = [where + " · 0x4B"];
+      const where = `mux ${b} ch${ch}`, addr = addrOf(pd);
+      const facts = [where + " · " + (pd && pd.i2c ? addr : "0x4B or 0x4A")];
+      const ae = svg && svg.querySelector(`[data-addr="${name}"]`);
+      if (ae && ae.textContent !== addr) ae.textContent = addr;
       let st, badge, fix = "";
       if (!pd || !conn) { st = "unk"; badge = "—"; facts.push(conn ? "not in the firmware's column header" : "board not connected"); }
       else {
@@ -227,9 +253,9 @@
           const ds = d && d.state;
           badge = ds === "no_imu" ? "NOT FOUND" : ds === "no_quat" ? "NO DATA" : ds === "lost" ? "LOST" : ds === "no_mux" ? "NO MUX" : pd.ok ? "STALLED" : "NOT FOUND";
           fix = ds === "no_mux" ? `Mux ${b} itself does not answer: see the bus ${b} wires.`
-            : ds === "no_quat" ? `${name} answers at 0x4B but sends no quaternion: unplug and replug its Qwiic cable (power-cycles the BNO086), then Re-scan.`
+            : ds === "no_quat" ? `${name} answers at ${addr} but sends no quaternion: unplug and replug its Qwiic cable (power-cycles the IMU), then Re-scan.`
             : ds === "lost" ? `${name} stopped answering while running: loose Qwiic plug on ${where} or at the IMU. The firmware retries every 0.2 s.`
-            : `No BNO086 at 0x4B behind ${where}: check the Qwiic cable ${where} → ${name} (both plugs fully in), the cable itself (swap with a neighbour), and the IMU's ADR jumper (must be open = 0x4B). Then Re-scan.`;
+            : `No IMU at 0x4B or 0x4A behind ${where}: check the Qwiic cable ${where} → ${name} (both plugs fully in) and the cable itself (swap with a neighbour). Then Re-scan.`;
           if (!d) fix += " The firmware's reason appears after a Re-scan.";
         }
       }
@@ -242,7 +268,7 @@
       const okN = ps.filter((pd) => pd.ok).length;
       const pins = b === "B" ? "19 SCL / 18 SDA (Wire)" : "16 SCL1 / 17 SDA1 (Wire1)";
       const pw = b === "B" ? "3V3 / GND from the right pin row (VIN side)" : "3V3 from the left pin row, GND from the right row";
-      const facts = [`Teensy pins ${pins}`, pw, `${okN} of ${ps.length || 4} IMUs answering`];
+      const facts = [`Teensy pins ${pins}`, pw, `${okN} of ${ps.length || LAY[b].filter(Boolean).length} IMUs answering`];
       if (bi.errors != null) facts.push(`I2C errors ${bi.errors} total, +${bi.err_new || 0} in the last 2 s · bus busy ${bi.busy_pct} % · read ${bi.read_us} µs`);
       if (bi.mux) facts.push(`mux at last scan: ${bi.mux}`);
       const paused = bi.paused_t && now - bi.paused_t < 6;
@@ -363,9 +389,9 @@
     const imu = ORDER.filter((n) => ST["imu_" + n] && ST["imu_" + n].s === "ok").length;
     const emg = EMG.filter(([c]) => ST["emg_" + c] && ST["emg_" + c].s === "ok").length;
     const daq = ["sync", "data", "gnd"].filter((k) => ST[k] && ST[k].s === "ok").length;
-    const all = imu === 8 && emg === EMG.length && daq === 3 && ST.usb.s === "ok";
+    const all = imu === ORDER.length && emg === EMG.length && daq === 3 && ST.usb.s === "ok";
     const pill = $("connPill");
-    pill.textContent = all ? "ALL CONNECTED" : `IMU ${imu}/8 · EMG ${emg}/${EMG.length} · DAQ ${daq}/3`;
+    pill.textContent = all ? "ALL CONNECTED" : `IMU ${imu}/${ORDER.length} · EMG ${emg}/${EMG.length} · DAQ ${daq}/3`;
     pill.className = "pill " + (all ? "ok" : imu + emg + daq ? "warn" : "bad");
     if (window.FlowNav) FlowNav.mark("equip-conn", all);
     const order = ["usb", "busB", "busA", ...ORDER.map((n) => "imu_" + n), "daq", "sync", "data", "gnd", ...EMG.map(([c]) => "emg_" + c)];
@@ -412,6 +438,8 @@
 
   window.connRender = function () {
     if (!$("connMap")) return;
+    const lay = layoutFrom((S && S.pods) || []);
+    if (lay && JSON.stringify(lay) !== JSON.stringify(LAY)) { setLayout(lay); LS.set("connLayout", lay); built = false; }
     if (!built) build();
     compute();
     paint();
