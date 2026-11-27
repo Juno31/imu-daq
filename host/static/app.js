@@ -680,13 +680,14 @@ function applyTiles(s) {
   // IMU
   const pods = s.pods || [];
   const fus = s.hello && s.hello.frame_us ? +s.hello.frame_us : 10000;
-  if (!s.port) tile("stImu", "bad", "Board offline", "Plug in the Teensy / XIAO (USB)");
-  else if (!s.hello || !s.hello.board) tile("stImu", "warn", "Connecting…", s.port);
+  const daqLink = s.link === "daq";          // board on its power bank: frames come as DAQ data-line packets
+  if (!s.port && !daqLink) tile("stImu", "bad", "Board offline", "Power the Teensy (power bank) and turn the DAQ preview on, or plug in USB");
+  else if (!daqLink && (!s.hello || !s.hello.board)) tile("stImu", "warn", "Connecting…", s.port);
   else {
     const bad = pods.filter((p) => !p.ok || !p.live || (p.silent_s !== null && p.silent_s > 0.5));
     const weak = pods.filter((p) => p.ok && p.fresh_recent < 90);
     const okN = pods.length - bad.length;
-    const hz = `${Math.round(1e6 / fus)} Hz`;
+    const hz = daqLink ? `${Math.round(s.rate_hz || 0)} Hz · via DAQ (no USB)` : `${Math.round(1e6 / fus)} Hz`;
     if (bad.length) tile("stImu", "bad", `${okN} / ${pods.length} OK`,
       bad.map((p) => `${p.name} ${p.ok ? "stalled" : "not found"}`).join(" · "));
     else if (weak.length) tile("stImu", "warn", `${okN} / ${pods.length} OK`,
@@ -724,7 +725,7 @@ function applyTiles(s) {
     else tile("stSync", "ok", "Locked", `${sm.matched.toLocaleString()} frames matched` +
       (sm.resid_sd_us !== null ? ` · ±${sm.resid_sd_us} µs` : ""), true);
   } else if (rec) tile("stSync", "warn", "PC clock only", pc || "no DAQ in this recording", true);
-  else if (s.hello && s.hello.proto === "sidlab") {
+  else if ((s.hello && s.hello.proto === "sidlab") || s.link === "daq") {
     // SID Lab firmware: SYNC pulses run all the time (frame-coded widths); no PC ping clock
     if (!daqOk) tile("stSync", "warn", "No DAQ", "SYNC (AI31) and the data line need the DAQ");
     else if (lv.sync_hi < 2.0) tile("stSync", "bad", "No SYNC pulses", `${cfg.sync_chan}: check Teensy pin 2 → terminal 59`);
@@ -880,7 +881,7 @@ function goTo(id) {
 }
 
 function imuSummary(s) {
-  if (!s.port) return "board offline";
+  if (!s.port && s.link !== "daq") return "board offline";
   return (s.pods || []).map((pd) => {
     const p = pods.get(pd.name);
     const e = p ? euler(p.ref ? qmul(qconj(p.ref), p.q) : p.q) : null;
@@ -999,7 +1000,7 @@ function applyTransport(s) {
   $("tpMark").disabled = !(st === "idle" || recording);
   // data: IMU rate · DAQ channels @ rate · approximate bytes written per second
   const parts = [];
-  if (s.port && s.rate_hz) parts.push(`IMU ${Math.round(s.rate_hz)} Hz`);
+  if ((s.port || s.link === "daq") && s.rate_hz) parts.push(`IMU ${Math.round(s.rate_hz)} Hz`);
   let bps = 0;
   const cfg = s.daq && s.daq.cfg;
   if (cfg && cfg.enabled && s.daq.devices && (s.daq.devices.devices || []).length) {
@@ -1022,12 +1023,13 @@ function applyStatus(s) {
   const st = s.state;
   // connection chip
   const conn = $("connChip"), dot = $("connDot");
-  dot.className = "dot " + (s.port && st !== "connecting" ? "on" : st === "connecting" ? "wait" : "");
-  if (s.port && s.hello && s.hello.board) {
+  dot.className = "dot " + ((s.port || s.link === "daq") && st !== "connecting" ? "on" : st === "connecting" ? "wait" : "");
+  if (s.link === "daq") setText("connText", `Teensy via DAQ · ${(s.pods || []).length} IMUs`);
+  else if (s.port && s.hello && s.hello.board) {
     setText("connText", `${s.port} · ${s.hello.board.replace("_", " ")}`);
   } else if (st === "connecting") setText("connText", "Connecting…");
   else setText("connText", "No board");
-  conn.className = "chip " + (s.port && s.hello && s.hello.board ? "" : "warn");
+  conn.className = "chip " + ((s.port && s.hello && s.hello.board) || s.link === "daq" ? "" : "warn");
   document.title = (st === "recording" ? "● REC — " : "") + "IMU DAQ";
   // recording clock (drives the transport-bar time code)
   if (st === "recording" && s.rec) {
@@ -1576,7 +1578,7 @@ function applyFlow(s) {
   applyBend();
   const tiles = ["stDaq", "stImu", "stEmg", "stSync", "stCam"].map((id) => $(id).className);
   const done = {
-    1: tiles.every((c) => !/\b(bad|warn)\b/.test(c)) && !!s.port,
+    1: tiles.every((c) => !/\b(bad|warn)\b/.test(c)) && !!(s.port || s.link === "daq"),
     2: !!$("subject").value.trim(),
     3: !!(s.calib && s.calib.current && (!$("subject").value.trim() || !s.calib.current.subject ||
       s.calib.current.subject === $("subject").value.trim())) && bendDone(),

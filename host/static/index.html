@@ -157,7 +157,7 @@
       <section class="card stepcard ct-card" id="ct_board">
         <h2>Board · Teensy <span class="pill ct-pill">NOT RUN</span><span class="spacer"></span>
           <button class="btn small ct-run" data-test="board">▶ Test</button></h2>
-        <p class="cap">USB port found, SID Lab firmware, steady frame rate.</p>
+        <p class="cap">Board on its power bank: packets arrive on the DAQ data line (P0.0), SID Lab firmware, steady frame rate. Needs the DAQ.</p>
         <p class="hint ct-when"></p>
         <ul class="ct-list"></ul>
       </section>
@@ -169,9 +169,9 @@
         <ul class="ct-list"></ul>
       </section>
       <section class="card stepcard ct-card" id="ct_imu">
-        <h2>IMUs · BNO086 <span class="pill ct-pill">NOT RUN</span><span class="spacer"></span>
+        <h2>IMUs · BNO086 / BNO085 <span class="pill ct-pill">NOT RUN</span><span class="spacer"></span>
           <button class="btn small ct-run" data-test="imu">▶ Test</button></h2>
-        <p class="cap">Re-scans both I²C buses, then checks every IMU. Resets the heading: run before the jig step.</p>
+        <p class="cap">Checks every IMU. With USB it first re-scans both I²C buses (resets the heading: run before the jig step); on the power bank it reads the IMU bits in the DAQ packets.</p>
         <p class="hint ct-when"></p>
         <ul class="ct-list"></ul>
       </section>

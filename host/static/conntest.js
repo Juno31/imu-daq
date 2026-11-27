@@ -37,25 +37,38 @@
   };
 
   // ---------------- tests ----------------
+  // The board runs on a power bank with no USB to the PC: it is checked through the DAQ data line (P0.0),
+  // where every frame arrives as a checksummed packet. USB, if plugged in for flashing, is only reported.
   async function testBoard() {
     const rows = [];
-    const port = !!(S && S.port);
-    rows.push(row("USB port", port ? "pass" : "fail", port ? S.port : "NO PORT",
-      port ? "" : "No Teensy COM port: check the USB data cable; if Teensy Loader shows the board, press Reboot."));
-    if (!port) return rows;
-    const proto = S.links && S.links.proto;
-    rows.push(row("Firmware protocol", proto === "sidlab" ? "pass" : "fail", proto || "unknown",
-      proto === "sidlab" ? "" : "Flash the SID Lab firmware teensy_spine_imu."));
-    const hz = [];
-    await measure(MEASURE_MS, () => { if (S && S.rate_hz != null) hz.push(+S.rate_hz); });
-    if (!hz.length || Math.max(...hz) < 1) {
-      rows.push(row("Frame rate", "fail", "NO FRAMES", "Connected but no frame lines: reconnect the board."));
-    } else {
-      const mean = hz.reduce((a, b) => a + b, 0) / hz.length;
-      const spread = (Math.max(...hz) - Math.min(...hz)) / mean;
-      rows.push(row("Frame rate steady", spread < 0.1 ? "pass" : "warn", `${mean.toFixed(0)} Hz ±${(spread * 50).toFixed(1)} %`,
-        spread < 0.1 ? "" : "Frame rate varies more than 10 %: USB hub or a busy PC? Use a direct USB port."));
+    if (!(await ensureDaq(rows))) return rows;
+    const dlOf = () => { const d = S && S.daq, lv = d && (d.live || d.preview); return lv && lv.data_line; };
+    const dl = dlOf();
+    if (!dl) { rows.push(row("DAQ data line", "fail", "OFF", "The DAQ data line is not set: Settings → DAQ: data line port0/line0.")); return rows; }
+    const f0 = dl.last_frame, pk = [];
+    const ev = await measure(MEASURE_MS, (e) => { if (e.rate.pk_s != null) pk.push(e.rate.pk_s); });
+    const d1 = dlOf() || {};
+    const alive = d1.silent_s != null && d1.silent_s < 1 && d1.last_frame != null && d1.last_frame !== f0;
+    rows.push(row("Board powered and running", alive ? "pass" : "fail", alive ? `frame ${d1.last_frame}` : "NO PACKETS",
+      alive ? "" : "No new packets on P0.0: is the power bank on and its USB cable in (Teensy LED on pin 13 blinks)? " +
+        "Then check the wire Teensy pin 1 (TX1) → DAQ terminal 65 (P0.0) and GND → 82."));
+    if (!alive) return rows;
+    const n = d1.npods, want = ev.ORDER.length;
+    rows.push(row("SID Lab firmware", n ? "pass" : "fail", n ? `${n} IMUs per packet` : "unknown",
+      n ? "" : "Packets do not match the SID Lab format: flash teensy_spine_imu."));
+    if (n && n !== want) rows.push(row("IMU count matches the layout", "warn", `${n} vs ${want}`,
+      `The board sends ${n} IMUs but the GUI layout has ${want}: connect USB once so the GUI learns the IMU names.`));
+    if (!pk.length) rows.push(row("Frame rate", "fail", "NO RATE", "Packets arrive too irregularly to measure."));
+    else {
+      const mean = pk.reduce((a, b) => a + b, 0) / pk.length;
+      const spread = (Math.max(...pk) - Math.min(...pk)) / mean;
+      rows.push(row("Frame rate steady", mean > 100 && spread < 0.1 ? "pass" : "warn", `${mean.toFixed(0)} /s ±${(spread * 50).toFixed(1)} %`,
+        mean > 100 && spread < 0.1 ? "" : "Expected about 120 packets/s, steady: a weak power bank (sleeping or low)? Try another one."));
     }
+    const bad = ev.rate.bad_s || 0, rt = ev.rate.pk_s || 1;
+    rows.push(row("Checksums", bad > 0.05 * rt ? "warn" : "pass", `${bad.toFixed(1)} bad/s`,
+      bad > 0.05 * rt ? "Many packets fail the checksum: poor ground (terminal 82) or a noisy data wire." : ""));
+    rows.push(row("USB (flashing only)", "pass", S && S.port ? S.port : "not used"));
     return rows;
   }
 
@@ -88,8 +101,19 @@
 
   async function testImu() {
     const rows = [];
-    if (!S || !S.port || !((S.rate_hz || 0) > 1)) return [row("IMUs", "skip", "NO FRAMES", "Run the Board test first: no frames from the Teensy.")];
-    if (S.state === "recording") return [row("IMUs", "skip", "RECORDING", "Stop the recording first.")];
+    if (S && S.state === "recording") return [row("IMUs", "skip", "RECORDING", "Stop the recording first.")];
+    if (!S || !S.port) {                 // power bank, no USB: grade from the packets' ok / fresh bits
+      if (!(await ensureDaq(rows))) return rows;
+      const ev = await measure();
+      if (ev.ST.data && ev.ST.data.s === "bad") return rows.concat([row("IMUs", "skip", "NO PACKETS", "Run the Board test first: no packets from the Teensy.")]);
+      rows.push(row("Re-scan IMUs", "pass", "power-cycle",
+        "No USB, so the GUI cannot ask for a re-scan: the firmware scans at power-up. After re-plugging an IMU, switch the power bank off and on."));
+      rows.push(fromST(ev.ST, "busB", "Bus B · Wire → Mux B"));
+      rows.push(fromST(ev.ST, "busA", "Bus A · Wire1 → Mux A"));
+      for (const n of ev.ORDER) rows.push(fromST(ev.ST, "imu_" + n));
+      return rows;
+    }
+    if (!((S.rate_hz || 0) > 1)) return [row("IMUs", "skip", "NO FRAMES", "Run the Board test first: no frames from the Teensy.")];
     // re-scan: every IMU restarts and reports OK or why not (resets the heading: run before the jig step)
     const j = await api("/api/restart");
     rows.push(row("Re-scan IMUs", j && j.ok ? "pass" : "warn", j && j.ok ? "done" : "failed",

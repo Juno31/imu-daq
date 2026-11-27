@@ -21,6 +21,20 @@ def pkt_len(npods):
     return 12 + 12 * npods + 2
 
 
+# The packets carry no names. Without USB the host names the pods by their count (firmware pod order).
+KNOWN_PODS = {8: ["C7", "T3", "T6", "T9", "T11", "L1", "L3", "S1"],      # senior's brace
+              6: ["T1", "T7", "T12", "L3", "L5", "S2"]}                  # second set
+
+
+def packet_vals(p):
+    """One decoded packet -> the values of a SID Lab USB frame line: per pod ok, fresh, w, x, y, z; then ages."""
+    n = len(p["q"])
+    out = []
+    for k in range(n):
+        out += [(p["ok"] >> k) & 1, (p["fresh"] >> k) & 1] + [float(v) for v in p["q"][k]]
+    return out + [int(a) for a in p["age"]]
+
+
 # ---------------- data line (P0.0) ----------------
 def decode_uart(edges, levels, first, fs=DI_FS, baud=BAUD):
     """Line transitions (sample index, new level) -> bytes and the sample index of each start bit (8N1, idle high)."""

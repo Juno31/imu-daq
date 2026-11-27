@@ -4,6 +4,7 @@ The XIAO sends one SYNC pulse per recorded IMU frame: 3 ms for frame 0, 1 ms for
 frame. The DAQ records the line continuously; each rising edge after the wide frame-0 pulse is
 the DAQ time of one IMU frame (pulse k = frame k, also when a frame line was lost on USB).
 """
+import collections
 import json
 import os
 import threading
@@ -83,7 +84,7 @@ class EdgeDetector:
 
 class DaqRecorder:
     def __init__(self, out_dir, device, sync_chan="ai0", extra_chans=(), rate=20000.0,
-                 vrange=5.0, terminal="DIFF", data_line=""):
+                 vrange=5.0, terminal="DIFF", data_line="", on_packets=None):
         self.out_dir = out_dir
         self.device = device
         self.sync_chan = sync_chan
@@ -114,7 +115,9 @@ class DaqRecorder:
         self.packets = []           # decoded packets (recording); preview keeps only the last few
         self.pkt_count = 0
         self.last_packet = None
+        self.fresh_hist = collections.deque(maxlen=120)   # fresh bits of the last ~1 s of packets
         self.di_error = ""
+        self.on_packets = on_packets   # f(rows): every decoded packet, live (board on a power bank: no USB)
 
     @property
     def channels(self):
@@ -180,6 +183,12 @@ class DaqRecorder:
             if rows:
                 self.pkt_count += len(rows)
                 self.last_packet = rows[-1]
+                self.fresh_hist.extend(r["fresh"] for r in rows)
+                if self.on_packets:
+                    try:
+                        self.on_packets(rows)
+                    except Exception as e:
+                        self.di_error = f"packet handler: {e}"
                 if self.out_dir:
                     self.packets.extend(rows)
 
@@ -300,7 +309,17 @@ class DaqRecorder:
         return {"line": self.data_line, "packets": self.pkt_count, "bad": self.decoder.bad, "error": self.di_error,
                 "last_frame": lp["frame"] if lp else None,
                 "last_ok_bits": lp["ok"] if lp else None,
+                "npods": self.decoder.npods,
+                "fresh_pct": self._fresh_pct(),
                 "silent_s": round(now_s - lp["start"] / sidlab_link.DI_FS, 2) if lp else None}
+
+
+    def _fresh_pct(self):
+        """Per pod: % of the last ~1 s of packets that carried a new quaternion (fresh bit set)."""
+        n, h = self.decoder.npods, list(self.fresh_hist)
+        if not n or not h:
+            return None
+        return [round(100.0 * sum((b >> k) & 1 for b in h) / len(h), 1) for k in range(n)]
 
 
 def align(pulses, rate, n_frames, frame_us):

@@ -208,12 +208,19 @@
     for (const k of Object.keys(ST)) delete ST[k];
     const s = S || {};
     const links = s.links || {}, now = links.now || Date.now() / 1000;
-    const conn = !!s.port, sid = links.proto === "sidlab", frames = (s.rate_hz || 0) > 1;
+    const conn = !!s.port, sid = links.proto === "sidlab", usbFrames = (s.rate_hz || 0) > 1;
+    // The board normally runs on a power bank with no USB to the PC: then all it tells us arrives as
+    // packets on the DAQ data line (P0.0): frame counter, per-IMU ok / fresh bits.
+    const dq0 = s.daq || {}, lv0 = dq0.live || dq0.preview, dl0 = lv0 && lv0.data_line;
+    const pkt = !!(dl0 && dl0.npods && dl0.silent_s != null && dl0.silent_s < 1);
+    const frames = usbFrames || pkt;
     // PC <-> Teensy
-    if (!conn) set("usb", "bad", "NO PORT", "Teensy USB", [`server state: ${s.state || "no server"}`],
-      "No Teensy COM port. Board in bootloader mode (Teensy Loader shows it, no COM port)? Press Reboot in Teensy Loader. " +
-      "Otherwise check the USB cable (data cable, not charge-only) and that no other program (Arduino serial monitor) has the port.");
-    else if (!frames) set("usb", "warn", "NO FRAMES", "Teensy USB", [`port ${s.port}`, `state ${s.state}`],
+    if (!conn && pkt) set("usb", "ok", "NOT USED", "Teensy USB", ["not connected: the board runs on its power bank",
+      `board seen on the DAQ data line: ${dl0.npods} IMUs per packet, frame ${dl0.last_frame}`],
+      "");
+    else if (!conn) set("usb", "unk", "NOT USED", "Teensy USB", [`server state: ${s.state || "no server"}`, "no USB to the board (power bank)"],
+      "The board is checked through the DAQ: turn the DAQ preview on. No packets on P0.0 then means no power (power bank on? cable in?) or the pin 1 → 65 wire.");
+    else if (!usbFrames) set("usb", "warn", "NO FRAMES", "Teensy USB", [`port ${s.port}`, `state ${s.state}`],
       "Connected but no frame lines: frame clock stopped ('p') or frame lines off ('q'). Reconnect, or press Re-scan.");
     else set("usb", "ok", `${s.rate_hz.toFixed(0)} Hz`, "Teensy USB", [`port ${s.port}`, `${s.rate_hz.toFixed(1)} frames/s`,
       `firmware ${(s.hello && s.hello.fw) || "?"}`]);
@@ -237,7 +244,20 @@
       const ae = svg && svg.querySelector(`[data-addr="${name}"]`);
       if (ae && ae.textContent !== addr) ae.textContent = addr;
       let st, badge, fix = "";
-      if (!pd || !conn) { st = "unk"; badge = "—"; facts.push(conn ? "not in the firmware's column header" : "board not connected"); }
+      if (!conn && pkt) {
+        // no USB: the packet's ok / fresh bits, in the firmware's pod order (= this layout's order)
+        const fp = dl0.fresh_pct || [], okb = dl0.last_ok_bits || 0;
+        facts.push("seen on the DAQ data line (P0.0): no USB, so no firmware messages");
+        if (dl0.npods !== ORDER.length) { st = "unk"; badge = "?"; fix = `The board sends ${dl0.npods} IMUs per packet but this layout has ${ORDER.length}: connect USB once so the GUI learns the IMU names.`; }
+        else {
+          const ok = (okb >> j) & 1, fr = fp[j] != null ? fp[j] : 0;
+          facts.push(`ok bit ${ok} · new data in ${fr.toFixed(0)} % of the last second's packets`);
+          if (ok && fr >= 90) { st = "ok"; badge = "OK"; }
+          else if (ok) { st = "warn"; badge = `${fr.toFixed(0)} %`; fix = `Data arrive but some frames repeat the old value: press the Qwiic plugs on ${where} and on ${name}.`; }
+          else { st = "bad"; badge = "NOT OK"; fix = `${name} sends no data: check the Qwiic cable ${where} → ${name} (both plugs in), then power-cycle the board (power bank) so the firmware scans again.`; }
+        }
+      }
+      else if (!pd || !conn) { st = "unk"; badge = "—"; facts.push(conn ? "not in the firmware's column header" : "board not connected"); }
       else {
         const d = pd.diag;
         if (pd.hz != null) facts.push(`report rate ${(+pd.hz).toFixed(1)} Hz (firmware, 2 s)`);
@@ -274,7 +294,14 @@
       const paused = bi.paused_t && now - bi.paused_t < 6;
       if (paused) facts.push(`firmware: “${bi.paused}”`);
       let st, badge, fix = "";
-      if (!conn || !ps.length) { st = "unk"; badge = "—"; }
+      const names = LAY[b].filter(Boolean);
+      if (!conn && pkt && dl0.npods === ORDER.length) {
+        const good = names.filter((n) => ST["imu_" + n] && ST["imu_" + n].s !== "bad").length;
+        facts.push(`${good} of ${names.length} IMUs sending (DAQ data line; I2C error counts need USB)`);
+        if (!good) { st = "bad"; badge = "BUS DOWN"; fix = `No IMU on bus ${b} sends data: the fault is between the Teensy and Mux ${b}. Check the 4 wires ${pins}, ${pw}, that SDA/SCL are not swapped, then power-cycle the board.`; }
+        else { st = "ok"; badge = `${good}/${names.length}`; }
+      }
+      else if (!conn || !ps.length) { st = "unk"; badge = "—"; }
       else if (okN === 0 || bi.mux === "no answer at 0x70" || paused) {
         st = "bad"; badge = bi.mux === "no answer at 0x70" ? "NO MUX" : "BUS DOWN";
         fix = `No IMU answers on bus ${b}: the fault is between the Teensy and Mux ${b}. Check the 4 wires ${pins}, ${pw}, that SDA/SCL are not swapped, and the mux's address jumpers (0x70). Then Re-scan.`;
@@ -284,9 +311,10 @@
       } else { st = "ok"; badge = `${okN}/${ps.length}`; }
       set("bus" + b, st, badge, `Bus ${b} · Teensy → Mux ${b}`, facts, fix);
       ST["mux" + b] = { ...ST["bus" + b], title: `Mux ${b} · 0x70` };
-      if (st === "bad") for (const pd of ps) if (!pd.ok) {          // mux down: blame the bus, not every cable
-        ST["q_" + pd.name] = { ...ST["q_" + pd.name], s: "unk", fix: `Bus ${b} is down: fix that first.` };
-        ST["imu_" + pd.name] = { ...ST["imu_" + pd.name], badge: "BUS DOWN", fix: `Bus ${b} is down: fix that first.` };
+      const downNames = conn ? ps.filter((pd) => !pd.ok).map((pd) => pd.name) : names;
+      if (st === "bad") for (const n of downNames) {          // mux down: blame the bus, not every cable
+        ST["q_" + n] = { ...ST["q_" + n], s: "unk", fix: `Bus ${b} is down: fix that first.` };
+        ST["imu_" + n] = { ...ST["imu_" + n], badge: "BUS DOWN", fix: `Bus ${b} is down: fix that first.` };
       }
     }
 
@@ -333,6 +361,8 @@
     if (!daqUp) set("data", "unk", "—", "Data line", df, "Needs the DAQ preview.");
     else if (!dl) set("data", "unk", "OFF", "Data line", df, "The DAQ data line is not set (Settings → DAQ: data line port0/line0).");
     else if (dl.error) set("data", "bad", "ERROR", "Data line", df, "The DAQ could not read P0.0: see the error.");
+    else if (!frames && !conn) set("data", "bad", "NO PACKETS", "Data line", df,
+      "No packets on P0.0. With the board on its power bank this is the only way the GUI hears it: check the power bank is on and its cable is in (Teensy LED on pin 13 blinks), then the wire Teensy pin 1 (TX1) → terminal 65 (P0.0) and GND → 82.");
     else if (!frames) set("data", "unk", "—", "Data line", df, "No frames from the Teensy, so no packets expected.");
     else if (rate.pk_s == null) set("data", "unk", "…", "Data line", df, "Measuring…");
     else if (rate.pk_s < 0.5 * (s.rate_hz || 120)) set("data", "bad", rate.pk_s < 1 ? "NO PACKETS" : "FEW PACKETS", "Data line", df,
@@ -444,7 +474,7 @@
     paint();
   };
   // conntest.js grades its automatic tests from these states
-  window.connEval = () => { compute(); return { ST, ORDER, EMG, rate }; };
+  window.connEval = () => { compute(); return { ST, ORDER, EMG, rate, usb: !!(S && S.port) }; };
   function wire() {
     $("btnConnScan").onclick = () => scan(false);
     $("btnConnStatus").onclick = async () => { const j = await api("/api/podstatus"); if (j.ok) toast("Asked the firmware for its status (see the event log)"); };

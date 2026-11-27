@@ -133,6 +133,8 @@ class App:
         self.stop_info = {}
         self.busy = threading.Lock()      # one start/stop at a time
         self.stray_noted = False
+        # Board on a power bank (no USB): its frames come as packets on the DAQ data line (P0.0)
+        self.pkt = {"names": [], "t": 0.0, "off": 0, "last": None}
         # GoPros over USB: started/stopped with each recording (settings kept in host_settings.json)
         self.gopro = GoProRig(self.log, load_host_settings().get("gopro"))
         threading.Thread(target=self._maintain, name="maintain", daemon=True).start()
@@ -153,6 +155,36 @@ class App:
         """The board runs the SID Lab spine-brace firmware (teensy_spine_imu): see device.py."""
         return self.dev.proto == "sidlab"
 
+    @property
+    def daq_link(self):
+        """No USB, but the board's packets arrive on the DAQ data line (it runs on a power bank)."""
+        return not self.dev.connected and time.time() - self.pkt["t"] < 1.5
+
+    @property
+    def pod_names(self):
+        return self.dev.pod_names if self.dev.connected else self.pkt["names"]
+
+    def _on_packets(self, rows):
+        """DAQ data-line packets (reader thread). Used as the board's frames only while there is no USB."""
+        if self.dev.connected or not rows:
+            return
+        n = len(rows[0]["q"])
+        if len(self.pkt["names"]) != n:
+            saved = load_host_settings().get("pod_names") or []
+            self.pkt["names"] = list(saved) if len(saved) == n else \
+                list(sidlab_link.KNOWN_PODS.get(n) or [f"P{k + 1}" for k in range(n)])
+            self.log("info", f"board seen on the DAQ data line (no USB): {n} IMUs, "
+                             f"named {' '.join(self.pkt['names'])}", "board")
+        self.pkt["t"] = time.time()
+        perf = time.perf_counter()
+        for p in rows:
+            t = p["t_us"] + self.pkt["off"]                  # board micros() wraps every 71.6 min
+            if self.pkt["last"] is not None and t < self.pkt["last"] - (1 << 31):
+                self.pkt["off"] += 1 << 32
+                t += 1 << 32
+            self.pkt["last"] = t
+            self._on_frame("F", p["frame"], t, sidlab_link.packet_vals(p), perf)
+
     def _pod(self, name):
         if name not in self.pod_live:
             self.pod_live[name] = {"fresh": collections.deque(maxlen=100), "last_fresh": 0.0,
@@ -172,7 +204,7 @@ class App:
             self.frames.append((self.fseq, [t_us, kind, num] + vals))
             self.recent_t.append(t_us)
             rec = kind == "F" and self.session is not None and not self.session.closed
-            for k, name in enumerate(self.dev.pod_names):
+            for k, name in enumerate(self.pod_names):
                 p = self._pod(name)
                 ok, fresh = int(vals[6 * k]), int(vals[6 * k + 1])
                 p["ok"] = ok
@@ -183,7 +215,7 @@ class App:
                 if rec:
                     p["rec_frames"] += 1
                     p["rec_fresh"] += fresh
-            if rec and self.state == "starting" and self.sidlab:
+            if rec and self.state == "starting" and (self.sidlab or self.rec.get("daq_only")):
                 self.rec["board_start_t_us"] = t_us        # SID Lab firmware: the first frame after 'g' = start
                 self.state = "recording"
                 self.session.event(self.unix(perf), "start", f"first frame {num}", t_us, num)
@@ -194,7 +226,7 @@ class App:
                     self.syncmon.add_frame(num, t_us)
                 self.rec["last_frame"] = num
                 self.rec["last_t_us"] = t_us
-            elif kind == "F" and self.session is None and not self.stray_noted:
+            elif kind == "F" and self.session is None and not self.stray_noted and self.dev.connected:
                 self.stray_noted = True
                 threading.Thread(target=self._stop_stray, daemon=True).start()
 
@@ -361,6 +393,16 @@ class App:
                     if now - self.last_status >= 2.0:
                         self.last_status = now
                         self.dev.send("status")
+                if not self.dev.connected:
+                    # no USB: the board counts as present while its packets arrive on the DAQ data line
+                    if self.state in ("disconnected", "connecting") and self.daq_link:
+                        self.state = "idle"
+                    elif self.state == "idle" and not self.daq_link:
+                        self.state = "disconnected"
+                elif self.dev.pod_names and self.dev.pod_names != getattr(self, "_saved_names", None):
+                    self._saved_names = list(self.dev.pod_names)     # names for the no-USB packets
+                    if load_host_settings().get("pod_names") != self._saved_names:
+                        save_host_settings({"pod_names": self._saved_names})
                 self._manage_preview(now)
                 d = self.daq
                 if d is not None and d.error and not getattr(d, "_error_logged", False):
@@ -434,7 +476,8 @@ class App:
             try:
                 r = daqmod.DaqRecorder(None, cfg["device"], cfg["sync_chan"],
                                        [c.strip() for c in str(cfg["extra_chans"]).split(",") if c.strip()],
-                                       cfg["rate"], cfg["range"], cfg["terminal"], cfg.get("data_line", ""))
+                                       cfg["rate"], cfg["range"], cfg["terminal"], cfg.get("data_line", ""),
+                                       on_packets=self._on_packets)
                 r.start(self.unix)
                 self.preview, self.preview_err = r, ""
             except Exception as e:
@@ -488,20 +531,29 @@ class App:
         try:
             if self.state != "idle":
                 raise RuntimeError(f"cannot start while {self.state}")
-            if not self.dev.pod_names:
+            daq_only = not self.dev.connected     # board on a power bank: everything comes through the DAQ
+            if not self.pod_names:
                 raise RuntimeError("board has not reported its IMUs yet")
+            if daq_only and not (self.daq_cfg["enabled"] and self.daq_cfg["device"] and self.daq_cfg.get("data_line")):
+                raise RuntimeError("no USB to the board: recording needs the DAQ with its data line (P0.0)")
+            names = list(self.pod_names)
             with self.preview_lock:
                 self.state = "starting"
             self._stop_preview()                 # the recording task needs the DAQ
-            hello = dict(self.dev.hello)
+            if daq_only:
+                hello = {"fw": "teensy_spine_imu", "proto": "sidlab", "link": "DAQ data line (no USB)",
+                         "frame_us": round(1e6 / 120), "quat": "game", "pods": ",".join(names)}
+            else:
+                hello = dict(self.dev.hello)
             frame_us = int(hello.get("frame_us", 10000))
             meta = dict(meta)
-            meta.update({"app_version": APP_VERSION, "firmware": hello, "port": self.dev.port,
+            meta.update({"app_version": APP_VERSION, "firmware": hello, "port": self.dev.port if not daq_only else None,
+                         "board_link": "daq" if daq_only else "usb",
                          "pc_start_unix_s": time.time(), "daq_config": dict(self.daq_cfg),
                          "orientation_mode": hello.get("quat", "game"),
                          "orientation_mode_name": QUAT_MODES.get(hello.get("quat", "game"), "")})
             sensors = "acc" in str(hello.get("sensors", ""))
-            sess = Session(self.data_dir, meta, self.dev.pod_names, sensors=sensors, ages=self.sidlab)
+            sess = Session(self.data_dir, meta, names, sensors=sensors, ages=self.sidlab or daq_only)
             save_spine_cal(sess.dir, getattr(self, "spine_cal", None))
             if not str(meta.get("task", "")).startswith("emg_"):   # the EMG normalization this trial relies on
                 norm = os.path.join(os.path.dirname(sess.dir), "emg_norm.json")
@@ -518,7 +570,7 @@ class App:
             with self.lock:
                 for p in self.pod_live.values():
                     p["rec_frames"] = p["rec_fresh"] = 0
-                self.rec = {"t0": time.time(), "frame_us": frame_us}
+                self.rec = {"t0": time.time(), "frame_us": frame_us, "daq_only": daq_only}
                 self.session = sess
             self.log("info", f"session {sess.name}")
             # GoPros first: they take ~1 s to start encoding, so the video covers frame 0
@@ -529,13 +581,14 @@ class App:
                     sess.event(self.unix(), "gopro_start", ", ".join(ok) or "none started")
                     sess.write_meta({"gopro": {n: {k: r.get(k) for k in ("serial", "model", "ok", "settings")}
                                                for n, r in gp.items()}})
-            if self.sidlab:
+            if self.sidlab and not daq_only:
                 # SID Lab firmware: stop its frame clock; after 0.5 s without frames it closes the SD file, and
                 # the next 'g' starts a new SD file at frame 0 (with the 4 ms SYNC marker)
                 self.dev.send("clock_stop")
                 time.sleep(0.7)
             # DAQ next, so it sees the frame-0 pulse
             self.daq = None
+            self.start_evt.clear()           # (no USB: the first data-line packet is the start)
             cfg = self.daq_cfg
             if cfg["enabled"]:
                 if not cfg["device"]:
@@ -549,7 +602,7 @@ class App:
                         d = daqmod.DaqRecorder(sess.dir, cfg["device"], cfg["sync_chan"],
                                                [c.strip() for c in str(cfg["extra_chans"]).split(",") if c.strip()],
                                                cfg["rate"], cfg["range"], cfg["terminal"],
-                                               cfg.get("data_line", ""))
+                                               cfg.get("data_line", ""), on_packets=self._on_packets)
                         d.start(self.unix)
                         self.daq = d
                         self.log("info", f"DAQ {cfg['device']} recording {', '.join(d.channels)} at "
@@ -558,12 +611,16 @@ class App:
                     except Exception as e:
                         msg = f"DAQ start failed: {e}"
                         sess.event(self.unix(), "daq_error", msg)
-                        if cfg.get("require"):
+                        if cfg.get("require") or daq_only:
                             raise RuntimeError(msg)
                         self.log("error", msg + " — recording IMU only", "daq")
             self.syncmon = SyncMonitor(frame_us, self.daq.rate if self.daq else None)
-            self.start_evt.clear()
-            if self.sidlab:
+            if daq_only:
+                if not self.start_evt.wait(3.0):
+                    raise RuntimeError("no packets from the board on the DAQ data line (P0.0): is it powered?")
+                self.log("info", "recording through the DAQ (board on its power bank, no USB): the trial starts at "
+                                 f"frame {self.rec.get('last_frame')}, no SD-card copy")
+            elif self.sidlab:
                 self.dev.sd = {}
                 self.dev.recording = True
                 self.dev.send("clock_go")
@@ -716,7 +773,7 @@ class App:
                     self.syncmon.update(d, final=True)
                 pulses = list(d.edges.pulses)
                 frames_sent = int(self.stop_info.get("frames", sess.frames))
-                if self.sidlab:
+                if self.sidlab or self.rec.get("daq_only"):
                     align = self._align_sidlab(sess, d, pulses)
                 else:
                     align = daqmod.align(pulses, d.rate, frames_sent, self.rec.get("frame_us", 10000))
@@ -748,7 +805,7 @@ class App:
                     self.last_summary = summary
                 self.session = None
                 self.stray_noted = False
-                self.state = "idle" if self.dev.connected and self.hello_at else "disconnected"
+                self.state = "idle" if (self.dev.connected and self.hello_at) or self.rec.get("daq_only") else "disconnected"
         pods = ", ".join(f"{k} {v['fresh_pct']:.1f}%" for k, v in summary.get("pods", {}).items())
         ds = summary.get("daq_sync")
         sync = "" if ds is None else (" | SYNC PASS" if ds.get("ok") else f" | SYNC FAIL: {ds.get('reason')}")
@@ -863,7 +920,7 @@ class App:
             rate = (len(t) - 1) / ((t[-1] - t[0]) / 1e6) if len(t) > 10 and t[-1] > t[0] else 0.0
             now_perf = time.perf_counter()
             pods = []
-            for k, name in enumerate(self.dev.pod_names):
+            for k, name in enumerate(self.pod_names):
                 p = self._pod(name)
                 fr = p["fresh"]
                 fw = self.fw_pods.get(name, {})
@@ -895,7 +952,8 @@ class App:
             sm = self.syncmon
             out = {
                 "app_version": APP_VERSION, "state": self.state, "port": self.dev.port if self.dev.connected else None,
-                "want_port": self.want_port, "hello": self.dev.hello, "rate_hz": round(rate, 2),
+                "want_port": self.want_port, "hello": self.dev.hello,
+                "link": "usb" if self.dev.connected else ("daq" if self.daq_link else None), "rate_hz": round(rate, 2),
                 "quat_mode": self.quat_mode,
                 "board": self.fw_status, "pods": pods, "rec": rec, "clock": self.clock.snapshot(),
                 "daq": {"cfg": self.daq_cfg, "devices": self.daq_devices, "live": d.live() if d else None,
