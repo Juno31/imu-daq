@@ -1,6 +1,7 @@
 """Generates teensy41_wiring_adafruit.html: pin-level wiring of the second set. It is the same Teensy 4.1 brace
 wiring as teensy41_wiring.html, but with Adafruit PCA9546A STEMMA QT muxes (product 5664) and Adafruit BNO085
-IMUs (product 4754) at their default 0x4A. Firmware: firmware/teensy_spine_imu (probes 0x4B, then 0x4A).
+IMUs (product 4754) at their default 0x4A. Six IMUs: Mux A ch0-2 = T1 T7 T12, Mux B ch0-2 = L3 L5 S2, ch3 free.
+Firmware: firmware/teensy_spine_imu (six pods; probes 0x4B, then 0x4A).
 
 Board geometry and silkscreen labels come from the Adafruit Eagle files (8 px per mm):
   BNO085:   hardware/dimension/adafruit_bno085/Adafruit_BNO08x.brd. 25.4 x 22.86 mm. Bottom header VIN 3Vo GND SCL
@@ -47,7 +48,7 @@ MUX_HDR = [("V+", 5.08), ("−", 7.62), ("SCL", 10.16), ("SDA", 12.70), ("RST", 
 MUX_SOCK = {0: (8.89, "b"), 1: (16.51, "b"), 3: (8.89, "t"), 2: (16.51, "t")}          # channel: (x mm, edge)
 
 
-def mux(x0, y0, title):
+def mux(x0, y0, title, used=(0, 1, 2, 3)):
     """Returns (svg parts, {ch: socket outer point}, input socket outer point)."""
     Y = lambda mm: y0 + (MUX_H - mm) * S
     X = lambda mm: x0 + mm * S
@@ -58,8 +59,9 @@ def mux(x0, y0, title):
     socks = {}
     for ch, (xmm, edge) in MUX_SOCK.items():
         yy = y0 - 2 if edge == "t" else y0 + MUX_H * S - 4.5 * S + 2
-        b.append(R(X(xmm) - 24, yy, 48, 4.5 * S, "part fa", 2))
-        b.append(T(X(xmm), yy + (52 if edge == "t" else -8), str(ch), "pin b", "middle"))
+        b.append(R(X(xmm) - 24, yy, 48, 4.5 * S, "part fa" if ch in used else "part", 2))
+        b.append(T(X(xmm), yy + (52 if edge == "t" else -8), str(ch) if ch in used else f"{ch} free",
+                   "pin b" if ch in used else "pin8", "middle"))
         socks[ch] = (X(xmm), y0 - 2 if edge == "t" else y0 + MUX_H * S + 2)
     b.append(R(x0 - 2, Y(10.16) - 24, 4.5 * S, 48, "part fa", 2))
     b.append(T(x0 + 16, Y(10.16) - 30, "IN", "pin b", "middle"))
@@ -87,14 +89,14 @@ def figure():
     LEAD_Y = 331                       # = mux input socket centre (MY + (20.32 - 10.16) * S)
 
     def column(cx, name, sites, imu0):
-        """One mux with its 4 IMUs: ch3/ch2 above, ch0/ch1 below (where the sockets are)."""
+        """One mux with its 3 IMUs: ch2 above, ch0/ch1 below (where the sockets are); ch3 stays free."""
         out = []
-        mb, socks, inp = mux(cx + 200, MY, name)
+        mb, socks, inp = mux(cx + 200, MY, name, used=tuple(range(len(sites))))
         out += mb
         place = {3: (cx + 60, TOPY), 2: (cx + 330, TOPY), 0: (cx + 60, BOTY), 1: (cx + 330, BOTY)}
         chan = {3: cx + 35, 0: cx + 35, 2: cx + 305, 1: cx + 305}        # cable channels left of each IMU
         jog = {3: MY - 18, 2: MY - 10, 0: MY + MUX_H * S + 18, 1: MY + MUX_H * S + 10}
-        for ch in (0, 1, 2, 3):
+        for ch in range(len(sites)):
             px, py = place[ch]
             ib, s_in = bno(px, py, f"IMU{imu0 + ch} · {sites[ch]} · 0x4A")
             out += ib
@@ -103,9 +105,9 @@ def figure():
             out.append(T(chan[ch] + 6, (jog[ch] + s_in[1]) / 2, f"ch{ch}", "pin8 q"))
         return out, inp
 
-    cb, inB = column(20, "Mux B · Wire", ["T11", "L1", "L3", "S1"], 5)
+    cb, inB = column(20, "Mux B · Wire", ["L3", "L5", "S2"], 4)
     b += cb
-    ca, inA = column(640, "Mux A · Wire1", ["C7", "T3", "T6", "T9"], 1)
+    ca, inA = column(640, "Mux A · Wire1", ["T1", "T7", "T12"], 1)
     b += ca
 
     # ---------------- STEMMA QT / Qwiic-to-jumper leads: Teensy pins -> plug -> cable -> mux IN
@@ -146,7 +148,7 @@ def figure():
         b += term(tx, ty, num, lab, f"t{c}")
         b.append(W([pin, (pin[0], jy), (tx, jy), (tx, ty - 9)], f"w{c}"))
     return svg(1220, 990, "Pin-level wiring of the second set: Teensy 4.1, two Adafruit PCA9546A muxes, "
-                          "eight Adafruit BNO085 and the NI USB-6363", b)
+                          "six Adafruit BNO085 and the NI USB-6363", b)
 
 
 LEGEND = ('<div class="legend"><span><i style="border-color:var(--w3)"></i>3.3 V</span>'
@@ -159,7 +161,7 @@ page = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Second set wiring · Adafruit PCA9546A + BNO085</title><style>{CSS}</style></head><body><main>
 <h1>Second set wiring · Adafruit PCA9546A + BNO085 · pin level</h1>
-<p>Same Teensy pins and mux channels as the senior's brace. Firmware <code>firmware/teensy_spine_imu</code> finds the BNO085 at 0x4A.</p>
+<p>Six IMUs, same Teensy pins as the senior's brace. Mux A ch0–2 = T1 T7 T12, Mux B ch0–2 = L3 L5 S2, ch3 free. Firmware <code>firmware/teensy_spine_imu</code> finds the BNO085 at 0x4A.</p>
 {LEGEND}
 <div class="dia">{figure()}</div>
 <p>Teensy on USB to the PC. Everything on 3V3, never 5 V. EMG wiring unchanged: <a href="emg_wiring.html">emg_wiring.html</a>.</p>

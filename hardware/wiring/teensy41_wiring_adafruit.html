@@ -38,9 +38,9 @@ svg text.tc { fill:var(--wc); } svg text.te { fill:var(--we); } svg text.ts { fi
 .cab { fill:none; stroke:var(--muted); stroke-width:7; stroke-linecap:round; stroke-linejoin:round; }
 </style></head><body><main>
 <h1>Second set wiring · Adafruit PCA9546A + BNO085 · pin level</h1>
-<p>Same Teensy pins and mux channels as the senior's brace. Firmware <code>firmware/teensy_spine_imu</code> finds the BNO085 at 0x4A.</p>
+<p>Six IMUs, same Teensy pins as the senior's brace. Mux A ch0–2 = T1 T7 T12, Mux B ch0–2 = L3 L5 S2, ch3 free. Firmware <code>firmware/teensy_spine_imu</code> finds the BNO085 at 0x4A.</p>
 <div class="legend"><span><i style="border-color:var(--w3)"></i>3.3 V</span><span><i style="border-color:var(--wg)"></i>GND</span><span><i style="border-color:var(--wd)"></i>SDA</span><span><i style="border-color:var(--wc)"></i>SCL</span><span><i style="border-color:var(--wt)"></i>IMU data (TX1 → P0.0)</span><span><i style="border-color:var(--ws)"></i>SYNC</span><span><i style="border-color:var(--accent);border-top-width:5px"></i>STEMMA QT / Qwiic cable</span></div>
-<div class="dia"><svg viewBox="0 0 1220 990" role="img" aria-label="Pin-level wiring of the second set: Teensy 4.1, two Adafruit PCA9546A muxes, eight Adafruit BNO085 and the NI USB-6363" xmlns="http://www.w3.org/2000/svg">
+<div class="dia"><svg viewBox="0 0 1220 990" role="img" aria-label="Pin-level wiring of the second set: Teensy 4.1, two Adafruit PCA9546A muxes, six Adafruit BNO085 and the NI USB-6363" xmlns="http://www.w3.org/2000/svg">
 <rect class="pcb" x="300" y="720" width="592" height="128" rx="6"/>
 <rect class="part" x="286" y="760" width="38" height="48" rx="3"/>
 <text class="s" x="305" y="789" text-anchor="middle">USB</text>
@@ -159,8 +159,8 @@ svg text.tc { fill:var(--wc); } svg text.te { fill:var(--we); } svg text.ts { fi
 <text class="pin b" x="291.1" y="370.6" text-anchor="middle">0</text>
 <rect class="part fa" x="328.1" y="378.6" width="48" height="36" rx="2"/>
 <text class="pin b" x="352.1" y="370.6" text-anchor="middle">1</text>
-<rect class="part fa" x="267.1" y="248" width="48" height="36" rx="2"/>
-<text class="pin b" x="291.1" y="300" text-anchor="middle">3</text>
+<rect class="part" x="267.1" y="248" width="48" height="36" rx="2"/>
+<text class="pin8" x="291.1" y="300" text-anchor="middle">3 free</text>
 <rect class="part fa" x="328.1" y="248" width="48" height="36" rx="2"/>
 <text class="pin b" x="352.1" y="300" text-anchor="middle">2</text>
 <rect class="part fa" x="218" y="307.3" width="36" height="48" rx="2"/>
@@ -195,7 +195,7 @@ svg text.tc { fill:var(--wc); } svg text.te { fill:var(--we); } svg text.ts { fi
 <text class="pin" x="232.4" y="602.6" text-anchor="middle">INT</text>
 <rect class="part fa" x="78" y="517.4" width="36" height="48" rx="2"/>
 <rect class="part" x="249.2" y="517.4" width="36" height="48" rx="2"/>
-<text class="b" x="181.6" y="537.4" text-anchor="middle">IMU5 · T11 · 0x4A</text>
+<text class="b" x="181.6" y="537.4" text-anchor="middle">IMU4 · L3 · 0x4A</text>
 <text class="pin8" x="181.6" y="553.4" text-anchor="middle">BNO085 · DI open</text>
 <path class="qw" d="M291.1 414.6 L291.1 430.6 L55 430.6 L55 541.4 L78 541.4"/>
 <text class="pin8 q" x="61" y="486">ch0</text>
@@ -226,7 +226,7 @@ svg text.tc { fill:var(--wc); } svg text.te { fill:var(--we); } svg text.ts { fi
 <text class="pin" x="502.4" y="602.6" text-anchor="middle">INT</text>
 <rect class="part fa" x="348" y="517.4" width="36" height="48" rx="2"/>
 <rect class="part" x="519.2" y="517.4" width="36" height="48" rx="2"/>
-<text class="b" x="451.6" y="537.4" text-anchor="middle">IMU6 · L1 · 0x4A</text>
+<text class="b" x="451.6" y="537.4" text-anchor="middle">IMU5 · L5 · 0x4A</text>
 <text class="pin8" x="451.6" y="553.4" text-anchor="middle">BNO085 · DI open</text>
 <path class="qw" d="M352.1 414.6 L352.1 422.6 L325 422.6 L325 541.4 L348 541.4"/>
 <text class="pin8 q" x="331" y="482">ch1</text>
@@ -257,41 +257,10 @@ svg text.tc { fill:var(--wc); } svg text.te { fill:var(--we); } svg text.ts { fi
 <text class="pin" x="502.4" y="172.6" text-anchor="middle">INT</text>
 <rect class="part fa" x="348" y="87.4" width="36" height="48" rx="2"/>
 <rect class="part" x="519.2" y="87.4" width="36" height="48" rx="2"/>
-<text class="b" x="451.6" y="107.4" text-anchor="middle">IMU7 · L3 · 0x4A</text>
+<text class="b" x="451.6" y="107.4" text-anchor="middle">IMU6 · S2 · 0x4A</text>
 <text class="pin8" x="451.6" y="123.4" text-anchor="middle">BNO085 · DI open</text>
 <path class="qw" d="M352.1 248 L352.1 240 L325 240 L325 111.4 L348 111.4"/>
 <text class="pin8 q" x="331" y="175.7">ch2</text>
-<rect class="pcb" x="80" y="20" width="203.2" height="182.9" rx="14"/>
-<circle class="pad" cx="130.8" cy="40.3" r="5"/>
-<text class="pin" x="130.8" y="57.3" text-anchor="middle">BT</text>
-<circle class="pad" cx="151.1" cy="40.3" r="5"/>
-<text class="pin" x="151.1" y="57.3" text-anchor="middle">P0</text>
-<circle class="pad" cx="171.4" cy="40.3" r="5"/>
-<text class="pin" x="171.4" y="57.3" text-anchor="middle">P1</text>
-<circle class="pad" cx="191.8" cy="40.3" r="5"/>
-<text class="pin" x="191.8" y="57.3" text-anchor="middle">RST</text>
-<circle class="pad" cx="212.1" cy="40.3" r="5"/>
-<text class="pin" x="212.1" y="57.3" text-anchor="middle">DI</text>
-<circle class="pad" cx="232.4" cy="40.3" r="5"/>
-<text class="pin" x="232.4" y="57.3" text-anchor="middle">CS</text>
-<circle class="pad" cx="130.8" cy="182.6" r="5"/>
-<text class="pin" x="130.8" y="172.6" text-anchor="middle">VIN</text>
-<circle class="pad" cx="151.1" cy="182.6" r="5"/>
-<text class="pin" x="151.1" y="172.6" text-anchor="middle">3Vo</text>
-<circle class="pad" cx="171.4" cy="182.6" r="5"/>
-<text class="pin" x="171.4" y="172.6" text-anchor="middle">GND</text>
-<circle class="pad" cx="191.8" cy="182.6" r="5"/>
-<text class="pin" x="191.8" y="172.6" text-anchor="middle">SCL</text>
-<circle class="pad" cx="212.1" cy="182.6" r="5"/>
-<text class="pin" x="212.1" y="172.6" text-anchor="middle">SDA</text>
-<circle class="pad" cx="232.4" cy="182.6" r="5"/>
-<text class="pin" x="232.4" y="172.6" text-anchor="middle">INT</text>
-<rect class="part fa" x="78" y="87.4" width="36" height="48" rx="2"/>
-<rect class="part" x="249.2" y="87.4" width="36" height="48" rx="2"/>
-<text class="b" x="181.6" y="107.4" text-anchor="middle">IMU8 · S1 · 0x4A</text>
-<text class="pin8" x="181.6" y="123.4" text-anchor="middle">BNO085 · DI open</text>
-<path class="qw" d="M291.1 248 L291.1 232 L55 232 L55 111.4 L78 111.4"/>
-<text class="pin8 q" x="61" y="171.7">ch3</text>
 <rect class="pcb" x="840" y="250" width="203.2" height="162.6" rx="6"/>
 <circle class="pad" cx="1022.9" cy="371.9" r="5"/>
 <text class="pin" x="1012.9" y="375.9" text-anchor="end">V+</text>
@@ -307,8 +276,8 @@ svg text.tc { fill:var(--wc); } svg text.te { fill:var(--we); } svg text.ts { fi
 <text class="pin b" x="911.1" y="370.6" text-anchor="middle">0</text>
 <rect class="part fa" x="948.1" y="378.6" width="48" height="36" rx="2"/>
 <text class="pin b" x="972.1" y="370.6" text-anchor="middle">1</text>
-<rect class="part fa" x="887.1" y="248" width="48" height="36" rx="2"/>
-<text class="pin b" x="911.1" y="300" text-anchor="middle">3</text>
+<rect class="part" x="887.1" y="248" width="48" height="36" rx="2"/>
+<text class="pin8" x="911.1" y="300" text-anchor="middle">3 free</text>
 <rect class="part fa" x="948.1" y="248" width="48" height="36" rx="2"/>
 <text class="pin b" x="972.1" y="300" text-anchor="middle">2</text>
 <rect class="part fa" x="838" y="307.3" width="36" height="48" rx="2"/>
@@ -343,7 +312,7 @@ svg text.tc { fill:var(--wc); } svg text.te { fill:var(--we); } svg text.ts { fi
 <text class="pin" x="852.4" y="602.6" text-anchor="middle">INT</text>
 <rect class="part fa" x="698" y="517.4" width="36" height="48" rx="2"/>
 <rect class="part" x="869.2" y="517.4" width="36" height="48" rx="2"/>
-<text class="b" x="801.6" y="537.4" text-anchor="middle">IMU1 · C7 · 0x4A</text>
+<text class="b" x="801.6" y="537.4" text-anchor="middle">IMU1 · T1 · 0x4A</text>
 <text class="pin8" x="801.6" y="553.4" text-anchor="middle">BNO085 · DI open</text>
 <path class="qw" d="M911.1 414.6 L911.1 430.6 L675 430.6 L675 541.4 L698 541.4"/>
 <text class="pin8 q" x="681" y="486">ch0</text>
@@ -374,7 +343,7 @@ svg text.tc { fill:var(--wc); } svg text.te { fill:var(--we); } svg text.ts { fi
 <text class="pin" x="1122.4" y="602.6" text-anchor="middle">INT</text>
 <rect class="part fa" x="968" y="517.4" width="36" height="48" rx="2"/>
 <rect class="part" x="1139.2" y="517.4" width="36" height="48" rx="2"/>
-<text class="b" x="1071.6" y="537.4" text-anchor="middle">IMU2 · T3 · 0x4A</text>
+<text class="b" x="1071.6" y="537.4" text-anchor="middle">IMU2 · T7 · 0x4A</text>
 <text class="pin8" x="1071.6" y="553.4" text-anchor="middle">BNO085 · DI open</text>
 <path class="qw" d="M972.1 414.6 L972.1 422.6 L945 422.6 L945 541.4 L968 541.4"/>
 <text class="pin8 q" x="951" y="482">ch1</text>
@@ -405,41 +374,10 @@ svg text.tc { fill:var(--wc); } svg text.te { fill:var(--we); } svg text.ts { fi
 <text class="pin" x="1122.4" y="172.6" text-anchor="middle">INT</text>
 <rect class="part fa" x="968" y="87.4" width="36" height="48" rx="2"/>
 <rect class="part" x="1139.2" y="87.4" width="36" height="48" rx="2"/>
-<text class="b" x="1071.6" y="107.4" text-anchor="middle">IMU3 · T6 · 0x4A</text>
+<text class="b" x="1071.6" y="107.4" text-anchor="middle">IMU3 · T12 · 0x4A</text>
 <text class="pin8" x="1071.6" y="123.4" text-anchor="middle">BNO085 · DI open</text>
 <path class="qw" d="M972.1 248 L972.1 240 L945 240 L945 111.4 L968 111.4"/>
 <text class="pin8 q" x="951" y="175.7">ch2</text>
-<rect class="pcb" x="700" y="20" width="203.2" height="182.9" rx="14"/>
-<circle class="pad" cx="750.8" cy="40.3" r="5"/>
-<text class="pin" x="750.8" y="57.3" text-anchor="middle">BT</text>
-<circle class="pad" cx="771.1" cy="40.3" r="5"/>
-<text class="pin" x="771.1" y="57.3" text-anchor="middle">P0</text>
-<circle class="pad" cx="791.4" cy="40.3" r="5"/>
-<text class="pin" x="791.4" y="57.3" text-anchor="middle">P1</text>
-<circle class="pad" cx="811.8" cy="40.3" r="5"/>
-<text class="pin" x="811.8" y="57.3" text-anchor="middle">RST</text>
-<circle class="pad" cx="832.1" cy="40.3" r="5"/>
-<text class="pin" x="832.1" y="57.3" text-anchor="middle">DI</text>
-<circle class="pad" cx="852.4" cy="40.3" r="5"/>
-<text class="pin" x="852.4" y="57.3" text-anchor="middle">CS</text>
-<circle class="pad" cx="750.8" cy="182.6" r="5"/>
-<text class="pin" x="750.8" y="172.6" text-anchor="middle">VIN</text>
-<circle class="pad" cx="771.1" cy="182.6" r="5"/>
-<text class="pin" x="771.1" y="172.6" text-anchor="middle">3Vo</text>
-<circle class="pad" cx="791.4" cy="182.6" r="5"/>
-<text class="pin" x="791.4" y="172.6" text-anchor="middle">GND</text>
-<circle class="pad" cx="811.8" cy="182.6" r="5"/>
-<text class="pin" x="811.8" y="172.6" text-anchor="middle">SCL</text>
-<circle class="pad" cx="832.1" cy="182.6" r="5"/>
-<text class="pin" x="832.1" y="172.6" text-anchor="middle">SDA</text>
-<circle class="pad" cx="852.4" cy="182.6" r="5"/>
-<text class="pin" x="852.4" y="172.6" text-anchor="middle">INT</text>
-<rect class="part fa" x="698" y="87.4" width="36" height="48" rx="2"/>
-<rect class="part" x="869.2" y="87.4" width="36" height="48" rx="2"/>
-<text class="b" x="801.6" y="107.4" text-anchor="middle">IMU4 · T9 · 0x4A</text>
-<text class="pin8" x="801.6" y="123.4" text-anchor="middle">BNO085 · DI open</text>
-<path class="qw" d="M911.1 248 L911.1 232 L675 232 L675 111.4 L698 111.4"/>
-<text class="pin8 q" x="681" y="171.7">ch3</text>
 <rect class="plug" x="24" y="648" width="42" height="12" rx="2"/>
 <text class="lab" x="74" y="658">lead B</text>
 <path class="w wg" d="M342 732 L342 702 L30 702 L30 660"/>
