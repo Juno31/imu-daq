@@ -224,5 +224,6 @@ page = f"""<!doctype html>
 <p>Teensy on USB to the PC (power + status). FRAME_CLOCK 2 (normal): Teensy makes its own 120 Hz frames, pin 4 stays unconnected.</p>
 </main></body></html>
 """
-OUT.write_text(page, encoding="utf-8")
-print("wrote", OUT, len(page))
+if __name__ == "__main__":          # gen_wiring_adafruit.py imports the helpers and CSS
+    OUT.write_text(page, encoding="utf-8")
+    print("wrote", OUT, len(page))
