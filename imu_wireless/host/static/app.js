@@ -117,6 +117,7 @@
     if (cal.height_cm === cm) return;
     await tryApi("/api/spine_cal", { ...cal, height_cm: cm });
   }
+  window.FlowMark = (k, on) => markFlow(k, on);
   function markFlow(k, on) {
     const a = document.querySelector(`#flow a[data-v="${k}"]`); if (a) a.classList.toggle("done", !!on);
   }
@@ -168,16 +169,17 @@
     if (br) rows.push(["bridge", `${br.name} · ${br.mode === "ap" ? "own network" : br.mode === "sim" ? "simulator" : br.ssid} · ${br.ip}`],
       ["WiFi signal", br.mode === "sta" || br.mode === "sim" ? `${br.rssi} dBm (ch ${br.ch})` : `own network (ch ${br.ch})`],
       ["bridge errors", `${br.bad} bad from Teensy · ${br.drops} dropped to PC`]);
-    if (inf.fw) rows.push(["firmware", `${inf.fw} ${inf.ver} · ${inf.npods} IMUs · ${Math.round(1e6 / (+inf.frame_us || 8333))} Hz`]);
+    if (inf.fw) rows.push(["firmware", `${inf.fw} ${inf.ver} · ${inf.npods} IMUs · ${Math.round(1e6 / (+inf.frame_us || 10000))} Hz`]);
     if (b.sd) rows.push(["SD card", b.sd === "ok" ? `OK · ${b.free_mb} MB free · ${b.file}` : b.sd === "off" ? "not built in" : "MISSING (only the PC copy is saved)"]);
     if (b.i2c_err) rows.push(["Teensy", `I2C errors ${b.i2c_err} · missed frames ${b.missed} · link drops ${b.link_drop} · up ${b.up_s} s`]);
     if (S.board_age_s > 3) rows.push(["", `no status from the Teensy for ${S.board_age_s} s`]);
     $("linkTable").innerHTML = rows.filter((r) => r[1]).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join("");
     $("linkNote").textContent = l.error && !l.connected ? l.error : "";
+    $("linkNote").title = $("linkNote").textContent;
     $("optFill").checked = !!S.settings.auto_fill; $("optAuto").checked = !!S.settings.auto_connect;
     $("podTable").innerHTML = `<tr><th>IMU</th><th>where</th><th>addr</th><th>Hz</th><th>fresh</th><th></th></tr>` +
       (S.pods.length ? S.pods.map((p) => {
-        const good = p.ok && (p.hz == null || p.hz > 100);
+        const good = p.ok && (p.hz == null || p.hz > 0.9 * (S.expected_hz || 100));
         return `<tr><td><b>${esc(p.name)}</b></td><td>${esc(p.where ? "mux " + p.where[0] + " ch" + p.where.slice(1) : "")}</td><td>${p.addr ? "0x" + esc(p.addr) : ""}</td>
         <td>${p.hz != null ? p.hz.toFixed(1) : "—"}</td><td>${p.fresh_pct != null ? p.fresh_pct.toFixed(0) + " %" : "—"}</td>
         <td><span class="pill ${good ? "good" : p.ok ? "warn" : "bad"}">${good ? "OK" : p.ok ? "slow" : "NO DATA"}</span></td></tr>`;
@@ -404,7 +406,8 @@
   function renderStatus() {
     const l = S.link || {};
     const conn = l.connected, rec = !!S.rec;
-    $("connDot").className = "dot " + (conn ? (S.rate_hz > 100 ? "on" : "wait") : l.want ? "wait" : "");
+    const E = S.expected_hz || 100;                    // the board's frame rate (from @info)
+    $("connDot").className = "dot " + (conn ? (S.rate_hz > 0.9 * E ? "on" : "wait") : l.want ? "wait" : "");
     $("connText").textContent = conn ? S.port : l.want ? `Reconnecting to ${l.want[1]}…` : "No board";
     const br = S.bridge;
     $("rssiChip").classList.toggle("hidden", !(conn && br && br.rssi && +br.rssi !== 0));
@@ -414,11 +417,10 @@
       $("rssiChip").className = "chip mono " + (r > -65 ? "good" : r > -78 ? "warn" : "bad");
     }
     $("rateChip").textContent = `${S.rate_hz.toFixed(0)} Hz`;
-    $("rateChip").className = "chip mono " + (!conn ? "" : S.rate_hz > 110 ? "good" : S.rate_hz > 60 ? "warn" : "bad");
+    $("rateChip").className = "chip mono " + (!conn ? "" : S.rate_hz > 0.9 * E ? "good" : S.rate_hz > 0.5 * E ? "warn" : "bad");
     const st = $("stateBadge");
     st.textContent = rec ? "REC" : (S.state || "—").toUpperCase();
     st.className = "badge " + (rec ? "rec" : S.state === "idle" ? "idle" : ["connecting", "starting", "stopping"].includes(S.state) ? "busy" : "");
-    markFlow("connect", conn && S.pods.length && S.pods.every((p) => p.ok));
     // banners
     const bn = [];
     if (S.stop_pending) bn.push(["warn", "Stop was pressed while the link was down: the board is told to stop as soon as it is back."]);
@@ -435,10 +437,11 @@
     for (const n of names) {
       const p = S.pods.find((x) => x.name === n), el = $("st-" + n); if (!el || !p) continue;
       el.textContent = p.ok ? (p.hz != null ? p.hz.toFixed(0) + " Hz" : "OK") : "NO DATA";
-      el.className = "pill " + (p.ok ? (p.hz == null || p.hz > 100 ? "good" : "warn") : "bad");
+      el.className = "pill " + (p.ok ? (p.hz == null || p.hz > 0.9 * (S.expected_hz || 100) ? "good" : "warn") : "bad");
     }
     renderLink();
     renderRec();
+    if (window.connRender) window.connRender(S, { api, toast });
   }
 
   let lastDump = null, wasRec = false, lastListT = 0;

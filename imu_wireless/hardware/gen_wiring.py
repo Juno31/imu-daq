@@ -94,7 +94,7 @@ def figure():
     XX, XY = 640, 930
     xb, X = xiao(XX, XY, {"D6": "t", "D7": "e", "5V": "5", "GND": "g"})
     b += xb
-    b.append(T(XX + 75, XY - 26, "WiFi bridge · XIAO ESP32-S3 · UART1 1 Mbaud", "b", "middle"))
+    b.append(T(XX + 75, XY + 238, "WiFi bridge · XIAO ESP32-S3 · UART1 1 Mbaud", "b", "middle"))
     rx2, tx2, gnd, vin = p("b", 8), p("b", 9), p("b", 0), p("t", 0)
     d6, d7, x5, xg = X["D6"], X["D7"], X["5V"], X["GND"]
     # pin 7 RX2 <- D6 TX
@@ -109,8 +109,6 @@ def figure():
     b.append(T(560, 1210, "5 V (VIN → XIAO 5V)", "pin8 b t5"))
     b.append(T(rx2[0] - 6, 1010, "RX2 ← TX", "pin8 b tt", "end"))
     b.append(T(906, 960, "TX2 → RX", "pin8 b te"))
-    for y in (x5[1], xg[1]):                       # the power wires cross the TX2 wire (x 900)? no: they end at 880/860 < 900
-        pass
 
     # ---------------- power bank + PC (wireless)
     PBX, PBY = 30, 860
@@ -118,7 +116,7 @@ def figure():
     b.append(T(PBX + 85, PBY + 40, "USB power bank", "b", "middle"))
     b.append(T(PBX + 85, PBY + 58, "5 V, ≥ 1 A", "s", "middle"))
     b.append(f'<path class="cab" d="M{PBX + 170} {PBY + 30} H{TX - 30} V{TY + 64} H{TX - 14}"/>')
-    b.append(T(PBX + 200, PBY + 22, "USB cable → Teensy USB", "pin8"))
+    b.append(T(PBX + 10, PBY - 10, "USB cable → Teensy USB", "pin8"))
     b.append(R(1010, 960, 190, 110, "part", 8))
     b.append(T(1105, 995, "PC · IMU Wireless GUI", "b", "middle"))
     b.append(T(1105, 1015, "TCP 3333 · UDP 3334", "pin8", "middle"))

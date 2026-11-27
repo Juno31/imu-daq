@@ -3,8 +3,9 @@
 //  Passes the Teensy's packets (Serial2, 1 Mbaud) to the PC over TCP, and the PC's commands back.
 //
 //  WIRING (pin-level drawing: imu_wireless/hardware/wiring.html)
-//   XIAO D8 (RX, GPIO7) <- Teensy pin 8 (TX2) | XIAO D9 (TX, GPIO8) -> Teensy pin 7 (RX2)
-//   (not D6 / D7: those are the ESP32's UART0, which prints the boot log; D8 / D9 also give a drawing without crossings)
+//   XIAO D7 (RX, GPIO44) <- Teensy pin 8 (TX2) | XIAO D6 (TX, GPIO43) -> Teensy pin 7 (RX2)
+//   D6 / D7 are also the ESP32's UART0: at power-up the chip prints its boot log on D6. The Teensy ignores it,
+//   because it takes commands only as 'C' packets with a checksum.
 //   XIAO 5V <- Teensy VIN (5 V from USB / power bank) | XIAO GND - Teensy GND
 //   Power the XIAO from 5 V, not from the Teensy's 3V3 pin: WiFi transmit peaks (~350 mA) are more than it can give.
 //   Use the XIAO's external antenna (U.FL) if it came with one; the brace and the body block a lot of 2.4 GHz.
@@ -20,7 +21,8 @@
 //  stream packet by packet, so it can add its own 'B' status packets in between without splitting one.
 //  PC -> Teensy bytes are passed on unchanged ('C' command packets).
 //
-//  BOARD: XIAO_ESP32S3 (esp32 by Espressif 3.x), USB CDC On Boot: Enabled (USB = debug log). No extra library.
+//  BOARD: XIAO_ESP32S3 (esp32 by Espressif 3.x), USB Mode "Hardware CDC and JTAG", USB CDC On Boot "Enabled"
+//  (arduino-cli: USBMode=hwcdc,CDCOnBoot=default). With CDC off, Serial would be UART0 = D6 / D7, the Teensy link.
 // =====================================================================
 #include <WiFi.h>
 #include <WiFiUdp.h>
@@ -43,20 +45,20 @@
 #endif
 
 #define BRIDGE_VERSION "1.0"
-const int      PIN_RX = 7;           // D8 <- Teensy TX2 (pin 8)
-const int      PIN_TX = 8;           // D9 -> Teensy RX2 (pin 7)
+const int      PIN_RX = 44;          // D7 <- Teensy TX2 (pin 8)
+const int      PIN_TX = 43;          // D6 -> Teensy RX2 (pin 7)
 const uint32_t LINK_BAUD = 1000000;  // = LINK_BAUD in teensy_imu_wifi.ino
 const uint16_t TCP_PORT = 3333, BEACON_PORT = 3334;
 const int      LED = LED_BUILTIN;    // XIAO ESP32-S3 user LED (GPIO21), on when low
 const uint16_t MAX_PAYLOAD = 1024;
 
-HardwareSerial teensy(1);            // UART1 on D8 / D9
+HardwareSerial teensy(1);            // UART1 on D6 / D7
 WiFiServer server(TCP_PORT);
 WiFiClient client;
 WiFiUDP udp;
 char name[24];
 bool apMode = false;
-uint32_t badPkts = 0, pktsToPc = 0, bytesToPc = 0, bytesToTeensy = 0, clients = 0, pcDrops = 0;
+uint32_t badPkts = 0, goodPkts = 0, pktsToPc = 0, bytesToPc = 0, bytesToTeensy = 0, clients = 0, pcDrops = 0;
 
 // ---------------- Teensy -> PC: whole packets ----------------
 static uint8_t out[8192]; static size_t outN = 0;   // packets waiting to go to the PC in one TCP write
@@ -82,6 +84,7 @@ void feed(uint8_t c) {
       uint8_t s1 = 0, s2 = 0;
       for (int i = 1; i < 4 + P.len; i++) { s1 += P.pkt[i]; s2 += s1; }
       if (s1 != P.pkt[P.n - 2] || s2 != P.pkt[P.n - 1]) { badPkts++; return; }
+      goodPkts++;
       queuePkt(P.pkt, P.n);
       return;
     }
@@ -106,10 +109,10 @@ void flushToPc() {
 
 // ---------------- status text ----------------
 void statusText(char* b, size_t n) {
-  snprintf(b, n, "@bridge name=%s ver=%s mode=%s ssid=%s ip=%s rssi=%d ch=%d port=%u bad=%lu drops=%lu up_s=%lu client=%d",
+  snprintf(b, n, "@bridge name=%s ver=%s mode=%s ssid=%s ip=%s rssi=%d ch=%d port=%u rx=%lu bad=%lu to_teensy=%lu drops=%lu up_s=%lu client=%d",
            name, BRIDGE_VERSION, apMode ? "ap" : "sta", apMode ? name : WiFi.SSID().c_str(),
            (apMode ? WiFi.softAPIP() : WiFi.localIP()).toString().c_str(), apMode ? 0 : WiFi.RSSI(),
-           WiFi.channel(), TCP_PORT, (unsigned long)badPkts, (unsigned long)pcDrops, (unsigned long)(millis() / 1000),
+           WiFi.channel(), TCP_PORT, (unsigned long)goodPkts, (unsigned long)badPkts, (unsigned long)bytesToTeensy, (unsigned long)pcDrops, (unsigned long)(millis() / 1000),
            client && client.connected() ? 1 : 0);
 }
 
@@ -142,8 +145,8 @@ void setup() {
   pinMode(LED, OUTPUT); digitalWrite(LED, HIGH);
   teensy.setRxBufferSize(32768);                     // ~0.3 s of a full-speed SD download if the WiFi pauses
   teensy.begin(LINK_BAUD, SERIAL_8N1, PIN_RX, PIN_TX);
-  uint8_t mac[6]; WiFi.macAddress(mac);
-  snprintf(name, sizeof name, "IMU-WIFI-%02X%02X", mac[4], mac[5]);
+  uint64_t mac = ESP.getEfuseMac();                 // factory MAC (WiFi.macAddress() is all zeros before WiFi starts)
+  snprintf(name, sizeof name, "IMU-WIFI-%02X%02X", (unsigned)((mac >> 32) & 0xFF), (unsigned)((mac >> 40) & 0xFF));
   delay(300);
   Serial.printf("%s bridge %s\n", name, BRIDGE_VERSION);
   startWifi();
@@ -180,6 +183,8 @@ void loop() {
     sendPkt('B', b);
     IPAddress bc = apMode ? IPAddress(192, 168, 4, 255) : WiFi.broadcastIP();
     udp.beginPacket(bc, BEACON_PORT); udp.printf("IMUWIFI %s", b + 8); udp.endPacket();   // drop "@bridge "
+    static uint8_t k = 0;
+    if (++k % 2 == 0 && Serial) Serial.println(b);   // USB (Arduino Serial Monitor): the same status every 2 s
   }
   bool pc = client && client.connected();
   digitalWrite(LED, pc ? LOW : ((millis() / 500) & 1) ? LOW : HIGH);   // on = PC connected, blinking = waiting

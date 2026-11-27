@@ -3,6 +3,10 @@
     python sim_board.py                 then connect the GUI to 127.0.0.1 (WiFi)
     python sim_board.py --drop 0.02     lose 2 % of the frames on the "WiFi" (the SD copy keeps them all)
     python server.py --sim              starts this inside the server and connects to it
+    python sim_board.py --fault imu:T7,busB   faults for the connection check (also server.py --sim-fault ...):
+        imu:<name>    no IMU behind that mux channel        nostart:<name>  IMU answers but sends no data
+        stall:<name>  IMU sends only about half the frames  busA / busB     mux does not answer (bus down)
+        tx            Teensy TX2 -> XIAO RX wire broken     rx              XIAO TX -> Teensy RX2 wire broken
 
 Six IMUs (T1 T7 T12 L3 L5 S2): 8 s standing still, then 8 s bending forward (with a little side bend and twist). Commands as the firmware:
 i s h r S E D n x. The SD card is kept in memory (TRIAL001.CSV, ...).
@@ -19,7 +23,7 @@ from link import packet
 
 NAMES = ["T1", "T7", "T12", "L3", "L5", "S2"]
 SHARE = [1.0, 0.85, 0.6, 0.35, 0.2, 0.1]          # how much of the trunk motion each level carries
-FRAME_US = 8333
+FRAME_US = 10000                                    # 100 Hz, as teensy_imu_wifi 2.0
 DUMP_ACK, DUMP_WIN, DUMP_CHUNK = 4096, 16384, 240
 
 
@@ -37,8 +41,16 @@ def qaxis(ax, deg):
 
 
 class Sim:
-    def __init__(self, drop=0.0, port=3333):
+    def __init__(self, drop=0.0, port=3333, faults=()):
         self.drop, self.port = drop, port
+        self.faults = set(faults)
+        self.state = []                                    # per IMU: ok / noimu / nostart / nomux
+        for i, n in enumerate(NAMES):
+            bus = "A" if i < 3 else "B"
+            self.state.append("nomux" if f"bus{bus}" in self.faults else "noimu" if f"imu:{n}" in self.faults
+                              else "nostart" if f"nostart:{n}" in self.faults else "ok")
+        self.link_rx = 0
+        self.good_pkts = 0
         rnd = random.Random(7)
         # each IMU sits on the back with its own heading and a small tilt (mounting does not matter after calibration)
         self.mount = [qmul(qaxis([0, 0, 1], rnd.uniform(-180, 180)), qaxis([1, 0, 0], rnd.uniform(-8, 8))) for _ in NAMES]
@@ -54,13 +66,18 @@ class Sim:
         self.dump = None
         self.conn = None
         self.lock = threading.Lock()
-        self.ok = [1] * len(NAMES)
+        self.ok = [1 if st == "ok" else 0 for st in self.state]
+        self.stall = [f"stall:{n}" in self.faults for n in NAMES]
 
     # ---------------- output ----------------
     def send(self, ptype, payload):
         c = self.conn
         if c is None:
             return
+        if "tx" in self.faults and ptype != "B":       # the Teensy -> XIAO wire is broken: only the bridge talks
+            return
+        if ptype != "B":
+            self.good_pkts += 1
         try:
             c.sendall(packet(ord(ptype), payload))
         except OSError:
@@ -70,8 +87,9 @@ class Sim:
         self.send("T", text.encode())
 
     def info(self):
-        pods = ",".join(f"{n}:{'A' if i < 3 else 'B'}{i % 3}:4A:{self.ok[i]}" for i, n in enumerate(NAMES))
-        self.say(f"@info fw=sim_board ver=1.0 frame_us={FRAME_US} npods={len(NAMES)} pods={pods} sd=1 link_baud=1000000")
+        pods = ",".join(f"{n}:{'A' if i < 3 else 'B'}{i % 3}:{'4A' if self.state[i] in ('ok', 'nostart') else '00'}:{self.ok[i]}"
+                        for i, n in enumerate(NAMES))
+        self.say(f"@info fw=sim_board ver=2.0 frame_us={FRAME_US} report_us=9000 npods={len(NAMES)} pods={pods} sd=1 link_baud=1000000")
 
     def header(self):
         h = "F,frame,t_us" + "".join(f",{n}_ok,{n}_fresh,{n}_w,{n}_x,{n}_y,{n}_z" for n in NAMES) + "".join(f",{n}_age_us" for n in NAMES)
@@ -109,7 +127,8 @@ class Sim:
         q = self.quats(t_us / 1e6)
         ages = [random.randint(300, 7000) for _ in NAMES]
         okb = sum(b << i for i, b in enumerate(self.ok))
-        p = struct.pack("<IIBBB", self.frame, t_us, okb, okb, len(NAMES))
+        frb = sum(1 << i for i in range(len(NAMES)) if self.ok[i] and not (self.stall[i] and random.random() < 0.5))
+        p = struct.pack("<IIBBB", self.frame, t_us, okb, frb, len(NAMES))
         p += struct.pack(f"<{4 * len(NAMES)}h", *[max(-32768, min(32767, round(v * 16384))) for qq in q for v in qq])
         p += struct.pack(f"<{len(NAMES)}i", *ages)
         if not (self.drop and random.random() < self.drop):
@@ -123,12 +142,15 @@ class Sim:
 
     def stat(self):
         rec = 1 if self.recording else 0
-        hz = ",".join(f"{n}:{119.8 + random.uniform(-0.4, 0.4):.1f}" if self.ok[i] else f"{n}:0.0" for i, n in enumerate(NAMES))
+        hz = ",".join(f"{n}:{(55.0 if self.stall[i] else 111.1) + random.uniform(-0.4, 0.4):.1f}" if self.ok[i] else f"{n}:0.0"
+                      for i, n in enumerate(NAMES))
+        errA = 3 * int(time.perf_counter() - self.t0) if any(self.stall[:3]) else 0
+        errB = 3 * int(time.perf_counter() - self.t0) if any(self.stall[3:]) else 0
         self.say(f"@stat frame={self.frame} rec={rec} recframes={self.rec_frames} sd=ok file={self.trial or self.last_trial or '-'} "
                  f"ovr=0 dump={1 if self.dump else 0} free_mb=29000 hz={hz} ok={''.join(map(str, self.ok))} "
-                 f"i2c_err=0,0 missed=0 link_drop=0 link_bad=0 maxloop=900 up_s={int(time.perf_counter() - self.t0)}")
+                 f"i2c_err={errA},{errB} missed=0 link_drop=0 link_bad=0 link_rx={self.link_rx} maxloop=900 up_s={int(time.perf_counter() - self.t0)}")
         self.send("B", f"@bridge name=IMU-WIFI-SIM ver=1.0 mode=sim ssid=localhost ip=127.0.0.1 rssi=-48 ch=6 port={self.port} "
-                       f"bad=0 drops=0 up_s={int(time.perf_counter() - self.t0)} client=1".encode())
+                       f"rx={self.good_pkts} bad=0 to_teensy={self.link_rx * 7} drops=0 up_s={int(time.perf_counter() - self.t0)} client=1".encode())
 
     # ---------------- commands ----------------
     def cmd(self, c):
@@ -139,10 +161,18 @@ class Sim:
         elif c == "s":
             for n in NAMES:
                 self.say(f"# {n} ok=1 addr=0x4A updates={self.frame} empty_reads=0 fresh_frames=100.0%")
+        elif c == "p":
+            self.say(f"@pong rx={self.link_rx}")
         elif c == "r":
             self.say("# restarting pods")
-            for n in NAMES:
-                self.say(f"# {n}: OK (simulated, addr 0x4A, report every 7 ms)")
+            for i, n in enumerate(NAMES):
+                bus, ch, st = "A" if i < 3 else "B", i % 3, self.state[i]
+                text = {"ok": f"OK (mux {bus} ch{ch}, addr 0x4A, report every 7 ms)",
+                        "nomux": f"mux {bus} did not answer at 0x70 (ch{ch})",
+                        "noimu": f"no BNO08x on mux {bus} ch{ch} (tried 0x4A, 0x4B)",
+                        "nostart": f"answered but sent no quaternion after the start command (mux {bus} ch{ch}, addr 0x4A)"}[st]
+                self.say(f"# {n}: {text}")
+                self.say(f"@pod {n} bus={bus} ch={ch} addr={'4A' if st in ('ok', 'nostart') else '-'} state={st}")
             self.info()
         elif c == "S":
             if self.recording:
@@ -213,7 +243,8 @@ class Sim:
                 n = buf[j + 2] | buf[j + 3] << 8
                 if len(buf) - j < 6 + n:
                     break
-                if buf[j + 1] == ord("C"):
+                if buf[j + 1] == ord("C") and "rx" not in self.faults:
+                    self.link_rx += 1
                     with self.lock:
                         for ch in buf[j + 4: j + 4 + n].decode(errors="replace"):
                             self.cmd(ch)
@@ -260,8 +291,8 @@ class Sim:
             time.sleep(0.002)
 
 
-def start_background(drop=0.0, port=3333):
-    s = Sim(drop, port)
+def start_background(drop=0.0, port=3333, faults=()):
+    s = Sim(drop, port, faults)
     threading.Thread(target=s.run, daemon=True, name="sim").start()
     time.sleep(0.2)
     return s
@@ -271,5 +302,6 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--drop", type=float, default=0.0, help="fraction of frames lost on the link")
     ap.add_argument("--port", type=int, default=3333)
+    ap.add_argument("--fault", default="", help="comma list, see the top of this file")
     a = ap.parse_args()
-    Sim(a.drop, a.port).run()
+    Sim(a.drop, a.port, [f for f in a.fault.split(",") if f]).run()

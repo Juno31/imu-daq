@@ -83,6 +83,33 @@ class App:
         self.settings = {"auto_fill": s.get("auto_fill", True), "last_kind": s.get("last_kind"),
                          "last_addr": s.get("last_addr"), "auto_connect": s.get("auto_connect", True)}
         self.spine_cal, self.spine_cal_rev = recorder.read_json(os.path.join(data_dir, "spine_cal_last.json")), 1
+        # connection check evidence
+        self.pod_diag = {}                                # name -> {state, bus, ch, addr, t} from the firmware's @pod lines
+        self.scan_t = None
+        self.ping_t = self.pong_t = None                  # 'p' sent / '@pong' back: the XIAO -> Teensy wire
+        self.ping_unanswered = 0
+        self.counters = collections.deque(maxlen=12)      # (t, i2c A, i2c B, bridge bad, teensy link_bad) every second
+        threading.Thread(target=self._pinger, daemon=True, name="ping").start()
+
+    def _pinger(self):
+        while True:
+            time.sleep(2.0)
+            if self.link.connected and not self.dump:
+                with self.lock:
+                    if self.ping_t and (not self.pong_t or self.pong_t < self.ping_t):
+                        self.ping_unanswered += 1
+                    self.ping_t = time.time()
+                self.link.send("p")
+
+    def _counter_rates(self):
+        """Increase of each error counter over the last ~4 s (None while not enough samples)."""
+        c = list(self.counters)
+        if len(c) < 2:
+            return {}
+        a = next((x for x in c if c[-1][0] - x[0] <= 4.5), c[0])
+        b = c[-1]
+        d = lambda i: (b[i] - a[i]) if b[i] is not None and a[i] is not None and b[i] >= a[i] else None
+        return {"i2c_A": d(1), "i2c_B": d(2), "bridge_bad": d(3), "link_bad": d(4), "span_s": round(b[0] - a[0], 1)}
 
     # ---------------- log ----------------
     def log(self, level, text, src="app"):
@@ -93,7 +120,7 @@ class App:
             print(f"[{level}] {text}", flush=True)
 
     # ---------------- link ----------------
-    def connect(self, kind, addr):
+    def connect(self, kind, addr, remember=True):
         addr = (addr or "").strip()
         if not addr:
             raise ValueError("no address / port given")
@@ -102,9 +129,12 @@ class App:
         with self.lock:
             self.state = "connecting"
             self.info, self.stat, self.bridge = {}, {}, {}
+            self.pod_diag, self.scan_t, self.ping_t, self.pong_t, self.ping_unanswered = {}, None, None, None, 0
+            self.counters.clear()
             self.link_note = f"connecting to {kind} {addr}"
-        self.settings.update(last_kind=kind, last_addr=addr)
-        save_settings({"last_kind": kind, "last_addr": addr})
+        if remember and not addr.startswith("127.0.0.1"):       # never remember the simulator
+            self.settings.update(last_kind=kind, last_addr=addr)
+            save_settings({"last_kind": kind, "last_addr": addr})
         self.log("info", f"connecting: {kind} {addr}")
         self.link.connect(kind, addr)
 
@@ -143,6 +173,17 @@ class App:
         _, kv = linkmod.parse_kv(text)
         with self.lock:
             self.bridge = dict(kv, t=time.time())
+            self._push_counters()
+
+    def _push_counters(self):
+        num = lambda v: int(v) if v not in (None, "") and str(v).lstrip("-").isdigit() else None
+        i2c = (self.stat.get("i2c_err") or ",").split(",")
+        row = (time.time(), num(i2c[0]) if len(i2c) > 1 else None, num(i2c[1]) if len(i2c) > 1 else None,
+               num(self.bridge.get("bad")), num(self.stat.get("link_bad")))
+        if self.counters and row[0] - self.counters[-1][0] < 0.5:
+            self.counters[-1] = row
+        else:
+            self.counters.append(row)
 
     def _on_text(self, text):
         if text.startswith("@"):
@@ -155,8 +196,22 @@ class App:
                         self.names = names
                         self.log("info", f"board: {kv.get('fw')} {kv.get('ver')}, IMUs {' '.join(names)}", "board")
                     return
+                if head == "pod":
+                    name = (kv.get("_") or [""])[0]
+                    if name:
+                        self.pod_diag[name] = {"state": kv.get("state"), "bus": kv.get("bus"), "ch": kv.get("ch"),
+                                               "addr": kv.get("addr"), "t": time.time()}
+                        self.scan_t = time.time()
+                        if kv.get("state") != "ok":
+                            self.log("warn", f"{name}: {kv.get('state')} (mux {kv.get('bus')} ch{kv.get('ch')})", "board")
+                    return
+                if head == "pong":
+                    self.pong_t = time.time()
+                    self.ping_unanswered = 0
+                    return
                 if head == "stat":
                     self.stat = dict(kv, t=time.time())
+                    self._push_counters()
                     if kv.get("rec") == "1" and (self.rec is None or self.rec.closed) and self.state == "idle":
                         if not getattr(self, "_stray_noted", False):
                             self._stray_noted = True
@@ -466,10 +521,15 @@ class App:
                 "board_age_s": round(time.time() - self.stat["t"], 1) if self.stat.get("t") else None,
                 "bridge": {k: v for k, v in br.items() if k != "t"} if br else None,
                 "bridge_age_s": round(time.time() - br["t"], 1) if br.get("t") else None,
-                "rate_hz": round(rate, 2), "pods": pods, "rec": rec, "dump": dump,
+                "rate_hz": round(rate, 2), "pods": pods,
+                "expected_hz": round(1e6 / int(self.info.get("frame_us") or 10000), 1), "rec": rec, "dump": dump,
                 "last_dump": getattr(self, "last_dump", None), "stop_pending": self.stop_pending,
                 "last_summary": self.last_summary, "data_dir": self.data_dir, "settings": self.settings,
                 "spine_cal_rev": self.spine_cal_rev,
+                "conn": {"pod_diag": self.pod_diag, "scan_t": self.scan_t, "now": time.time(),
+                         "ping_age_s": round(time.time() - self.ping_t, 1) if self.ping_t else None,
+                         "pong_age_s": round(time.time() - self.pong_t, 1) if self.pong_t else None,
+                         "ping_unanswered": self.ping_unanswered, "rates": self._counter_rates()},
             }
 
     def set_spine_cal(self, body):
@@ -658,6 +718,8 @@ def main():
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--sim", action="store_true", help="start the board simulator and connect to it")
     ap.add_argument("--sim-drop", type=float, default=0.0, help="simulator: fraction of frames lost on the link")
+    ap.add_argument("--sim-port", type=int, default=3333, help="simulator: TCP port")
+    ap.add_argument("--sim-fault", default="", help="simulator faults, e.g. imu:T7,busB,rx (see sim_board.py)")
     a = ap.parse_args()
     url = f"http://127.0.0.1:{a.port}/"
     with socket.socket() as s:                       # one server only: a second start just opens the browser
@@ -672,9 +734,10 @@ def main():
     print(f"IMU Wireless {APP_VERSION}: {url}  (data: {APP.data_dir})")
     if a.sim:
         import sim_board
-        sim_board.start_background(a.sim_drop)
-        APP.connect("wifi", "127.0.0.1:3333")
-    elif APP.settings.get("auto_connect") and APP.settings.get("last_kind") == "wifi" and APP.settings.get("last_addr"):
+        sim_board.start_background(a.sim_drop, a.sim_port, faults=[f for f in a.sim_fault.split(",") if f])
+        APP.connect("wifi", f"127.0.0.1:{a.sim_port}", remember=False)
+    elif (APP.settings.get("auto_connect") and APP.settings.get("last_kind") == "wifi" and APP.settings.get("last_addr")
+          and not APP.settings["last_addr"].startswith("127.0.0.1")):
         APP.connect("wifi", APP.settings["last_addr"])
     if not a.no_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()

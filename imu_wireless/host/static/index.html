@@ -7,6 +7,7 @@
 <link rel="icon" href="/favicon.ico">
 <link rel="stylesheet" href="/static/app.css">
 <link rel="stylesheet" href="/static/wl.css">
+<link rel="stylesheet" href="/static/connections.css">
 </head>
 <body>
 <header class="topbar">
@@ -22,7 +23,7 @@
 </header>
 
 <nav class="flow" id="flow">
-  <a href="#connect" data-v="connect"><span class="fn">1</span>Connect</a><i>›</i>
+  <a href="#connect" data-v="connect"><span class="fn">1</span>Connect &amp; check</a><i>›</i>
   <a href="#session" data-v="session"><span class="fn">2</span>Session</a><i>›</i>
   <a href="#participant" data-v="participant"><span class="fn">3</span>Participant</a><i>›</i>
   <a href="#cal" data-v="cal"><span class="fn">4</span>Calibration</a><i>›</i>
@@ -36,7 +37,7 @@
 
 <!-- ================= 1 · Connect ================= -->
 <section class="view" id="v-connect">
-  <div class="cols3">
+  <div class="cxrow">
     <div class="card">
       <div class="cardhead"><h2>Board</h2><span class="hint" id="linkNote"></span></div>
       <h3>WiFi bridges found</h3>
@@ -54,6 +55,26 @@
       <div class="frow end"><button class="btn ghost" id="disconnect">Disconnect</button></div>
     </div>
 
+    <div class="card cx-card">
+      <div class="cardhead"><h2>Connection check · live pin-out <span class="pill" id="connPill">—</span></h2>
+        <div class="tools"><span class="hint" id="connScan"></span>
+          <button class="btn small" id="btnConnScan" title="Restart the IMUs: each one reports OK or why not (r)">↻ Re-scan IMUs</button></div></div>
+      <div class="ctiles" id="connTiles"></div>
+      <div class="cx-grid">
+        <div class="cx-map" id="connMap"></div>
+        <div class="cx-side">
+          <h3>Check first</h3>
+          <ul class="cx-probs" id="connProblems"></ul>
+          <div class="cx-detail hidden" id="connDetail"></div>
+          <div class="cx-legend"><span><i class="sw st-ok"></i>working</span><span><i class="sw st-warn"></i>marginal</span>
+            <span><i class="sw st-bad"></i>broken</span><span><i class="sw"></i>no evidence yet</span></div>
+          <p class="hint">Click a wire or part for its evidence. Wire colours: orange 5 V, red 3.3 V, black/white GND, blue SDA, yellow SCL,
+            green Teensy TX2 → XIAO RX, teal XIAO TX → Teensy RX2, blue dashes WiFi. All Teensy pins 3.3 V only.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="cols3" style="margin-top:16px">
     <div class="card">
       <div class="cardhead"><h2>Link and board</h2>
         <span><button class="btn small" id="cmdRestart" title="Restart the IMUs (r)">Restart IMUs</button>
@@ -69,10 +90,10 @@
       <table class="podtab mono" id="podTable"></table>
       <p class="hint">Hz = reports per second at the Teensy (120 expected). Fresh = frames with a new quaternion.</p>
     </div>
-  </div>
-  <div class="card logcard">
+    <div class="card">
     <div class="cardhead"><h2>Log</h2><label class="tgl"><input type="checkbox" id="logBoard" checked> board messages</label></div>
     <div class="log mono" id="log"></div>
+    </div>
   </div>
 </section>
 
@@ -186,5 +207,6 @@
 
 <script src="/static/stream.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/connections.js"></script>
 </body>
 </html>

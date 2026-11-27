@@ -1,0 +1,373 @@
+// Step 1 · Connection check: live pin-out of the wireless IMU set (hardware/wiring.html).
+// Every wire and part is drawn and coloured by what the live data say about it:
+//   PC ~ WiFi ~ XIAO ESP32-S3 bridge; Teensy VIN -> XIAO 5V, GND -> GND, pin 8 (TX2) -> D7 (RX), D6 (TX) -> pin 7 (RX2);
+//   Wire (19/18) -> Mux B, Wire1 (17/16) -> Mux A, mux ch0-2 -> IMUs (A: T1 T7 T12, B: L3 L5 S2); microSD; power bank.
+// Evidence (server status): frames per second, bridge status packets (rx / bad counters, RSSI), the Teensy's @stat
+// (I2C error counters, link_bad, SD) and @pod scan results, and the ping (p -> @pong) for the XIAO -> Teensy wire.
+// app.js calls window.connRender(S, helpers) on every status tick.
+(function () {
+  const NS = "http://www.w3.org/2000/svg";
+  const $ = (id) => document.getElementById(id);
+  // Teensy 4.1 seen from the top, USB up: pin rows as printed on the board
+  const LEFT = ["GND", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "3V3",
+    "24", "25", "26", "27", "28", "29", "30", "31", "32"];
+  const RIGHT = ["VIN", "GND", "3V3", "23", "22", "21", "20", "19", "18", "17", "16", "15", "14", "13", "GND",
+    "41", "40", "39", "38", "37", "36", "35", "34", "33"];
+  const PY0 = 150, PITCH = 21, LX = 566, RX = 654, TB = [550, 670];
+  const py = (i) => PY0 + i * PITCH;
+  const USED = {                                    // side+index -> [signal colour, link key]
+    L0: ["gnd", "xgnd"], L8: ["rx", "rx"], L9: ["tx", "tx"], L14: ["v33", "busA"],
+    R0: ["v5", "x5v"], R1: ["gnd", "busB"], R2: ["v33", "busB"], R7: ["scl", "busB"], R8: ["sda", "busB"],
+    R9: ["sda", "busA"], R10: ["scl", "busA"], R14: ["gnd", "busA"],
+  };
+  const LAY = { A: ["T1", "T7", "T12"], B: ["L3", "L5", "S2"] };
+  const ORDER = [...LAY.A, ...LAY.B];
+  const CH_Y = { B: [250, 290, 330, 370], A: [470, 510, 550, 590] };
+  const MUX = { B: { y0: 220, y1: 400, bus: "Wire · 19 / 18", term: [["GND", 236, "gnd"], ["3V3", 256, "v33"], ["SCL", 297, "scl"], ["SDA", 318, "sda"]] },
+    A: { y0: 440, y1: 620, bus: "Wire1 · 17 / 16", term: [["SDA", 470, "sda"], ["SCL", 490, "scl"], ["GND", 510, "gnd"], ["3V3", 530, "v33"]] } };
+  const MX = [760, 880], IX = [960, 1228];
+  const XB = [250, 440, 108, 372];                 // XIAO box x0 x1 y0 y1
+  const W = 1250, H = 730;
+  const ST = {};
+  let svg = null, sel = null, lastProbs = "", autoScan = false, H_ = null, S = null;
+
+  // ---------------- drawing ----------------
+  function el(tag, attrs, parent, text) {
+    const e = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v);
+    if (text != null) e.textContent = text;
+    if (parent) parent.appendChild(e);
+    return e;
+  }
+  const P = (pts) => "M" + pts.map((p) => p.join(",")).join("L");
+  function link(key, sig, pts, opt = {}) {
+    const g = el("g", { class: "cx-lk", "data-k": key }, svg.querySelector("#cxWires"));
+    el("path", { d: P(pts), class: "cx-halo" }, g);
+    el("path", { d: P(pts), class: `cx-w w-${sig}${opt.cable ? " cable" : ""}${opt.dash ? " dash" : ""}` }, g);
+    return g;
+  }
+  function part(key, x, y, w, h, cls) {
+    const g = el("g", { class: "cx-part " + (cls || ""), "data-k": key }, svg.querySelector("#cxParts"));
+    el("rect", { x, y, width: w, height: h, rx: 7, class: "cx-box" }, g);
+    return g;
+  }
+  const txt = (p, x, y, s, cls, a) => el("text", { x, y, class: cls || "", "text-anchor": a || "start" }, p, s);
+  const badge = (g, x, y, a) => txt(g, x, y, "—", "cx-badge", a || "end");
+
+  function build() {
+    const host = $("connMap");
+    host.innerHTML = "";
+    svg = el("svg", { viewBox: `0 0 ${W} ${H}`, class: "cx-svg", role: "img", "aria-label": "Live wiring of the wireless IMU set" }, host);
+    el("g", { id: "cxWires" }, svg); el("g", { id: "cxParts" }, svg); el("g", { id: "cxPins" }, svg);
+    const pins = svg.querySelector("#cxPins"), wires = svg.querySelector("#cxWires");
+
+    // PC and WiFi
+    const pc = part("pc", 210, 12, 240, 40, "pc");
+    txt(pc, 330, 37, "PC · this GUI", "cx-t", "middle");
+    link("wifi", "wifi", [[330, XB[2]], [330, 52]], { dash: true });
+    txt(wires, 338, 84, "WiFi · TCP 3333", "cx-s");
+    // XIAO bridge
+    const xb = part("xiao", XB[0], XB[2], XB[1] - XB[0], XB[3] - XB[2], "board");
+    txt(xb, 300, 200, "XIAO ESP32-S3", "cx-t", "middle");
+    txt(xb, 300, 215, "WiFi bridge · UART1", "cx-s", "middle");
+    badge(xb, 300, 236, "middle");
+    el("rect", { x: XB[0] - 12, y: 230, width: 16, height: 40, rx: 3, class: "cx-usb" }, xb);
+    txt(xb, XB[0] + 10, 290, "USB-C (upload only)", "cx-s");
+    for (const [y, name, sig] of [[128, "5V", "v5"], [150, "GND", "gnd"], [318, "D6 · TX", "rx"], [339, "D7 · RX", "tx"]]) {
+      el("rect", { x: XB[1] - 5, y: y - 5, width: 10, height: 10, rx: 2, class: `cx-term w-${sig}` }, pins);
+      txt(xb, XB[1] - 12, y + 3.5, name, "cx-pl b", "end");
+    }
+    // power bank -> Teensy USB
+    const pb = part("pbank", 560, 58, 100, 26, "");
+    txt(pb, 610, 75, "power bank", "cx-s", "middle");
+    link("usb", "usb", [[610, 98], [610, 84]], { cable: true });
+    // Teensy
+    const tn = part("teensy", TB[0], 112, TB[1] - TB[0], 548, "board");
+    el("rect", { x: 592, y: 98, width: 36, height: 18, rx: 3, class: "cx-usb" }, tn);
+    txt(tn, 610, 138, "Teensy 4.1", "cx-t", "middle");
+    for (const [side, names, x] of [["L", LEFT, LX], ["R", RIGHT, RX]]) {
+      names.forEach((n, i) => {
+        const u = USED[side + i];
+        el("circle", { cx: x, cy: py(i), r: 5, class: u ? `cx-pin used w-${u[0]}` : "cx-pin" }, pins);
+        txt(pins, side === "L" ? x + 10 : x - 10, py(i) + 3.5, n, "cx-pl" + (u ? " b" : ""), side === "L" ? "start" : "end");
+      });
+    }
+    const sd = part("sd", 575, 646, 70, 30, "");
+    txt(sd, 610, 665, "microSD", "cx-s", "middle");
+    // Teensy <-> XIAO
+    link("x5v", "v5", [[RX, py(0)], [684, py(0)], [684, 40], [470, 40], [470, 128], [XB[1], 128]]);
+    txt(wires, 690, 60, "VIN → 5V", "cx-s");
+    link("xgnd", "gnd", [[LX, py(0)], [XB[1], 150]]);
+    link("rx", "rx", [[XB[1], 318], [LX, py(8)]]);
+    link("tx", "tx", [[LX, py(9)], [XB[1], 339]]);
+    txt(wires, 452, 311, "D6 → pin 7 (RX2)", "cx-s");
+    txt(wires, 452, 354, "pin 8 (TX2) → D7 · 1 Mbaud", "cx-s");
+    // buses -> muxes
+    link("busB", "gnd", [[RX, py(1)], [720, py(1)], [720, 236], [MX[0], 236]]);
+    link("busB", "v33", [[RX, py(2)], [700, py(2)], [700, 256], [MX[0], 256]]);
+    link("busB", "scl", [[RX, py(7)], [MX[0], 297]]);
+    link("busB", "sda", [[RX, py(8)], [MX[0], 318]]);
+    link("busA", "sda", [[RX, py(9)], [730, py(9)], [730, 470], [MX[0], 470]]);
+    link("busA", "scl", [[RX, py(10)], [710, py(10)], [710, 490], [MX[0], 490]]);
+    link("busA", "gnd", [[RX, py(14)], [690, py(14)], [690, 510], [MX[0], 510]]);
+    link("busA", "v33", [[LX, py(14)], [540, py(14)], [540, 700], [745, 700], [745, 530], [MX[0], 530]]);
+    txt(wires, 548, 716, "3V3 (left row) → Mux A", "cx-s");
+    for (const b of ["B", "A"]) {
+      const m = MUX[b];
+      const g = part("mux" + b, MX[0], m.y0, MX[1] - MX[0], m.y1 - m.y0, "");
+      txt(g, 820, m.y0 + (b === "B" ? 132 : 108), `Mux ${b}`, "cx-t", "middle");
+      txt(g, 820, m.y0 + (b === "B" ? 146 : 122), m.bus, "cx-s", "middle");
+      txt(g, 820, m.y0 + (b === "B" ? 158 : 134), "PCA9546A · 0x70", "cx-s", "middle");
+      badge(g, 820, m.y0 + (b === "B" ? 172 : 150), "middle");
+      for (const [n, y, sig] of m.term) {
+        el("rect", { x: MX[0] - 5, y: y - 5, width: 10, height: 10, rx: 2, class: `cx-term w-${sig}` }, pins);
+        txt(g, MX[0] + 9, y + 3.5, n, "cx-pl", "start");
+      }
+      CH_Y[b].forEach((y, ch) => {
+        el("rect", { x: MX[1] - 8, y: y - 6, width: 12, height: 12, rx: 2, class: "cx-sock" }, pins);
+        txt(g, MX[1] - 12, y + 3.5, `ch${ch}`, "cx-pl", "end");
+        const name = LAY[b][ch];
+        if (!name) { txt(wires, MX[1] + 14, y + 3.5, "free", "cx-s"); return; }
+        link("q_" + name, "qwiic", [[MX[1], y], [IX[0], y]], { cable: true });
+        const j = ORDER.indexOf(name);
+        const ig = part("imu_" + name, IX[0], y - 16, IX[1] - IX[0], 32, "");
+        txt(ig, IX[0] + 12, y + 4.5, `IMU${j + 1} · ${name}`, "cx-t");
+        el("text", { x: IX[0] + 120, y: y + 4, class: "cx-pl", "data-addr": name }, ig, "0x4A");
+        badge(ig, IX[1] - 10, y + 4.5);
+      });
+    }
+    svg.addEventListener("click", (e) => { const g = e.target.closest("[data-k]"); select(g ? g.dataset.k : null); });
+  }
+
+  // ---------------- evidence -> states ----------------
+  function set(k, s, badgeTxt, title, facts, fix) { ST[k] = { s, badge: badgeTxt, title, facts: facts || [], fix: fix || "" }; }
+  const f1 = (v) => (v == null ? "—" : (+v).toFixed(1));
+
+  function compute() {
+    for (const k of Object.keys(ST)) delete ST[k];
+    const s = S || {}, l = s.link || {}, C = s.conn || {}, R = C.rates || {}, br = s.bridge, bd = s.board || {};
+    const conn = !!l.connected, wifi = l.kind === "wifi", hz = s.rate_hz || 0, E = s.expected_hz || 100;   // E: board frame rate
+    const brOk = wifi && conn && br && s.bridge_age_s != null && s.bridge_age_s < 3.5;
+    const teensy = hz > 1 || (s.board_age_s != null && s.board_age_s < 3.5);
+    set("pc", "ok", "", "PC · this GUI", [`IMU Wireless ${s.app_version || ""}`, `data folder ${s.data_dir || ""}`]);
+
+    // WiFi link
+    const wf = [];
+    if (l.addr) wf.push(`address ${l.addr}`);
+    if (br) wf.push(`bridge ${br.name} · ${br.mode === "ap" ? "own network" : br.mode === "sim" ? "simulator" : "network " + br.ssid} · ch ${br.ch}`);
+    if (br && +br.rssi) wf.push(`signal ${br.rssi} dBm at the bridge`);
+    wf.push(`${l.drops || 0} link drop(s) since start · ${l.bad_packets || 0} bad packet(s) at the PC`);
+    if (l.error && !conn) wf.push("last error: " + l.error);
+    if (conn && !wifi) set("wifi", "unk", "USB", "WiFi link", ["connected over the USB cable instead"], "The WiFi parts are not checked while the GUI uses USB. Connect over WiFi to check them.");
+    else if (!conn && l.want) set("wifi", "bad", "NO LINK", "WiFi link", wf,
+      `The PC cannot reach the bridge at ${l.want[1]}. Is the XIAO powered (its LED blinks while it waits)? Is the PC on the same network, or on the bridge's own IMU-WIFI-xxxx network? Is the address right (see the list on the left)?`);
+    else if (!conn) set("wifi", "unk", "—", "WiFi link", ["not connected"], "Pick a bridge on the left, or type its address.");
+    else {
+      const r = br ? +br.rssi : 0, weak = br && br.mode === "sta" && r && r <= -75;
+      if (weak) set("wifi", "warn", `${r} dBm`, "WiFi link", wf, "The signal at the bridge is weak: frames may be lost (the SD card still has them). Bring the router or PC closer, use the XIAO's external antenna, or use the bridge's own network.");
+      else if ((l.drops || 0) > 0 && hz < 0.9 * E) set("wifi", "warn", "DROPS", "WiFi link", wf, "The link dropped and frames come slowly: check the signal and the distance.");
+      else set("wifi", "ok", r ? `${r} dBm` : "OK", "WiFi link", wf);
+    }
+    // XIAO
+    const xf = br ? [`${br.name} · bridge ${br.ver} · up ${br.up_s} s`, `IP ${br.ip} · port ${br.port}`,
+      `from the Teensy: ${br.rx ?? "?"} good packets, ${br.bad} bad · ${br.drops} dropped to the PC`] : ["no status from the bridge"];
+    if (brOk) set("xiao", "ok", br.mode === "ap" ? "OWN NET" : br.mode === "sim" ? "SIM" : "WIFI", "XIAO ESP32-S3 bridge", xf);
+    else if (wifi && conn) set("xiao", "warn", "NO STATUS", "XIAO ESP32-S3 bridge", xf, "Connected, but no bridge status for 4 s: is it running esp32_wifi_bridge? Re-upload it.");
+    else if (ST.wifi.s === "bad") set("xiao", "unk", "?", "XIAO ESP32-S3 bridge", xf, "Not reachable: see the WiFi link.");
+    else set("xiao", "unk", "—", "XIAO ESP32-S3 bridge", xf);
+    // power and ground to the XIAO: it runs = it has them
+    const pwrUnk = ST.wifi.s === "bad" ? "If no bridge is found at all: check Teensy VIN → XIAO 5V and GND → GND, and that the power bank is on." : "";
+    if (brOk) {
+      set("x5v", "ok", "OK", "5 V · Teensy VIN → XIAO 5V", ["the XIAO is running, so it has power"]);
+      set("xgnd", "ok", "OK", "GND · Teensy → XIAO", ["the XIAO is running, so it has a ground"]);
+    } else {
+      set("x5v", "unk", "—", "5 V · Teensy VIN → XIAO 5V", ["not measured: judged from the bridge running"], pwrUnk);
+      set("xgnd", "unk", "—", "GND · Teensy → XIAO", ["not measured: judged from the bridge and the UART"], pwrUnk);
+    }
+    // UART: Teensy TX2 -> XIAO D7
+    const tf = ["Teensy pin 8 (TX2) → XIAO D7 (RX, GPIO44), 1 Mbaud", `${f1(hz)} frames/s at the PC`];
+    if (br) tf.push(`bridge counters: ${br.rx ?? "?"} good, ${br.bad} bad packets` + (R.bridge_bad != null ? ` (+${R.bridge_bad} bad in ${R.span_s} s)` : ""));
+    if (!wifi || !conn) set("tx", "unk", "—", "UART · Teensy TX2 → XIAO RX", tf, wifi ? "" : "Not used over USB.");
+    else if (!brOk) set("tx", "unk", "?", "UART · Teensy TX2 → XIAO RX", tf, "Needs the bridge first.");
+    else if (hz < 1) set("tx", "bad", "NO DATA", "UART · Teensy TX2 → XIAO RX", tf,
+      "The bridge runs but gets nothing from the Teensy. Check that the Teensy has power (power bank on, LED on pin 13 blinks) and runs teensy_imu_wifi, then check the wire Teensy pin 8 (TX2) → XIAO D7 and the GND wire.");
+    else if ((R.bridge_bad || 0) > 2) set("tx", "warn", "BAD PKTS", "UART · Teensy TX2 → XIAO RX", tf,
+      "Packets arrive at the bridge with bad checksums: poor GND between the boards, a long or loose wire, or a different LINK_BAUD in the two sketches.");
+    else if (hz < 0.9 * E) set("tx", "warn", `${hz.toFixed(0)} Hz`, "UART · Teensy TX2 → XIAO RX", tf, `Fewer than ${E.toFixed(0)} frames/s arrive: weak WiFi (see the link) or a marginal UART wire.`);
+    else set("tx", "ok", `${hz.toFixed(0)} Hz`, "UART · Teensy TX2 → XIAO RX", tf);
+    // UART: XIAO D6 -> Teensy RX2 (ping)
+    const rf = ["XIAO D6 (TX, GPIO43) → Teensy pin 7 (RX2)", "checked by a ping every 2 s ('p' → @pong)",
+      C.pong_age_s != null ? `last answer ${C.pong_age_s.toFixed(0)} s ago` : "no answer yet",
+      `${C.ping_unanswered || 0} ping(s) unanswered in a row`];
+    if (bd.link_rx != null) rf.push(`Teensy counters: ${bd.link_rx} commands received, ${bd.link_bad} bad`);
+    if (!conn) set("rx", "unk", "—", "UART · XIAO TX → Teensy RX2", rf);
+    else if (!wifi) set("rx", "unk", "USB", "UART · XIAO TX → Teensy RX2", rf, "Commands go over USB now; this wire is not checked.");
+    else if (C.pong_age_s != null && C.pong_age_s < 5) {
+      if ((R.link_bad || 0) > 0) set("rx", "warn", "BAD CMDS", "UART · XIAO TX → Teensy RX2", rf, "Commands arrive, but some fail their checksum at the Teensy: check this wire and GND.");
+      else set("rx", "ok", "OK", "UART · XIAO TX → Teensy RX2", rf);
+    } else if ((C.ping_unanswered || 0) >= 2 && hz > 1) set("rx", "bad", "NO REPLY", "UART · XIAO TX → Teensy RX2", rf,
+      "Frames arrive but the Teensy does not answer: commands do not reach it. Check the wire XIAO D6 → Teensy pin 7 (RX2). Without it Start / Stop do not work, and the SD card does not record.");
+    else set("rx", "unk", "…", "UART · XIAO TX → Teensy RX2", rf);
+    // Teensy, power bank, SD
+    const inf = s.info || {};
+    const nf = [inf.fw ? `firmware ${inf.fw} ${inf.ver}` : "firmware not reported yet", `${f1(hz)} frames/s`];
+    if (bd.up_s) nf.push(`up ${bd.up_s} s · missed frames ${bd.missed} · longest loop ${bd.maxloop} µs`);
+    if (teensy) set("teensy", "ok", `${hz.toFixed(0)} Hz`, "Teensy 4.1", nf);
+    else if (conn && wifi && brOk) set("teensy", "bad", "SILENT", "Teensy 4.1", nf, "Nothing from the Teensy: see the TX2 → D7 wire and the power bank.");
+    else set("teensy", "unk", "—", "Teensy 4.1", nf);
+    set("pbank", teensy ? "ok" : "unk", teensy ? "ON" : "—", "Power bank → Teensy USB", ["powers the Teensy, the muxes and IMUs (3V3) and the XIAO (VIN)"],
+      teensy ? "" : "If nothing answers: is the power bank on? Some power banks switch off at low current.");
+    ST.usb = { ...ST.pbank, title: "USB cable · power bank → Teensy" };
+    const sf = [`card ${bd.sd || "?"}`, bd.free_mb ? `${bd.free_mb} MB free (at power-up)` : "", bd.file ? `file ${bd.file}` : "",
+      bd.ovr && +bd.ovr ? `${bd.ovr} buffer overruns in the last recording` : ""].filter(Boolean);
+    if (!teensy || !bd.sd) set("sd", "unk", "—", "microSD card", sf);
+    else if (bd.sd === "ok") set("sd", +bd.ovr ? "warn" : "ok", +bd.ovr ? "SLOW" : `${Math.round(bd.free_mb / 1024)} GB`, "microSD card", sf,
+      +bd.ovr ? "The card was too slow for a moment and frames were lost on SD: use a fast card (A1/A2, exFAT)." : "");
+    else if (bd.sd === "missing") set("sd", "bad", "NO CARD", "microSD card", sf, "No SD card (or not readable): recordings are then only the WiFi copy. Insert a FAT32 / exFAT card and power-cycle the Teensy.");
+    else set("sd", "warn", "OFF", "microSD card", sf, "The firmware was built without SD logging (SD_LOG 0).");
+
+    // IMUs, buses, muxes
+    const pods = s.pods || [], diag = C.pod_diag || {};
+    ORDER.forEach((name, j) => {
+      const pd = pods.find((x) => x.name === name) || pods[j];
+      const b = j < 3 ? "A" : "B", ch = j % 3, where = `mux ${b} ch${ch}`, d = diag[name] || (pd && diag[pd.name]);
+      const addr = d && d.addr && d.addr !== "-" ? "0x" + d.addr : "0x4A / 0x4B";
+      const ae = svg && svg.querySelector(`[data-addr="${name}"]`); if (ae && ae.textContent !== addr) ae.textContent = addr;
+      const facts = [`${where} · ${addr}`];
+      if (pd && pd.hz != null) facts.push(`${pd.hz.toFixed(1)} reports/s at the Teensy`);
+      if (pd && pd.fresh_pct != null) facts.push(`new data in ${pd.fresh_pct.toFixed(0)} % of the last 120 frames`);
+      if (d) facts.push(`last scan: ${d.state} (${Math.max(0, (C.now || 0) - d.t).toFixed(0)} s ago)`);
+      let st, bg, fix = "";
+      if (!teensy || !pd) { st = "unk"; bg = "—"; }
+      else if (pd.ok && (pd.fresh_pct == null || pd.fresh_pct >= 90) && (pd.hz == null || pd.hz > 0.9 * E)) { st = "ok"; bg = pd.hz ? `${pd.hz.toFixed(0)} Hz` : "OK"; }
+      else if (pd.ok) {
+        st = "warn"; bg = pd.hz != null && pd.hz <= 0.9 * E ? `${pd.hz.toFixed(0)} Hz` : `${(pd.fresh_pct || 0).toFixed(0)} %`;
+        fix = `${name} sends, but too slowly: a marginal contact on bus ${b}. Press the STEMMA QT plugs on ${where} and on ${name}, or swap the cable.`;
+      } else {
+        st = "bad";
+        const ds = d && d.state;
+        bg = { nomux: "NO MUX", noimu: "NOT FOUND", nostart: "NO DATA", lost: "LOST" }[ds] || "NOT OK";
+        fix = ds === "nomux" ? `Mux ${b} itself does not answer: see bus ${b}.`
+          : ds === "nostart" ? `${name} answers at ${addr} but sends no quaternion: unplug and replug its cable (this power-cycles the IMU), then Re-scan.`
+          : ds === "lost" ? `${name} stopped answering while running: a loose plug on ${where} or at the IMU. The firmware retries every 0.2 s.`
+          : `No IMU at 0x4A or 0x4B behind ${where}: check the STEMMA QT cable ${where} → ${name} (both plugs fully in), or swap it with a neighbour's. Then Re-scan.` +
+            (d ? "" : " Re-scan to get the firmware's reason.");
+      }
+      set("imu_" + name, st, bg, `IMU${j + 1} · ${name}`, facts, fix);
+      ST["q_" + name] = { ...ST["imu_" + name], title: `STEMMA QT cable ${where} → ${name}` };
+    });
+    for (const b of ["A", "B"]) {
+      const names = LAY[b], ps = names.map((n) => ST["imu_" + n]);
+      const okN = ps.filter((x) => x.s === "ok" || x.s === "warn").length;
+      const nomux = names.every((n) => diag[n] && diag[n].state === "nomux");
+      const pins = b === "B" ? "19 SCL / 18 SDA (Wire), 3V3 and GND from the right pin row (top)" : "16 SCL1 / 17 SDA1 (Wire1), GND from the right row (bottom), 3V3 from the left row";
+      const err = R["i2c_" + b];
+      const facts = [`Teensy pins ${pins}`, `${okN} of ${names.length} IMUs sending`];
+      const tot = (bd.i2c_err || ",").split(",")[b === "A" ? 0 : 1];
+      if (tot) facts.push(`I2C errors ${tot} total` + (err != null ? `, +${err} in the last ${R.span_s} s` : ""));
+      let st, bg, fix = "";
+      if (!teensy) { st = "unk"; bg = "—"; }
+      else if (okN === 0) {
+        st = "bad"; bg = nomux ? "NO MUX" : "BUS DOWN";
+        fix = `No IMU answers on bus ${b}: the fault is between the Teensy and Mux ${b}. Check the 4 wires (${pins}), that SDA / SCL are not swapped, and the mux address (A0–A2 open = 0x70). Then Re-scan.`;
+        for (const n of names) {
+          ST["imu_" + n] = { ...ST["imu_" + n], badge: "BUS DOWN", fix: `Bus ${b} is down: fix that first.` };
+          ST["q_" + n] = { ...ST["q_" + n], s: "unk", fix: `Bus ${b} is down: fix that first.` };
+        }
+      } else if ((err || 0) > 0) {
+        st = "warn"; bg = `+${err} err`;
+        fix = `I2C errors are rising on bus ${b}: a contact is marginal. Press the plugs on the Teensy side and on Mux ${b}; keep the cable short.`;
+      } else { st = "ok"; bg = `${okN}/${names.length}`; }
+      set("bus" + b, st, bg, `Bus ${b} · Teensy → Mux ${b}`, facts, fix);
+      ST["mux" + b] = { ...ST["bus" + b], title: `Mux ${b} · PCA9546A · 0x70` };
+    }
+  }
+
+  // ---------------- paint ----------------
+  const esc = (t) => String(t ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  function paint() {
+    for (const g of svg.querySelectorAll("[data-k]")) {
+      const st = ST[g.dataset.k], s = st ? st.s : "unk";
+      g.classList.remove("st-ok", "st-warn", "st-bad", "st-unk");
+      g.classList.add("st-" + s);
+      g.classList.toggle("sel", g.dataset.k === sel);
+      const b = g.querySelector(".cx-badge");
+      if (b && st && b.textContent !== (st.badge || "—")) b.textContent = st.badge || "—";
+      let t = g.querySelector("title"); if (!t) t = el("title", {}, g);
+      const tt = st ? `${st.title}: ${st.badge || s}${st.fix ? "\n" + st.fix : ""}` : "";
+      if (t.textContent !== tt) t.textContent = tt;
+    }
+    // tiles
+    const imuOk = ORDER.filter((n) => ST["imu_" + n].s === "ok").length;
+    const linkKeys = ["wifi", "tx", "rx"], linkOk = linkKeys.filter((k) => ST[k].s === "ok").length;
+    const worst = (keys) => (keys.some((k) => ST[k].s === "bad") ? "bad" : keys.some((k) => ST[k].s === "warn") ? "warn" : keys.every((k) => ST[k].s === "ok") ? "ok" : "unk");
+    const firstFix = (keys) => { const k = keys.find((x) => ST[x].s === "bad") || keys.find((x) => ST[x].s === "warn"); return k ? `${ST[k].title}: ${ST[k].badge}` : ""; };
+    const tiles = [
+      ["wifi", "WiFi link", worst(["wifi", "xiao"]), ST.wifi.s === "ok" ? `OK · ${ST.wifi.badge}` : ST.wifi.badge, ST.xiao.facts[0] || ""],
+      ["tx", "Teensy ↔ bridge", worst(["tx", "rx"]), `${linkOk}/3 OK`, firstFix(["tx", "rx"]) || "TX2 → D7 and D6 → RX2"],
+      ["imu_" + (ORDER.find((n) => ST["imu_" + n].s === "bad") || ORDER[0]), "IMU", worst([...ORDER.map((n) => "imu_" + n), "busA", "busB"]),
+        `${imuOk} / ${ORDER.length} OK`, ORDER.filter((n) => ST["imu_" + n].s !== "ok").map((n) => `${n} ${ST["imu_" + n].badge}`).join(" · ") || "all sending"],
+      ["sd", "SD card", ST.sd.s, ST.sd.badge, ST.sd.facts[0] || ""],
+    ];
+    const th = tiles.map(([k, label, s, big, small]) => `<button class="ctile ${s}" data-k="${k}"><span class="ctl">${esc(label)}</span>` +
+      `<span class="ctb"><i class="dot"></i>${esc(big)}</span><span class="cts">${esc(small)}</span></button>`).join("");
+    if ($("connTiles").dataset.h !== th) {
+      $("connTiles").dataset.h = th; $("connTiles").innerHTML = th;
+      for (const b of $("connTiles").querySelectorAll("[data-k]")) b.onclick = () => select(b.dataset.k);
+    }
+    const all = imuOk === ORDER.length && linkOk === 3 && ST.sd.s === "ok";
+    const conn = S && S.link && S.link.connected;
+    const pill = $("connPill");
+    pill.textContent = all ? "ALL CONNECTED" : `LINK ${linkOk}/3 · IMU ${imuOk}/${ORDER.length} · SD ${ST.sd.s === "ok" ? "OK" : ST.sd.badge}`;
+    pill.className = "pill " + (all ? "good" : conn ? "warn" : "bad");
+    if (window.FlowMark) window.FlowMark("connect", all);
+    // problem list
+    const order = ["wifi", "xiao", "x5v", "xgnd", "tx", "rx", "teensy", "pbank", "sd", "busA", "busB", ...ORDER.map((n) => "imu_" + n)];
+    const probs = order.filter((k) => ST[k] && (ST[k].s === "bad" || ST[k].s === "warn") && ST[k].badge !== "BUS DOWN");
+    const key = probs.map((k) => k + ST[k].s + ST[k].badge).join("|") + (conn ? "c" : "");
+    if (key !== lastProbs) {
+      lastProbs = key;
+      $("connProblems").innerHTML = probs.length ? probs.map((k) => {
+        const st = ST[k];
+        return `<li class="cx-prob ${st.s}" data-k="${k}"><b>${esc(st.title)}</b><span class="pill ${st.s === "bad" ? "bad" : "warn"}">${esc(st.badge)}</span><p>${esc(st.fix)}</p></li>`;
+      }).join("") : `<li class="cx-none">${conn ? "No problem found on any link." : "Connect a board to check it."}</li>`;
+    }
+    detail();
+    const C = (S && S.conn) || {};
+    $("connScan").textContent = (C.scan_t ? `last IMU scan ${Math.max(0, C.now - C.scan_t).toFixed(0)} s ago` : "no IMU scan seen since connecting") +
+      (S && S.board_age_s != null ? ` · Teensy status ${S.board_age_s.toFixed(0)} s old` : "");
+    const idle = S && S.state === "idle";
+    $("btnConnScan").disabled = !idle;
+    // one automatic scan on a connected, idle board whose start-up lines were missed (only when commands get through)
+    if (!autoScan && idle && !C.scan_t && C.pong_age_s != null && C.pong_age_s < 5) { autoScan = true; scan(true); }
+    if (!conn) autoScan = false;
+  }
+  function detail() {
+    const box = $("connDetail"), st = sel && ST[sel];
+    if (!st) { box.classList.add("hidden"); box.dataset.h = ""; return; }
+    box.classList.remove("hidden");
+    const html = `<div class="cx-dh"><b>${esc(st.title)}</b><span class="pill ${st.s === "ok" ? "good" : st.s === "unk" ? "" : st.s}">${esc(st.badge || st.s)}</span>` +
+      `<button class="btn small ghost" id="connDetailX" title="Close">✕</button></div>` +
+      `<ul>${st.facts.map((f) => `<li class="mono">${esc(f)}</li>`).join("")}</ul>` + (st.fix ? `<p class="cx-fix">${esc(st.fix)}</p>` : "");
+    if (box.dataset.h !== html) { box.dataset.h = html; box.innerHTML = html; $("connDetailX").onclick = () => select(null); }
+  }
+  function select(k) { sel = k; if (svg) paint(); }
+  function highlight(k, on) { if (svg) for (const g of svg.querySelectorAll(`[data-k="${k}"]`)) g.classList.toggle("hl", on); }
+  async function scan(auto) {
+    const j = await H_.api("/api/command", { cmd: "r" }).catch((e) => { H_.toast(e.message, "bad"); return null; });
+    if (j && !auto) H_.toast("Re-scanning the IMUs: each one reports OK or why not (a few seconds)");
+  }
+
+  window.connRender = function (status, helpers) {
+    S = status; H_ = helpers;
+    if (!$("connMap")) return;
+    if (!svg) build();
+    compute();
+    paint();
+  };
+  $("btnConnScan").onclick = () => scan(false);
+  const pl = $("connProblems");
+  pl.addEventListener("mouseover", (e) => { const li = e.target.closest("[data-k]"); if (li) highlight(li.dataset.k, true); });
+  pl.addEventListener("mouseout", (e) => { const li = e.target.closest("[data-k]"); if (li) highlight(li.dataset.k, false); });
+  pl.addEventListener("click", (e) => { const li = e.target.closest("[data-k]"); if (li) select(li.dataset.k); });
+})();
