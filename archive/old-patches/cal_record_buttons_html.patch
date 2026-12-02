@@ -1,0 +1,29 @@
+diff --git a/imu_wireless/host/static/index.html b/imu_wireless/host/static/index.html
+index 30e7245..995a08c 100644
+--- a/imu_wireless/host/static/index.html
++++ b/imu_wireless/host/static/index.html
+@@ -347,7 +347,7 @@
+   <!-- ================= 5 · Calibration (per participant) ================= -->
+   <section class="view" data-view="cal">
+     <div class="viewhead"><span class="stepn">5</span><h1>Calibration</h1>
+-      <span class="hint">per participant: jig alignment (5a) · record a Static and a Flexion trial (step 6) · pick them here (5b, 5c)</span></div>
++      <span class="hint">per participant: jig alignment (5a) · record a Static and a Flexion trial here (5b, 5c)</span></div>
+     <div class="formgrid">
+       <section class="card stepcard wide protocol" id="calProtocol">
+         <h2>Protocol <span class="hint">&nbsp;which steps need the same facing direction</span></h2>
+@@ -393,6 +393,7 @@
+           <div class="calrow">
+             <select id="calSrcStill" title="Static trial of this participant"></select>
+             <button class="btn calbtn" id="btnCalRec" disabled>◎ Use this trial</button>
++            <button class="btn ghost recbtn" id="btnCalRecNew" title="Record a Static (quiet standing) trial now and use it">● Record</button>
+           </div>
+           <details class="calalt"><summary>or capture live</summary>
+             <div class="calrow">
+@@ -412,6 +413,7 @@
+           <div class="calrow">
+             <select id="calSrcBend" title="Flexion trial of this participant"></select>
+             <button class="btn bendbtn" id="btnBendRec" disabled>↓ Use this trial</button>
++            <button class="btn ghost recbtn" id="btnBendRecNew" title="Record an Upper Body Flexion trial now and use it">● Record</button>
+           </div>
+           <details class="calalt"><summary>or capture live</summary>
+             <button class="btn ghost" id="btnBend" title="Capture a forward bend for 6 s (shortcut: B)">↓ Forward bend live · 6 s <kbd class="k">B</kbd></button>

@@ -1,0 +1,49 @@
+diff --git a/imu_wireless/firmware/teensy_imu_wifi/bno085.cpp b/imu_wireless/firmware/teensy_imu_wifi/bno085.cpp
+index 5462c4d..2ba834f 100644
+--- a/imu_wireless/firmware/teensy_imu_wifi/bno085.cpp
++++ b/imu_wireless/firmware/teensy_imu_wifi/bno085.cpp
+@@ -4,6 +4,7 @@ uint32_t Bno085::reportUs = 9000;
+ uint32_t Bno085::gapUs = 200;
+ uint32_t Bno085::lostUs = 300000;
+ bool Bno085::extras = false;
++uint32_t Bno085::extrasUs = 20000;              // accelerometer + gyroscope: 50 Hz (half the quaternion rate, half the extra I2C time)
+ void (*Bno085::onState)(Bno085&) = nullptr;
+ 
+ static const uint8_t ADDRS[2] = {0x4A, 0x4B};     // Adafruit BNO085 default first, then the DI-bridged / SparkFun address
+@@ -160,7 +161,7 @@ bool Bno085::parse(uint32_t now) {
+ // Set Feature number cfgStep: 0 game rotation vector, 1 accelerometer, 2 gyroscope (interval 0 = off unless extras)
+ bool Bno085::sendFeature(uint32_t now) {
+   static const uint8_t ids[3] = {SH2_GRV, SH2_ACC, SH2_GYR};
+-  uint32_t iv = cfgStep == 0 || extras ? reportUs : 0;
++  uint32_t iv = cfgStep == 0 ? reportUs : extras ? extrasUs : 0;
+   uint8_t p[17] = {0xFD, ids[cfgStep], 0, 0, 0,                // Set Feature: report id, flags, change sensitivity
+                    (uint8_t)iv, (uint8_t)(iv >> 8), (uint8_t)(iv >> 16), (uint8_t)(iv >> 24),   // report interval, us
+                    0, 0, 0, 0,                                 // batch interval
+diff --git a/imu_wireless/firmware/teensy_imu_wifi/bno085.h b/imu_wireless/firmware/teensy_imu_wifi/bno085.h
+index 5e8b12d..b383a10 100644
+--- a/imu_wireless/firmware/teensy_imu_wifi/bno085.h
++++ b/imu_wireless/firmware/teensy_imu_wifi/bno085.h
+@@ -57,7 +57,8 @@ public:
+   static uint32_t reportUs;             // report interval asked from the IMU
+   static uint32_t gapUs;                // pause between the header read and the packet read
+   static uint32_t lostUs;               // no report for this long while running = lost
+-  static bool extras;                   // also stream accelerometer + gyroscope (six-face jig calibration)
++  static bool extras;                   // also stream accelerometer + gyroscope (every recording, and the jig calibration)
++  static uint32_t extrasUs;             // their report interval, us (20000 = 50 Hz)
+   static void (*onState)(Bno085&);      // called when reason changes (the .ino prints "@pod ...")
+ 
+   void begin(uint32_t now, uint32_t firstDelayUs);
+diff --git a/imu_wireless/host/server.py b/imu_wireless/host/server.py
+index 7b51986..189ff8e 100644
+--- a/imu_wireless/host/server.py
++++ b/imu_wireless/host/server.py
+@@ -417,7 +417,8 @@ class App:
+             raise RuntimeError("already recording")
+         if self.dump:
+             raise RuntimeError("an SD download is running; wait for it to finish")
+-        extras = bool(body.get("extras")) or body.get("task") == "jigcal"     # jig recordings need accelerometer + gyroscope
++        # accelerometer + gyroscope (50 Hz, firmware extrasUs) are saved with every recording; {"extras": false} skips them
++        extras = body.get("extras", True) is not False or body.get("task") == "jigcal"
+         if not self.set_extras(extras):
+             raise RuntimeError("the board did not switch the accelerometer / gyroscope streaming " + ("on" if extras else "off"))
+         meta = {k: body.get(k) for k in ("date", "subject", "task", "task_name", "trial", "note", "operator")}

@@ -1,0 +1,20 @@
+diff --git a/host/host_settings.json b/host/host_settings.json
+index 05f1098..8f44c5b 100644
+--- a/host/host_settings.json
++++ b/host/host_settings.json
+@@ -14,5 +14,13 @@
+       "121": 0,
+       "135": 0
+     }
+-  }
++  },
++  "pod_names": [
++    "T1",
++    "T7",
++    "T12",
++    "L3",
++    "L5",
++    "S2"
++  ]
+ }
+\ No newline at end of file

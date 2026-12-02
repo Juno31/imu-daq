@@ -1,0 +1,28 @@
+diff --git a/imu_wireless/host/static/app.js b/imu_wireless/host/static/app.js
+index 7b922d1..69af53b 100644
+--- a/imu_wireless/host/static/app.js
++++ b/imu_wireless/host/static/app.js
+@@ -506,7 +506,9 @@
+     if (S.rec && !conn) bn.push(["bad", "Link lost — the Teensy keeps recording to its SD card. Reconnecting…"]);
+     const st = S.spine_cal_stale || [];                 // IMUs restarted after the participant's spine calibration
+     if (st.join() !== CAL_STALE.join()) { CAL_STALE = st; renderCal(); }
+-    if (S.spine_cal_rev != null && calRev !== S.spine_cal_rev) { calRev = S.spine_cal_rev; if (calRev > 1) loadSpineCal(); }
++    // Only read the new calibration here. Re-selecting this page's participant on every revision made two open GUI pages
++    // on different participants take turns forever (each select is a new revision), so the calibration flickered.
++    if (S.spine_cal_rev != null && calRev !== S.spine_cal_rev) { calRev = S.spine_cal_rev; if (calRev > 1) readSpineCal(); }
+     if (st.length) bn.push(["warn", `${st.join(", ")} restarted after the spine calibration: its heading changed. ` +
+       "Redo step 5 (jig alignment, then still hold and forward bend) before recording."]);
+     const html = bn.map(([c, t, x]) => `<div class="banner ${c}">${esc(t)}${x ? `<button class="btn small" data-b="${esc(x)}">${esc(x)}</button>` : ""}</div>`).join("");
+@@ -901,6 +903,12 @@
+     CAL = j.cal || {}; CAL_STALE = j.stale || [];
+     renderCal(); loadCalSources();
+   }
++  async function readSpineCal() {                   // the active calibration, without changing whose it is
++    const j = await api("/api/spine_cal").catch(() => null);
++    if (!j) return;
++    CAL = j.cal || {}; CAL_STALE = j.stale || [];
++    renderCal();
++  }
+   async function saveSpineCal(patch) {
+     const base = (await api("/api/spine_cal").catch(() => ({ cal: {} }))).cal || {};
+     const j = await tryApi("/api/spine_cal", { ...base, ...patch });

@@ -1,0 +1,51 @@
+diff --git a/imu_wireless/host/server.py b/imu_wireless/host/server.py
+index c914cc8..bc1abf2 100644
+--- a/imu_wireless/host/server.py
++++ b/imu_wireless/host/server.py
+@@ -677,13 +677,23 @@ class App:
+         return sorted(found, key=os.path.getmtime)
+ 
+     def latest_jigcal(self, date, subject):
+-        """The last six-face result of this date / subject (jig_calibration.json of the newest jig recording)."""
++        """The newest six-face result for these boards, whichever date / subject it was recorded under: the
++        calibration belongs to the boards, not the participant. If this date / subject has a jig recording newer
++        than that result and not analysed yet, that recording is returned instead (result None: "Analyse")."""
++        import glob
++        rel = lambda p: os.path.relpath(p, self.data_dir).replace(os.sep, "/")
++        done = [os.path.dirname(p) for p in glob.glob(os.path.join(self.data_dir, "*", "*", "*_jigcal_trial*", "jig_calibration.json"))]
++        best = max(done, key=lambda d: os.path.getmtime(os.path.join(d, "jig_calibration.json")), default=None)
+         recs = self._jig_recordings(date, subject)
+-        for r in reversed(recs):
+-            res = recorder.read_json(os.path.join(r, "jig_calibration.json"))
+-            if res:
+-                return {"rel": os.path.relpath(r, self.data_dir).replace(os.sep, "/"), "result": res}
+-        return {"rel": os.path.relpath(recs[-1], self.data_dir).replace(os.sep, "/"), "result": None} if recs else None
++        if recs and not os.path.isfile(os.path.join(recs[-1], "jig_calibration.json")) and (
++                best is None or os.path.getmtime(os.path.join(recs[-1], "summary.json")) >
++                os.path.getmtime(os.path.join(best, "jig_calibration.json"))):
++            return {"rel": rel(recs[-1]), "result": None}
++        if best is None:
++            return None
++        here = os.path.normcase(recorder.subject_dir(self.data_dir, date, subject))
++        return {"rel": rel(best), "result": recorder.read_json(os.path.join(best, "jig_calibration.json")),
++                "other": os.path.normcase(os.path.dirname(best)) != here}
+ 
+     def run_jigcal(self, date, subject, rel=None):
+         import jig_calibration as jc
+diff --git a/imu_wireless/host/static/app.js b/imu_wireless/host/static/app.js
+index aa1b518..c4f6b09 100644
+--- a/imu_wireless/host/static/app.js
++++ b/imu_wireless/host/static/app.js
+@@ -1060,7 +1060,11 @@
+         `<td class="mono">${a ? (+a.residual_rms_ms2).toFixed(4) : "—"}</td></tr>`;
+     }).join("");
+     const pairs = Object.entries(o.pairs || {}).map(([k, v]) => `${esc(k)} ${(+v.angle_deg).toFixed(2)}°`).join(" · ");
+-    $("jigCalRes").innerHTML = `<table><thead><tr><th>IMU</th><th>gyro bias °/s</th><th>acc bias m/s²</th><th>scale err %</th><th>axis misalign.</th><th>fit resid.</th></tr></thead>` +
++    const age = o.when ? Math.round((Date.now() - new Date(o.when.replace(" ", "T"))) / 86400000) : null;
++    $("jigCalRes").innerHTML = (j.other ? `<p class="cap">Newest result for these boards, from <span class="mono">${esc(j.rel.split("/").slice(0, 2).join("/"))}</span>` +
++      `${age != null ? ` · ${age === 0 ? "today" : age + " day" + (age > 1 ? "s" : "") + " ago"}` : ""}: no need to repeat it per participant.` +
++      `${age > 7 ? ' <span class="warn">Over a week old: record it again.</span>' : ""}</p>` : "") +
++      `<table><thead><tr><th>IMU</th><th>gyro bias °/s</th><th>acc bias m/s²</th><th>scale err %</th><th>axis misalign.</th><th>fit resid.</th></tr></thead>` +
+       `<tbody>${rows}</tbody></table><p class="cap"><span class="${o.ok ? "good" : "warn"}">${o.ok ? "✓ complete" : "! " + esc((o.problems || []).join("; "))}</span>` +
+       ` · faces ${esc((o.poses_found || []).join(" "))}${pairs ? " · sensor-to-sensor: " + pairs : ""} · <span class="mono">${esc(j.rel)}/jig_calibration.json</span> · ${esc(o.when || "")}</p>` +
+       ((o.recordings || []).length > 1 ? `<p class="cap">Faces combined from ${o.recordings.length} recordings of this jig session (last hour): ` +

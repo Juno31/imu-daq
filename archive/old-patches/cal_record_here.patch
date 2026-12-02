@@ -1,0 +1,86 @@
+diff --git a/imu_wireless/host/static/app.js b/imu_wireless/host/static/app.js
+index 69af53b..84b7d0f 100644
+--- a/imu_wireless/host/static/app.js
++++ b/imu_wireless/host/static/app.js
+@@ -520,7 +520,7 @@
+     renderReset();
+     renderTransport();
+     renderPods();
+-    renderJigRec();
++    renderJigRec(); renderCalRec();
+     if (window.connRender) window.connRender(S, { api, toast });
+   }
+ 
+@@ -950,7 +950,7 @@
+     for (const [kind, id] of [["still", "calSrcStill"], ["bend", "calSrcBend"]]) {
+       const sel = $(id), keep = sel.value;
+       sel.innerHTML = j[kind].length ? j[kind].map((r) => `<option value="${esc(r.rel)}">${esc(r.name)} · ${esc(r.when)}</option>`).join("")
+-        : `<option value="">${kind === "still" ? "no Static (quiet standing) trial yet: record one in step 6" : "no Upper Body Flexion trial yet: record one in step 6"}</option>`;
++        : `<option value="">${kind === "still" ? "no Static (quiet standing) trial yet: press Record" : "no Upper Body Flexion trial yet: press Record"}</option>`;
+       if ([...sel.options].some((o) => o.value === keep)) sel.value = keep;
+     }
+     $("btnCalRec").disabled = !$("calSrcStill").value;
+@@ -972,6 +972,41 @@
+         (r.twist_deg > 25 ? ` · ${r.twist_deg.toFixed(0)}° of twist in the bend: use a straighter trial if angles look mixed` : "") + "</span>";
+     if (kind === "still") $("bendRes").innerHTML = "";
+   }
++  // 5b / 5c recorded right here: a Static or Upper Body Flexion trial of this participant (same files as step 6),
++  // then selected and used as soon as it stops
++  const CALREC = { still: { btn: "btnCalRecNew", task: "static", name: "Static (quiet standing)", sel: "calSrcStill" },
++    bend: { btn: "btnBendRecNew", task: "flexion", name: "Upper Body Flexion", sel: "calSrcBend" } };
++  const calRecKind = () => S && S.rec ? Object.keys(CALREC).find((k) => S.rec.name.includes(`_${CALREC[k].task}_trial`)) : null;
++  async function calRecord(kind) {
++    const c = CALREC[kind];
++    if (calRecKind() === kind) {                              // stop, then use the new trial
++      const j = await tryApi("/api/stop", {});
++      const rel = j && j.summary && j.summary.rel;
++      if (!rel) return;
++      toast(`Saved ${j.summary.name || rel.split("/").pop()}: ${j.summary.frames} frames`);
++      loadFiles(); await loadCalSources();
++      const sel = $(c.sel);
++      if ([...sel.options].some((o) => o.value === rel)) { sel.value = rel; await calFromRec(kind); }
++      return;
++    }
++    if (S && S.rec) { toast(`Stop the running recording (${S.rec.name}) first`, true); return; }
++    if (!(S && S.link && S.link.connected) || S.state !== "idle") { toast("No board connected (step 1)", true); return; }
++    const w = who();
++    const tr = await api(`/api/next_trial?date=${encodeURIComponent(w.date)}&subject=${encodeURIComponent(w.subject)}&task=${c.task}`).catch(() => ({ trial: 1 }));
++    const j = await tryApi("/api/start", { ...w, task: c.task, task_name: c.name, trial: tr.trial });
++    if (j) toast(kind === "still" ? `Recording ${j.name}: stand still, then Stop` : `Recording ${j.name}: bend forward slowly and come back up, then Stop`);
++  }
++  function renderCalRec() {
++    const run = calRecKind();
++    for (const [k, c] of Object.entries(CALREC)) {
++      const b = $(c.btn), mine = run === k;
++      b.textContent = mine ? `■ Stop · ${S.rec.elapsed.toFixed(0)} s` : "● Record";
++      b.classList.toggle("stop", mine);
++      b.disabled = !mine && (!!(S && S.rec) || !(S && S.link && S.link.connected) || S.state !== "idle");
++    }
++  }
++  $("btnCalRecNew").onclick = () => calRecord("still");
++  $("btnBendRecNew").onclick = () => calRecord("bend");
+   $("btnCalRec").onclick = () => calFromRec("still");
+   $("btnBendRec").onclick = () => calFromRec("bend");
+   $("calSrcStill").onchange = () => { $("btnCalRec").disabled = !$("calSrcStill").value; };
+diff --git a/imu_wireless/host/static/index.html b/imu_wireless/host/static/index.html
+index b91901a..30e7245 100644
+--- a/imu_wireless/host/static/index.html
++++ b/imu_wireless/host/static/index.html
+@@ -389,7 +389,7 @@
+         <div class="substep" id="calStep">
+           <div class="subhead"><span class="subn">b</span><b>Still hold</b><span class="pill" id="calPill">NOT DONE</span></div>
+           <p class="cap">From this participant's <b>Static (quiet standing)</b> trial: its stillest 3 s is the neutral posture
+-            (upright, looking ahead, arms relaxed). Record it in step 6 after the jig alignment.</p>
++            (upright, looking ahead, arms relaxed). Record it here after the jig alignment: press Record, stand still ~10 s, Stop.</p>
+           <div class="calrow">
+             <select id="calSrcStill" title="Static trial of this participant"></select>
+             <button class="btn calbtn" id="btnCalRec" disabled>◎ Use this trial</button>
+@@ -408,7 +408,7 @@
+         <div class="substep bendstep" id="bendStep">
+           <div class="subhead"><span class="subn">c</span><b>Forward bend</b><span class="pill" id="bendPill">NOT DONE</span></div>
+           <p class="cap">Sets the body's left–right axis for spine angles, from an <b>Upper Body Flexion</b> trial of this
+-            participant (bend forward 40° or more without turning the feet).</p>
++            participant (bend forward 40° or more without turning the feet). Press Record, bend forward slowly and come back up, Stop.</p>
+           <div class="calrow">
+             <select id="calSrcBend" title="Flexion trial of this participant"></select>
+             <button class="btn bendbtn" id="btnBendRec" disabled>↓ Use this trial</button>

@@ -1,0 +1,130 @@
+diff --git a/imu_wireless/host/recorder.py b/imu_wireless/host/recorder.py
+index 96d7496..65b524a 100644
+--- a/imu_wireless/host/recorder.py
++++ b/imu_wireless/host/recorder.py
+@@ -58,6 +58,41 @@ def read_json(path):
+         return None
+ 
+ 
++# ---------------- orientation relative to the jig alignment ----------------
++# <IMU>_jw/_jx/_jy/_jz = conj(q_jig) * q, with q_jig that IMU's mean quaternion while all IMUs sat in the jig with the
++# same orientation (jig_alignment.json, step 5a). Every IMU then reads identity in the jig pose, so all of them share
++# one frame: the jig's. Valid while no IMU restarted after the alignment (game rotation vector: a restart sets a
++# new heading); session.json "jig_zero" says whether that held when the recording started.
++def _qmul(a, b):
++    aw, ax, ay, az = a
++    bw, bx, by, bz = b
++    return (aw * bw - ax * bx - ay * by - az * bz, aw * bx + ax * bw + ay * bz - az * by,
++            aw * by - ax * bz + ay * bw + az * bx, aw * bz + ax * by - ay * bx + az * bw)
++
++
++def jig_refs(alignment, names):
++    """{imu: conj(q_mean)} from a jig_alignment.json dict, for the IMUs it has."""
++    out = {}
++    for n in names:
++        q = ((alignment or {}).get("imus") or {}).get(n, {}).get("q_mean")
++        if q and len(q) == 4:
++            s = sum(v * v for v in q) ** 0.5 or 1.0
++            out[n] = (q[0] / s, -q[1] / s, -q[2] / s, -q[3] / s)
++    return out
++
++
++def jig_zeroed(ref, q):
++    """conj(q_jig) * q as 4 strings (w >= 0), or 4 empty strings."""
++    if ref is None or q is None:
++        return ["", "", "", ""]
++    try:
++        z = _qmul(ref, [float(v) for v in q])
++    except (TypeError, ValueError):
++        return ["", "", "", ""]
++    s = (-1.0 if z[0] < 0 else 1.0) / ((sum(v * v for v in z) ** 0.5) or 1.0)
++    return [f"{v * s:.5f}" for v in z]
++
++
+ class Recording:
+     def __init__(self, root, meta, names, extras=False):
+         self.root = root
+@@ -80,6 +115,10 @@ class Recording:
+             src = os.path.join(sub, k + ".json")
+             if os.path.isfile(src):
+                 shutil.copy2(src, os.path.join(self.dir, k + ".json"))
++        self.jig = read_json(os.path.join(self.dir, "jig_alignment.json"))
++        self.jig_ref = jig_refs(self.jig, self.names)
++        self.meta["jig_zero"] = ({"columns": "<IMU>_jw,_jx,_jy,_jz = conj(q_jig) * q", "alignment_when": self.jig.get("when"),
++                                  "imus": sorted(self.jig_ref)} if self.jig_ref else None)
+         write_json(os.path.join(self.dir, "session.json"), self.meta)
+         self.f = open(os.path.join(self.dir, "imu.csv"), "w", newline="", buffering=1 << 16)
+         self.w = csv.writer(self.f)
+@@ -90,6 +129,9 @@ class Recording:
+         if self.extras:
+             for n in self.names:
+                 head += [f"{n}_ax", f"{n}_ay", f"{n}_az", f"{n}_gx", f"{n}_gy", f"{n}_gz", f"{n}_acc_new", f"{n}_gyr_new"]
++        if self.jig_ref:                             # orientation relative to the jig alignment (always last)
++            for n in self.names:
++                head += [f"{n}_jw", f"{n}_jx", f"{n}_jy", f"{n}_jz"]
+         self.w.writerow(head)
+         self.ef = open(os.path.join(self.dir, "events.csv"), "w", newline="", encoding="utf-8")
+         self.ew = csv.writer(self.ef)
+@@ -134,6 +176,9 @@ class Recording:
+                             x["acc_new"][k], x["gyr_new"][k]]
+                 else:
+                     row += ["", "", "", "", "", "", 0, 0]
++        if self.jig_ref:
++            for k, n in enumerate(self.names):
++                row += jig_zeroed(self.jig_ref.get(n), f["q"][k] if f["ok"][k] else None)
+         self.w.writerow(row)
+         self.frames += 1
+         if pc - self.flush_t > 1.0:
+@@ -201,6 +246,11 @@ def fill_from_sd(folder):
+                     pass
+     last = max(list(live) + list(sd_rows) or [-1])
+     from_sd = still = 0
++    # frames from the SD copy get the jig-relative columns too (computed here; the SD file has only the raw q)
++    jig_cols = [h for h in head if h.endswith(("_jw", "_jx", "_jy", "_jz"))]
++    names = [h[:-3] for h in head if h.endswith("_jw")]
++    refs = jig_refs(read_json(os.path.join(folder, "jig_alignment.json")), names) if jig_cols else {}
++    base = len(head) - len(jig_cols)
+     with open(os.path.join(folder, "imu_filled.csv"), "w", newline="") as f:
+         w = csv.writer(f)
+         w.writerow(head + ["src"])
+@@ -209,7 +259,14 @@ def fill_from_sd(folder):
+                 w.writerow(live[k] + ["link"])
+             elif k in sd_rows:
+                 r = sd_rows[k]
+-                w.writerow([r[1], r[2], ""] + r[3:] + ["sd"])
++                row = [r[1], r[2], ""] + r[3:]
++                if jig_cols:
++                    row = (row + [""] * base)[:base]
++                    for i, n in enumerate(names):                # SD columns: per IMU ok, fresh, w, x, y, z
++                        o = 3 + 6 * i
++                        ok = len(r) > o + 5 and r[o] == "1"
++                        row += jig_zeroed(refs.get(n), r[o + 2:o + 6] if ok else None)
++                w.writerow(row + ["sd"])
+                 from_sd += 1
+             else:
+                 still += 1
+diff --git a/imu_wireless/host/server.py b/imu_wireless/host/server.py
+index 93048ab..7b51986 100644
+--- a/imu_wireless/host/server.py
++++ b/imu_wireless/host/server.py
+@@ -425,6 +425,20 @@ class App:
+         meta.update(board=self.info, bridge={k: v for k, v in self.bridge.items() if k != "t"},
+                     link=f"{self.link.kind} {self.link.addr}", app_version=APP_VERSION, frame_us=self.info.get("frame_us"))
+         rec = recorder.Recording(self.data_dir, meta, self.names, extras=extras)
++        if rec.jig_ref:                                # jig-relative columns: still valid? (no IMU restart since)
++            from datetime import datetime
++            try:
++                t_jig = datetime.fromisoformat(str(rec.jig.get("when")).replace("Z", "+00:00")).timestamp()
++            except ValueError:
++                t_jig = None
++            restarted = [n for n in rec.jig_ref if t_jig is None or self.imu_started.get(n, 0) > t_jig + 2]
++            rec.meta["jig_zero"].update(valid=not restarted, restarted_since=restarted)
++            recorder.write_json(os.path.join(rec.dir, "session.json"), rec.meta)
++            if restarted:
++                note = (f"jig-relative columns not valid for {', '.join(restarted)}: restarted after the jig alignment "
++                        f"({rec.jig.get('when')}); capture the alignment again")
++                rec.event("jig_zero", note)
++                self.log("warn", note)
+         if self.spine_cal:
+             recorder.write_json(os.path.join(rec.dir, "spine_cal.json"), self.spine_cal)
+         with self.lock:
