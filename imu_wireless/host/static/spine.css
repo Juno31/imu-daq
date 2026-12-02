@@ -79,7 +79,7 @@ h2 .sub { font-weight: 400; color: var(--text-3); font-size: 12px; }
   border: 1px solid var(--border-strong); }
 .cg-steps li kbd { margin-left: auto; }
 .cg-steps li.todo { color: var(--text); border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); }
-.cg-steps li.todo span { background: var(--accent); border-color: var(--accent); color: #fff; }
+.cg-steps li.todo span { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .cg-steps li.done { color: var(--ok); }
 .cg-steps li.done span { background: var(--ok-soft); border-color: transparent; color: var(--ok); }
 .calgate .cg-where { font-size: 11.5px; color: var(--text-3); }
