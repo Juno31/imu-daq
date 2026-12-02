@@ -19,7 +19,8 @@
 //
 //  PACKETS (see teensy_imu_wifi.ino): A5 | type | len u16 | payload | Fletcher-16. The bridge reads the Teensy
 //  stream packet by packet, so it can add its own 'B' status packets in between without splitting one.
-//  PC -> Teensy bytes are passed on unchanged ('C' command packets).
+//  PC -> Teensy packets are passed on unchanged ('C' command packets). 'Z' packets are for the bridge itself:
+//  payload "restart" restarts the XIAO (answered with "@bridge restarting" first; the PC reconnects by itself).
 //
 //  BOARD: XIAO_ESP32S3 (esp32 by Espressif 3.x), USB Mode "Hardware CDC and JTAG", USB CDC On Boot "Enabled"
 //  (arduino-cli: USBMode=hwcdc,CDCOnBoot=default). With CDC off, Serial would be UART0 = D6 / D7, the Teensy link.
@@ -44,7 +45,7 @@
 #define AP_CHANNEL 6
 #endif
 
-#define BRIDGE_VERSION "1.0"
+#define BRIDGE_VERSION "1.1"
 const int      PIN_RX = 44;          // D7 <- Teensy TX2 (pin 8)
 const int      PIN_TX = 43;          // D6 -> Teensy RX2 (pin 7)
 const uint32_t LINK_BAUD = 1000000;  // = LINK_BAUD in teensy_imu_wifi.ino
@@ -97,6 +98,40 @@ void sendPkt(uint8_t type, const char* text) {               // the bridge's own
   uint8_t s1 = 0, s2 = 0; for (int i = 1; i < 4 + n; i++) { s1 += b[i]; s2 += s1; }
   b[4 + n] = s1; b[5 + n] = s2;
   queuePkt(b, n + 6);
+}
+
+// ---------------- PC -> Teensy: whole packets, 'Z' kept for the bridge ----------------
+struct PcParser { uint8_t st = 0; uint16_t len = 0, got = 0; uint8_t pkt[6 + 64]; uint16_t n = 0; } Q;
+bool restartPending = false; uint32_t restartAt = 0;
+
+void bridgeCmd(const char* cmd, uint16_t n) {
+  if (n == 7 && !memcmp(cmd, "restart", 7)) {
+    sendPkt('T', "@bridge restarting");
+    restartPending = true; restartAt = millis() + 200;   // the answer goes out first
+  }
+}
+
+void feedPc(uint8_t c) {
+  switch (Q.st) {
+    case 0: if (c == 0xA5) { Q.n = 0; Q.pkt[Q.n++] = c; Q.st = 1; } return;   // bytes outside packets are dropped
+    case 1: Q.pkt[Q.n++] = c; Q.st = 2; return;
+    case 2: Q.pkt[Q.n++] = c; Q.len = c; Q.st = 3; return;
+    case 3: Q.pkt[Q.n++] = c; Q.len |= c << 8; Q.got = 0;
+            if (Q.len > sizeof Q.pkt - 6) { Q.st = 0; return; } Q.st = Q.len ? 4 : 5; return;
+    case 4: Q.pkt[Q.n++] = c; if (++Q.got == Q.len) Q.st = 5; return;
+    case 5: Q.pkt[Q.n++] = c; Q.st = 6; return;
+    case 6: {
+      Q.pkt[Q.n++] = c; Q.st = 0;
+      if (Q.pkt[1] == 'Z') {
+        uint8_t s1 = 0, s2 = 0;
+        for (int i = 1; i < 4 + Q.len; i++) { s1 += Q.pkt[i]; s2 += s1; }
+        if (s1 == Q.pkt[Q.n - 2] && s2 == Q.pkt[Q.n - 1]) bridgeCmd((const char*)Q.pkt + 4, Q.len);
+        return;
+      }
+      teensy.write(Q.pkt, Q.n); bytesToTeensy += Q.n;        // the Teensy checks the checksum itself
+      return;
+    }
+  }
 }
 
 void flushToPc() {
@@ -173,7 +208,7 @@ void loop() {
   // PC -> Teensy
   if (client && client.connected()) {
     uint8_t b[256]; int m;
-    while ((m = client.available()) > 0) { m = client.read(b, m < (int)sizeof b ? m : sizeof b); if (m <= 0) break; teensy.write(b, m); bytesToTeensy += m; }
+    while ((m = client.available()) > 0) { m = client.read(b, m < (int)sizeof b ? m : sizeof b); if (m <= 0) break; for (int i = 0; i < m; i++) feedPc(b[i]); }
   }
   // once a second: status to the PC, beacon to the network, LED
   static uint32_t lastS = 0;
@@ -185,6 +220,12 @@ void loop() {
     udp.beginPacket(bc, BEACON_PORT); udp.printf("IMUWIFI %s", b + 8); udp.endPacket();   // drop "@bridge "
     static uint8_t k = 0;
     if (++k % 2 == 0 && Serial) Serial.println(b);   // USB (Arduino Serial Monitor): the same status every 2 s
+  }
+  if (restartPending && (int32_t)(millis() - restartAt) >= 0) {
+    flushToPc(); delay(50);
+    if (client) client.stop();
+    Serial.println("restarting (asked by the PC)");
+    ESP.restart();
   }
   bool pc = client && client.connected();
   digitalWrite(LED, pc ? LOW : ((millis() / 500) & 1) ? LOW : HIGH);   // on = PC connected, blinking = waiting

@@ -21,7 +21,7 @@ static char scanBuf[32768];
 uint64_t lastGoodByte(FsFile& f, uint64_t size) {
   f.rewind();
   uint64_t pos = 0, good = 0; int commas = -1; long lastF = -1; uint32_t lastT = 0;
-  char line[800]; int L = 0; bool started = false;
+  char line[1400]; int L = 0; bool started = false;   // frame lines with extras are ~900 characters
   while (pos < size) {
     int n = f.read(scanBuf, sizeof scanBuf);
     wdtFeed();
@@ -85,7 +85,7 @@ void sdWrite(const char* s, size_t n) {
 void startTrial() {
   lastSaveUs = micros();
   trialOpen = true; trialFrames = 0; sdOverruns = 0; sdMaxUsed = 0;
-  char b[600]; int L = headerLine(b, sizeof b); b[L++] = '\n'; sdWrite(b, L);
+  char b[900]; int L = headerLine(b, sizeof b); b[L++] = '\n'; sdWrite(b, L);
 }
 
 void closeTrial() {

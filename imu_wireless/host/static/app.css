@@ -413,19 +413,19 @@ input:disabled, select:disabled, textarea:disabled { opacity: .6; }
 /* ---------- saved recordings panel ---------- */
 .shell { display: grid; grid-template-columns: minmax(0, 1fr); }
 .files { margin: 0 20px 28px; padding: 12px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-@media (min-width: 1780px) {
+@media (min-width: 1500px) {
   /* main stays centred; the panel fills the empty space on the right */
   .shell { grid-template-columns: minmax(0, 1fr) minmax(0, 1320px) minmax(0, 1fr); }
   .shell > .layout { grid-column: 2; width: 100%; }
   .files { grid-column: 3; grid-row: 1; justify-self: start; width: min(420px, calc(100% - 20px)); margin: 16px 20px 28px 0;
     position: sticky; top: 64px; align-self: start; max-height: calc(100vh - 84px); }
 }
-@media (max-width: 1779px) { .files { max-width: 1280px; width: calc(100% - 40px); justify-self: center; } }
+@media (max-width: 1499px) { .files { max-width: 1280px; width: calc(100% - 40px); justify-self: center; } }
 .fileshead { display: flex; align-items: center; gap: 8px; }
 .fileshead h2 { margin: 0; }
 .filesearch { font-size: 12.5px; padding: 6px 9px; }
 .files .sessions { height: auto; flex: 1; min-height: 0; overflow-y: auto; gap: 6px; }
-@media (max-width: 1779px) { .files .sessions { max-height: 420px; } }
+@media (max-width: 1499px) { .files .sessions { max-height: 420px; } }
 .filesfoot { margin: 0; font-size: 11.5px; }
 
 .sess2 { background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px; }
@@ -475,7 +475,7 @@ input:disabled, select:disabled, textarea:disabled { opacity: .6; }
 
 /* ---------- spine panel (left side, wide screens only) ---------- */
 .spinepanel { display: none; }
-@media (min-width: 1780px) {
+@media (min-width: 1500px) {
   .shell > .layout { grid-row: 1; }
   .files { grid-row: 1; }
   .spinepanel { display: flex; flex-direction: column; gap: 8px; padding: 12px; grid-column: 1; grid-row: 1; justify-self: end;
@@ -556,7 +556,7 @@ input:disabled, select:disabled, textarea:disabled { opacity: .6; }
 /* ---------- transport bar (fixed at the bottom) ---------- */
 :root { --tbar: 58px; }
 body { padding-bottom: var(--tbar); }
-@media (min-width: 1780px) {
+@media (min-width: 1500px) {
   .files.card { max-height: calc(100vh - 84px - var(--tbar)); }
   .spinepanel { height: calc(100vh - 84px - var(--tbar)); }
 }
@@ -653,13 +653,13 @@ body { padding-bottom: var(--tbar); }
 @media (prefers-reduced-motion: reduce) { .tst, .tst.out { animation: none; } }
 
 /* ---------- wide screens: wider centre, side panels fill the rest ---------- */
-@media (min-width: 1780px) {
+@media (min-width: 1500px) {
   .shell { grid-template-columns: minmax(0, 1.3fr) minmax(0, 3fr) minmax(0, 1.2fr); }   /* spine : main : files */
   .shell > .layout { max-width: none; }
   .spinepanel { justify-self: stretch; width: auto; margin: 16px 0 28px 16px; }
   .files { justify-self: stretch; width: auto; margin: 16px 16px 28px 0; }
 }
-@media (min-width: 1780px) {
+@media (min-width: 1500px) {
   .files .fileshead { flex-wrap: wrap; row-gap: 6px; }       /* narrow files column: buttons wrap instead of overflowing */
   .files .fileshead h2 { white-space: nowrap; }
 }

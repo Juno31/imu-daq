@@ -128,6 +128,116 @@ def figure():
                            "six Adafruit BNO085, XIAO ESP32-S3 WiFi bridge and a USB power bank", b)
 
 
+# ---------------------------------------------------------------- figure 2: reset wires (firmware 2.1)
+def bno_rst(x0, y0, title):
+    """BNO085 board (same as bno()), RST pad (top row) used. Returns (svg parts, RST pad xy)."""
+    from gen_wiring_adafruit import BNO_H, BNO_TOP, BNO_BOT, HDR_X
+    Y = lambda mm: y0 + (BNO_H - mm) * S
+    X = lambda mm: x0 + mm * S
+    b, _ = bno(x0, y0, title)
+    rx, ry = X(HDR_X[BNO_TOP.index("RST")]), Y(20.32)
+    b.append(C(rx, ry, 7, "pad fr"))
+    b.append(T(rx, ry + 17, "RST", "pin b tr", "middle"))
+    return b, (rx, ry)
+
+
+def mux_rst(x0, y0, title):
+    from gen_wiring_adafruit import MUX_H
+    Y = lambda mm: y0 + (MUX_H - mm) * S
+    b, _, _ = mux(x0, y0, title, used=(0, 1, 2))
+    rx, ry = x0 + 22.86 * S, Y(15.24)
+    b.append(C(rx, ry, 7, "pad fm"))
+    b.append(T(rx - 10, ry + 4, "RST", "pin b tm", "end"))
+    return b, (rx, ry)
+
+
+def switch(x0, y0, title, lead):
+    """P-MOSFET high-side switch (AO3401A, SOT-23 on an adapter): S left (3V3 in), G right, D bottom (out).
+    Returns (svg parts, S xy, G xy)."""
+    w, h = 180, 70
+    b = [R(x0, y0, w, h, "pcb", 6), R(x0 + 70, y0 + 22, 40, 26, "part", 3), T(x0 + 90, y0 + 39, "Q", "pin8", "middle"),
+         T(x0 + 90, y0 + 16, title, "b", "middle"), T(x0 + 125, y0 + 62, "AO3401A", "pin8", "middle")]
+    sx, sy = x0, y0 + 35
+    gx, gy = x0 + w, y0 + 35
+    dx, dy = x0 + 40, y0 + h
+    b += [C(sx, sy, 7, "pad f3"), T(sx + 12, sy + 4, "S", "pin b t3"),
+          C(gx, gy, 7, "pad fq"), T(gx - 12, gy + 4, "G", "pin b tq", "end"),
+          C(dx, dy, 7, "pad f3"), T(dx + 12, dy - 6, "D", "pin b t3")]
+    # D -> the lead's red wire (switched 3V3 into the mux IN socket)
+    b.append(W([(dx, dy), (dx, dy + 18), (dx + 18, dy + 18)], "w3"))
+    b.append(R(dx + 18, dy + 12, 30, 12, "plug", 2))
+    b.append(T(dx + 54, dy + 22, f"{lead} red", "pin8 b t3"))
+    # gate: 1 k in series (drawn on the gate wire by the caller), 100 k to GND
+    b.append(W([(gx + 8, gy), (gx + 8, gy + 22)], "wq"))
+    b.append(R(gx + 2, gy + 22, 12, 22, "res", 2))
+    b.append(T(gx + 18, gy + 37, "100 k", "pin8"))
+    b.append(W([(gx + 8, gy + 44), (gx + 8, gy + 52)], "wg"))
+    b.append(f'<path class="w wg" d="M{f(gx)} {f(gy + 52)} H{f(gx + 16)} M{f(gx + 3)} {f(gy + 56)} H{f(gx + 13)} M{f(gx + 6)} {f(gy + 60)} H{f(gx + 10)}"/>')
+    b.append(T(gx + 20, gy + 60, "GND", "pin8"))
+    return b, (sx, sy), (gx, gy)
+
+
+def figure_reset():
+    b = []
+    TX, TY = 420, 700
+    # top: 3V3 = idx 2, 23 = 3, 22 = 4, 21 = 5, 20 = 6 | bottom: 2 = idx 3, 3 = 4, 4 = 5, 5 = 6, 6 = 7, 9 = 10
+    tb, P = teensy(TX, TY, {2: "3", 3: "q", 4: "q", 5: "m", 6: "m"},
+                   {3: "r", 4: "r", 5: "r", 6: "r", 7: "r", 10: "r"}, "Teensy 4.1 · top view · reset wires")
+    b += tb
+    # IMUs: row 1 = bus B (L3 L5 S2), row 2 = bus A (T1 T7 T12), RST pads in the top header row
+    R1, R2, XS = 90, 330, (90, 330, 570)
+    rst = {}
+    for (nm, ad), x in zip((("L3", "IMU4 · L3"), ("L5", "IMU5 · L5"), ("S2", "IMU6 · S2")), XS):
+        ib, rst[nm] = bno_rst(x, R1, f"{ad} · Mux B ch{XS.index(x)}")
+        b += ib
+    for (nm, ad), x in zip((("T1", "IMU1 · T1"), ("T7", "IMU2 · T7"), ("T12", "IMU3 · T12")), XS):
+        ib, rst[nm] = bno_rst(x, R2, f"{ad} · Mux A ch{XS.index(x)}")
+        b += ib
+    # IMU RST wires: up from the pad, left to the margin, down past the Teensy, right under it, up to the pin.
+    # Nested so nothing crosses: the pin furthest right (9) runs outermost.
+    wires = [("T1", 3, 322, 76, 840), ("T7", 4, 308, 66, 852), ("T12", 5, 294, 56, 864),
+             ("L3", 6, 72, 42, 876), ("L5", 7, 58, 32, 888), ("S2", 10, 44, 22, 900)]
+    pin_no = {3: "2", 4: "3", 5: "4", 6: "5", 7: "6", 10: "9"}
+    for nm, idx, ly, mx, by in wires:
+        (rx, ry), (px, py) = rst[nm], P("b", idx)
+        b.append(W([(rx, ry), (rx, ly), (mx, ly), (mx, by), (px, by), (px, py)], "wr"))
+        b.append(T(110, by - 3, f"pin {pin_no[idx]} → {nm} RST", "pin8 b tr"))
+
+    # muxes (only the RST pad is new; the leads are as in figure 1) and the two power switches
+    MXX = 880
+    ma, mra = mux_rst(MXX, 40, "Mux A · Wire1 · 0x70")
+    mb, mrb = mux_rst(MXX, 225, "Mux B · Wire · 0x70")
+    b += ma + mb
+    b.append(T(MXX - 8, 40 + 20, "IN ← lead A (figure 1)", "pin8", "end"))
+    b.append(T(MXX - 8, 225 + 20, "IN ← lead B (figure 1)", "pin8", "end"))
+    sa, sA, gA = switch(MXX, 420, "Power switch A", "lead A")
+    sb, sB, gB = switch(MXX, 530, "Power switch B", "lead B")
+    b += sa + sb
+    # top-row wires: up from the pin, right along a lane, up the right side, left into the pad.
+    # Leftmost pin -> highest lane -> leftmost riser -> lowest target.
+    v3 = P("t", 2)
+    b.append(W([v3, (v3[0], 636), (800, 636), (800, sA[1]), sA], "w3"))
+    b.append(W([(800, sB[1]), sB], "w3"))
+    b.append(C(800, sB[1], 4, "f3"))
+    b.append(T(806, 630, "3V3 → both switches (S)", "pin8 b t3"))
+    for idx, lane, riser, (tx, ty), cls, lab in (
+            (3, 648, 1120, gB, "wq", "23 → G B"), (4, 660, 1140, gA, "wq", "22 → G A"),
+            (5, 672, 1160, mrb, "wm", "21 → Mux B RST"), (6, 684, 1180, mra, "wm", "20 → Mux A RST")):
+        px, py = P("t", idx)
+        b.append(W([(px, py), (px, lane), (riser, lane), (riser, ty), (tx, ty)], cls))
+        b.append(T(riser - 4, lane - 3, lab, f"pin8 b t{cls[1]}", "end"))
+    for g in (gA, gB):                                     # 1 k series resistor on each gate wire
+        b.append(R(g[0] + 22, g[1] - 6, 26, 12, "res", 2))
+        b.append(T(g[0] + 35, g[1] - 10, "1 k", "pin8", "middle"))
+    return svg(1230, 930, "Reset wires of the wireless IMU logger: BNO085 RST pads, mux RST pads and two P-MOSFET bus power "
+                          "switches to Teensy 4.1 pins", b)
+
+
+LEGEND2 = ('<div class="legend"><span><i style="border-color:var(--wr)"></i>IMU RST (pins 2 3 4 · 5 6 9)</span>'
+           '<span><i style="border-color:var(--wm)"></i>Mux RST (pins 20 21)</span>'
+           '<span><i style="border-color:var(--wq)"></i>power switch gate (pins 22 23)</span>'
+           '<span><i style="border-color:var(--w3)"></i>3.3 V</span><span><i style="border-color:var(--wg)"></i>GND</span></div>')
+
 LEGEND = ('<div class="legend"><span><i style="border-color:var(--w5)"></i>5 V</span><span><i style="border-color:var(--w3)"></i>3.3 V</span>'
           '<span><i style="border-color:var(--wg)"></i>GND</span><span><i style="border-color:var(--wd)"></i>SDA</span>'
           '<span><i style="border-color:var(--wc)"></i>SCL</span><span><i style="border-color:var(--we)"></i>TX2 → XIAO RX</span>'
@@ -144,12 +254,20 @@ PARTS = """<h2>Parts</h2><table class="parts">
 <tr><td>Seeed XIAO ESP32-S3 (+ U.FL antenna)</td><td>1</td><td>WiFi bridge: Teensy Serial2 ⇄ TCP 3333</td></tr>
 <tr><td>Jumper wires</td><td>4</td><td>Teensy 8 → D7, Teensy 7 ← D6, VIN → 5V, GND → GND</td></tr>
 <tr><td>USB power bank (5 V, ≥ 1 A, no auto-off at low load)</td><td>1</td><td>powers the Teensy over USB; the XIAO takes 5 V from VIN</td></tr>
+<tr><td>AO3401A P-MOSFET (SOT-23, on a SOT-23 adapter)</td><td>2</td><td>bus power switches A / B: S = Teensy 3V3, D = the lead's red wire, G = pin 22 / 23</td></tr>
+<tr><td>Resistors 1 kΩ / 100 kΩ</td><td>2 + 2</td><td>1 k in series with each gate, 100 k gate → GND (on by default)</td></tr>
+<tr><td>Thin wires (e.g. 30 AWG)</td><td>10</td><td>BNO085 RST × 6 (pins 2 3 4 5 6 9), mux RST × 2 (20 21), gates × 2 (22 23)</td></tr>
 </table>"""
 
 page = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Wireless IMU logger wiring · pin level</title><style>{CSS}
 .hopbg {{ fill:none; stroke:var(--surface); stroke-width:6; }}
+svg text.tr {{ fill:var(--wr); }} svg text.tm {{ fill:var(--wm); }} svg text.tq {{ fill:var(--wq); }}
+.wr {{ stroke:var(--wr); }} .wm {{ stroke:var(--wm); }} .wq {{ stroke:var(--wq); }}
+.pad.fr {{ fill:var(--wr); }} .pad.fm {{ fill:var(--wm); }} .pad.fq {{ fill:var(--wq); }}
+:root {{ --wr:#c2378b; --wm:#8a5a2b; --wq:#5f8a1d; }}
+@media (prefers-color-scheme: dark) {{ :root {{ --wr:#ec6fb8; --wm:#c99560; --wq:#9ccc4f; }} }}
 table.parts {{ border-collapse:collapse; font-size:13px; }} table.parts td, table.parts th {{ border-bottom:1px solid var(--line); padding:4px 10px; text-align:left; }}
 </style></head><body><main>
 <h1>Wireless IMU logger · Teensy 4.1 + 6 × BNO085 + XIAO ESP32-S3 · pin level</h1>
@@ -158,6 +276,13 @@ Firmware: <code>firmware/teensy_imu_wifi</code>, <code>firmware/esp32_wifi_bridg
 {LEGEND}
 <div class="dia">{figure()}</div>
 <p>Power bank → Teensy USB. XIAO powered from Teensy VIN (5 V) into its 5V pin, not from 3V3 (WiFi peaks ~350 mA). All signal pins are 3.3 V; never put 5 V on a Teensy pin or on a Qwiic red wire.</p>
+<h2>Reset wires (firmware 2.1)</h2>
+<p>Every reset in the GUI's <b>Hardware reset</b> card. The I2C bus recovery (9 SCL clocks + STOP) needs no wire. Without these wires the
+firmware still runs; set a pin to −1 in <code>teensy_imu_wifi.ino</code> (IMU_RST, MUX_RST, BUS_PWR) for a wire you leave out.</p>
+{LEGEND2}
+<div class="dia">{figure_reset()}</div>
+<p>Each power switch sits in the red (3V3) wire of its lead: cut the red wire of lead A / B and put the switch in it (S to the Teensy 3V3 side,
+D to the mux side). The 100 k pull-down keeps the bus on while the Teensy starts; pin high = off. Reset pads are 3.3 V logic, active low.</p>
 {PARTS}
 </main></body></html>
 """

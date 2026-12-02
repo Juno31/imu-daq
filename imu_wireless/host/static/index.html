@@ -6,206 +6,532 @@
 <title>IMU Wireless</title>
 <link rel="icon" href="/favicon.ico">
 <link rel="stylesheet" href="/static/app.css">
-<link rel="stylesheet" href="/static/wl.css">
+<link rel="stylesheet" href="/static/workflow.css">
 <link rel="stylesheet" href="/static/connections.css">
+<link rel="stylesheet" href="/static/wl.css">
 </head>
-<body>
+<body data-route="connect">
+<!-- Layout follows the IMU DAQ GUI (host/static/index.html): step strip in the top bar, one view per step,
+     Task recording with the spine panel (left), live sections, saved recordings (right) and the transport bar. -->
 <header class="topbar">
   <div class="brand"><span class="logo">◆</span> IMU Wireless</div>
-  <div class="chip" id="connChip" title="Link to the board"><span class="dot" id="connDot"></span><span id="connText">Connecting to the server…</span></div>
+  <div class="chip" id="connChip"><span class="dot" id="connDot"></span><span id="connText">Connecting…</span></div>
+  <nav class="flownav" id="flowNav" aria-label="Experiment steps"></nav>
+  <div class="spacer"></div>
   <div class="chip mono hidden" id="rssiChip" title="WiFi signal at the bridge"></div>
   <div class="chip mono" id="rateChip" title="Frames per second arriving at the PC">— Hz</div>
-  <div class="badge" id="stateBadge">—</div>
-  <div class="spacer"></div>
-  <a class="chip linkchip" href="/spine" target="_blank" title="Full spine view in a new tab">Spine view ↗</a>
-  <a class="chip linkchip" href="/review">Review</a>
-  <button class="chip linkchip" id="helpBtn" title="Keyboard shortcuts (?)">?</button>
+  <div class="rstnav">
+    <button class="btn small ghost" id="btnRst" type="button" aria-haspopup="true" aria-expanded="false"
+      title="Hardware reset: IMUs, I2C buses, muxes, bus power, Teensy, bridge (from any step)" aria-label="Hardware reset">⟲ Reset</button>
+    <div class="rstmenu card hidden" id="rstMenu" role="dialog" aria-label="Hardware reset">
+      <div class="rstmenu-h"><b>Hardware reset</b><span class="pill" id="rstMenuPill">—</span><span class="spacer"></span>
+        <a href="#connect" id="rstMenuMore">recent resets and details ›</a></div>
+      <table class="kvt rst" id="rstMenuTable"></table>
+      <p class="cap">A reset restarts the IMU's heading: capture the jig alignment again after one.</p>
+    </div>
+  </div>
+  <a class="chip" href="/spine" target="_blank" style="text-decoration:none;color:inherit" title="Calibrated 3D spine view">Spine view</a>
+  <button class="btn small ghost" id="btnKeys" title="Keyboard shortcuts (?)">⌨ Keys</button>
 </header>
-
-<nav class="flow" id="flow">
-  <a href="#connect" data-v="connect"><span class="fn">1</span>Connect &amp; check</a><i>›</i>
-  <a href="#session" data-v="session"><span class="fn">2</span>Session</a><i>›</i>
-  <a href="#participant" data-v="participant"><span class="fn">3</span>Participant</a><i>›</i>
-  <a href="#cal" data-v="cal"><span class="fn">4</span>Calibration</a><i>›</i>
-  <a href="#record" data-v="record"><span class="fn">5</span>Record</a><i>›</i>
-  <a href="/review"><span class="fn">6</span>Review</a>
-  <span class="spacer"></span>
-  <span class="flowsub mono" id="who">—</span>
-</nav>
 
 <div id="banners"></div>
 
-<!-- ================= 1 · Connect ================= -->
-<section class="view" id="v-connect">
-  <div class="cxrow">
-    <div class="card">
-      <div class="cardhead"><h2>Board</h2><span class="hint" id="linkNote"></span></div>
-      <h3>WiFi bridges found</h3>
-      <div id="wifiList" class="blist"><div class="empty">Looking for bridges…</div></div>
-      <p class="hint" id="beaconHint"></p>
-      <div class="frow">
-        <input id="addr" class="mono" placeholder="192.168.4.1 or imu-wifi.local" spellcheck="false">
-        <button class="btn" id="connWifi">Connect WiFi</button>
-      </div>
-      <h3>USB cable (Teensy)</h3>
-      <div class="frow">
-        <select id="usbPort"></select>
-        <button class="btn" id="connUsb">Connect USB</button>
-      </div>
-      <div class="frow end"><button class="btn ghost" id="disconnect">Disconnect</button></div>
+<div class="shell">
+<!-- Spine rendering (left side on wide screens, Task recording page only) -->
+<aside class="spinepanel card" id="spinePanel">
+  <div class="fileshead"><h2>Spine</h2><span class="hint" id="spineHint"></span><div class="spacer"></div>
+    <a class="btn small ghost" href="#cal" title="Jig alignment, still hold, forward bend">Calibrate</a></div>
+  <iframe id="spineFrame" title="Spine rendering" scrolling="no"></iframe>
+  <div class="spinetools" id="spineTools">
+    <div class="seg" id="spView" title="Camera">
+      <button data-v="side">Side</button><button data-v="front">Front</button><button data-v="back">Back</button><button data-v="iso">3/4</button>
     </div>
+    <div class="sptoggles">
+      <label class="tgl"><input type="checkbox" id="spRibs"> Ribs</label>
+      <label class="tgl"><input type="checkbox" id="spTrail"> <span>T7</span> trail</label>
+    </div>
+    <p class="hint">Height: set it in step 4 · Participant</p>
+  </div>
+</aside>
 
-    <div class="card cx-card">
-      <div class="cardhead"><h2>Connection check · live pin-out <span class="pill" id="connPill">—</span></h2>
-        <div class="tools"><span class="hint" id="connScan"></span>
-          <button class="btn small" id="btnConnScan" title="Restart the IMUs: each one reports OK or why not (r)">↻ Re-scan IMUs</button></div></div>
-      <div class="ctiles" id="connTiles"></div>
-      <div class="cx-grid">
-        <div class="cx-map" id="connMap"></div>
-        <div class="cx-side">
-          <h3>Check first</h3>
-          <ul class="cx-probs" id="connProblems"></ul>
-          <div class="cx-detail hidden" id="connDetail"></div>
-          <div class="cx-legend"><span><i class="sw st-ok"></i>working</span><span><i class="sw st-warn"></i>marginal</span>
-            <span><i class="sw st-bad"></i>broken</span><span><i class="sw"></i>no evidence yet</span></div>
-          <p class="hint">Click a wire or part for its evidence. Wire colours: orange 5 V, red 3.3 V, black/white GND, blue SDA, yellow SCL,
-            green Teensy TX2 → XIAO RX, teal XIAO TX → Teensy RX2, blue dashes WiFi. All Teensy pins 3.3 V only.</p>
+<main class="layout">
+  <!-- The live sections are kept here and moved into the slots of the page that shows them -->
+  <div class="parking" id="parking">
+    <div class="statusrow" id="statusRow">
+      <button class="stile" id="stWifi" data-go="connect" title="WiFi link to the bridge (click: connection check)">
+        <span class="sl"></span><span class="st"><small>WiFi</small><b>—</b><span class="sd">—</span></span></button>
+      <button class="stile" id="stLink" data-go="connect" title="Teensy ↔ XIAO wires (click: connection check)">
+        <span class="sl"></span><span class="st"><small>Board</small><b>—</b><span class="sd">—</span></span></button>
+      <button class="stile" id="stImu" data-go="foldImu" title="The six IMUs (click for detail)">
+        <span class="sl"></span><span class="st"><small>IMU</small><b>—</b><span class="sd">—</span></span></button>
+      <button class="stile" id="stSd" data-go="connect" title="The Teensy's SD card (full copy of every recording)">
+        <span class="sl"></span><span class="st"><small>SD card</small><b>—</b><span class="sd">—</span></span></button>
+    </div>
+    <section class="card fold open" id="foldImu" data-fold="imu">
+      <div class="foldhead" tabindex="0" role="button" aria-expanded="true">
+        <span class="chev">›</span><h2>IMU</h2><span class="foldsum" id="sumImu"></span>
+        <div class="spacer"></div>
+        <div class="foldtools">
+          <div class="seg" id="plotSeg" title="What the IMU plots show">
+            <button data-p="ang" class="on">Angles</button><button data-p="acc" title="Only while the accelerometer is streaming (jig recordings)">Acc</button><button data-p="gyr" title="Only while the gyroscope is streaming (jig recordings)">Gyro</button>
+          </div>
+          <div class="seg" id="winSeg">
+            <button data-w="5">5 s</button><button data-w="10" class="on">10 s</button><button data-w="30">30 s</button>
+          </div>
+          <button class="btn small ghost" id="btnZero" title="Shortcut: Z">Zero</button>
+          <button class="btn small ghost" id="btnUnzero">Reset</button>
         </div>
       </div>
-    </div>
-  </div>
-  <div class="cols3" style="margin-top:16px">
-    <div class="card">
-      <div class="cardhead"><h2>Link and board</h2>
-        <span><button class="btn small" id="cmdRestart" title="Restart the IMUs (r)">Restart IMUs</button>
-        <button class="btn small ghost" id="cmdStatus" title="Pod status lines in the log (s)">Status</button></span></div>
-      <table class="kv mono" id="linkTable"></table>
-      <h3>Options</h3>
-      <label class="tgl"><input type="checkbox" id="optFill"> After a recording with missing frames, fetch the SD copy and fill the gaps</label>
-      <label class="tgl"><input type="checkbox" id="optAuto"> Reconnect to the last WiFi board when the server starts</label>
-    </div>
-
-    <div class="card">
-      <div class="cardhead"><h2>IMUs</h2><span class="hint">Mux A (Wire1): T1 T7 T12 · Mux B (Wire): L3 L5 S2</span></div>
-      <table class="podtab mono" id="podTable"></table>
-      <p class="hint">Hz = reports per second at the Teensy (120 expected). Fresh = frames with a new quaternion.</p>
-    </div>
-    <div class="card">
-    <div class="cardhead"><h2>Log</h2><label class="tgl"><input type="checkbox" id="logBoard" checked> board messages</label></div>
-    <div class="log mono" id="log"></div>
-    </div>
-  </div>
-</section>
-
-<!-- ================= 2 · Session ================= -->
-<section class="view hidden" id="v-session">
-  <div class="card formcard">
-    <div class="cardhead"><h2>Session</h2><span class="hint" id="sessSaved"></span></div>
-    <div class="form">
-      <label>Test date<input type="date" id="date"></label>
-      <label>Subject ID<input id="subject" placeholder="sub01" spellcheck="false"></label>
-      <label>Start time<input type="time" id="s_start"></label>
-      <label>Location<input id="s_location" placeholder="SID Lab"></label>
-      <label>Protocol<input id="s_protocol" placeholder="spine ROM v1"></label>
-      <label>IRB no.<input id="s_irb"></label>
-      <label class="wide">Team (names and roles)<input id="s_team" placeholder="Kim (operator), Lee (assistant)"></label>
-      <label class="wide">Notes<textarea id="s_notes" rows="3"></textarea></label>
-    </div>
-    <div class="frow end"><button class="btn start" id="saveSession">Save session</button></div>
-    <p class="hint">Saved as <span class="mono">data/&lt;date&gt;/&lt;subject&gt;/session_info.json</span> and copied into every trial recorded afterwards.</p>
-  </div>
-</section>
-
-<!-- ================= 3 · Participant ================= -->
-<section class="view hidden" id="v-participant">
-  <div class="card formcard">
-    <div class="cardhead"><h2>Participant</h2><span class="hint" id="partSaved"></span></div>
-    <div class="form">
-      <label>Age<input type="number" id="p_age" min="0" max="120"></label>
-      <label>Sex<select id="p_sex"><option value=""></option><option>female</option><option>male</option><option>other</option></select></label>
-      <label>Height (cm)<input type="number" id="p_height" min="50" max="250" step="0.1"></label>
-      <label>Weight (kg)<input type="number" id="p_weight" min="10" max="300" step="0.1"></label>
-      <label>BMI<input id="p_bmi" disabled></label>
-      <label>Dominant side<select id="p_side"><option value=""></option><option>right</option><option>left</option><option>both</option></select></label>
-      <label>Group<input id="p_group" placeholder="healthy / LBP"></label>
-      <label>Back pain now (0–10)<input type="number" id="p_pain" min="0" max="10"></label>
-      <label class="wide">History / exclusion notes<textarea id="p_history" rows="2"></textarea></label>
-      <label class="tgl wide"><input type="checkbox" id="p_consent"> Written consent signed</label>
-    </div>
-    <div class="frow end"><button class="btn start" id="saveParticipant">Save participant</button></div>
-    <p class="hint">The height also scales the spine model (step 4).</p>
-  </div>
-</section>
-
-<!-- ================= 4 · Calibration ================= -->
-<section class="view hidden" id="v-cal">
-  <iframe id="calFrame" class="calframe" title="Spine view and static calibration" data-src="/spine"></iframe>
-</section>
-
-<!-- ================= 5 · Record ================= -->
-<section class="view hidden" id="v-record">
-  <div class="reclayout">
-    <div class="side">
-      <div class="card">
-        <div class="cardhead"><h2>Record</h2><span class="hint mono" id="recWho"></span></div>
-        <div class="form two">
-          <label>Task<input id="task" list="tasks" value="flexion" spellcheck="false"></label>
-          <label>Trial<input type="number" id="trial" min="1" value="1"></label>
+      <div class="foldbody">
+        <div class="pods" id="pods"></div>
+      </div>
+    </section>
+    <section class="card fold open" id="foldLog" data-fold="log">
+      <div class="foldhead" tabindex="0" role="button" aria-expanded="true">
+        <span class="chev">›</span><h2>Event log</h2><span class="foldsum hint" id="sumLog"></span>
+        <div class="spacer"></div>
+        <div class="foldtools">
+          <div class="seg" id="logSeg"><button data-l="all" class="on">All</button><button data-l="warn">Warnings</button></div>
         </div>
-        <datalist id="tasks">
-          <option>static</option><option>flexion</option><option>extension</option><option>lateral_left</option>
-          <option>lateral_right</option><option>rotation_left</option><option>rotation_right</option>
-          <option>sit_to_stand</option><option>lifting</option><option>walking</option>
-        </datalist>
-        <p class="hint mono" id="outPath">—</p>
-        <button class="btn start big" id="recBtn" disabled>Start <kbd class="k">Space</kbd></button>
+      </div>
+      <div class="foldbody">
+        <div class="log" id="log"></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- ================= 1 · Connect & check ================= -->
+  <section class="view" data-view="connect">
+    <div class="viewhead"><span class="stepn">1</span><h1>Connect &amp; check</h1>
+      <span class="hint">find the WiFi bridge, connect, and check every wire, mux and IMU</span></div>
+    <div class="slot" data-slot="tiles"></div>
+    <div class="cxrow">
+      <section class="card stepcard">
+        <h2>Board <span class="hint" id="linkNote"></span></h2>
+        <h3>WiFi bridges found</h3>
+        <div id="wifiList" class="blist"><div class="empty">Looking for bridges…</div></div>
+        <p class="cap" id="beaconHint"></p>
         <div class="frow">
-          <input id="markText" placeholder="marker text" spellcheck="false">
-          <button class="btn" id="markBtn" disabled>Marker <kbd>M</kbd></button>
+          <input id="addr" class="mono" placeholder="192.168.4.1 or imu-wifi.local" spellcheck="false">
+          <button class="btn" id="connWifi">Connect WiFi</button>
         </div>
-        <div class="stats">
-          <div><span class="sl">time</span><span class="sv mono" id="stTime">0.0 s</span></div>
-          <div><span class="sl">frames</span><span class="sv mono" id="stFrames">0</span></div>
-          <div><span class="sl">missing</span><span class="sv mono" id="stMissing">0</span></div>
-          <div><span class="sl">markers</span><span class="sv mono" id="stMarkers">0</span></div>
+        <h3>USB cable (Teensy)</h3>
+        <div class="frow">
+          <select id="usbPort"></select>
+          <button class="btn" id="connUsb">Connect USB</button>
         </div>
-        <p class="hint mono" id="stSd">SD: —</p>
-      </div>
-      <div class="card">
-        <div class="cardhead"><h2>Recordings</h2><label class="tgl"><input type="checkbox" id="recAll"> all subjects</label></div>
-        <div id="recList" class="reclist"><div class="empty">None yet.</div></div>
-      </div>
+        <div class="frow end"><button class="btn ghost" id="disconnect">Disconnect</button></div>
+        <h3>Options</h3>
+        <label class="ck"><input type="checkbox" id="optFill"> After a recording with missing frames, fetch the SD copy and fill the gaps</label>
+        <label class="ck"><input type="checkbox" id="optAuto"> Reconnect to the last WiFi board when the server starts</label>
+        <label class="ck" title="Adds ax ay az (m/s&#178;) and gx gy gz (rad/s) per IMU to imu.csv and the SD copy. Jig trials always record them. More I2C traffic: watch NEW DATA."><input type="checkbox" id="optExtras"> Record accelerometer + gyroscope in every trial (not only jig trials)</label>
+      </section>
+      <section class="card stepcard cx-card">
+        <h2>Connection check · live pin-out <span class="pill" id="connPill">—</span><span class="spacer"></span>
+          <span class="hint" id="connScan"></span>
+          <button class="btn small" id="btnConnScan" title="Restart the IMUs: each one reports OK or why not (r)">↻ Re-scan IMUs</button></h2>
+        <div class="ctiles" id="connTiles"></div>
+        <div class="cx-grid">
+          <div class="cx-map" id="connMap"></div>
+          <div class="cx-side">
+            <h3>Check first</h3>
+            <ul class="cx-probs" id="connProblems"></ul>
+            <div class="cx-detail hidden" id="connDetail"></div>
+            <div class="cx-legend"><span><i class="sw st-ok"></i>working</span><span><i class="sw st-warn"></i>marginal</span>
+              <span><i class="sw st-bad"></i>broken</span><span><i class="sw"></i>no evidence yet</span></div>
+            <p class="hint">Click a wire or part for its evidence. Wire colours: orange 5 V, red 3.3 V, black/white GND, blue SDA, yellow SCL,
+              green Teensy TX2 → XIAO RX, teal XIAO TX → Teensy RX2, blue dashes WiFi. All Teensy pins 3.3 V only.</p>
+          </div>
+        </div>
+      </section>
     </div>
-    <div class="main">
-      <div class="card">
-        <div class="cardhead"><h2>Live IMUs</h2>
-          <span class="legend"><i style="background:var(--roll)"></i>roll <i style="background:var(--pitch)"></i>pitch <i style="background:var(--yaw)"></i>yaw
-          <button class="btn small ghost" id="zeroBtn" title="Zero the display (recorded data unchanged)">Zero <kbd>Z</kbd></button></span></div>
-        <div class="imugrid" id="imuGrid"></div>
-      </div>
+    <div class="formgrid">
+      <section class="card stepcard">
+        <h2>Link and board <span class="spacer"></span>
+          <button class="btn small ghost" id="cmdStatus" title="Pod status lines in the event log (s)">Status</button></h2>
+        <div class="restable"><table class="kvt mono" id="linkTable"></table></div>
+      </section>
+      <section class="card stepcard">
+        <h2>IMUs <span class="hint">&nbsp;Mux A (Wire1): T1 T7 T12 · Mux B (Wire): L3 L5 S2</span></h2>
+        <div class="restable"><table id="podTable"></table></div>
+        <p class="cap">Hz = reports per second at the Teensy. Fresh = frames with a new quaternion.</p>
+      </section>
+      <section class="card stepcard wide" id="rstCard">
+        <h2>Hardware reset <span class="pill" id="rstPill">—</span><span class="spacer"></span>
+          <label class="ck" title="The firmware resets a bus by itself when none of its IMUs runs (mux reset after 5 s, then power cycles; not while recording)">
+            <input type="checkbox" id="rstAuto"> Automatic</label></h2>
+        <div class="rstgrid">
+          <div class="restable"><table class="kvt rst" id="rstTable"></table></div>
+          <div><h3>Recent resets</h3><ul class="rstlog mono" id="rstLog"></ul></div>
+        </div>
+        <p class="cap">I2C bus: up to 9 SCL clocks, then a START + STOP - frees a chip left in the middle of a byte holding SDA low
+          (also done at every power-up and as the first automatic step). IMU: pulses its RST wire (a hard reset, even when it no longer answers; a soft reset without the wire).
+          Mux: pulses the mux RST (all channels off). Power: switches the bus's 3.3 V off for 0.3 s, so the mux and its three IMUs
+          start clean. Teensy / bridge: restart the board; the link comes back by itself. A reset restarts the IMU's heading:
+          <b>capture the jig alignment again</b> after one.</p>
+      </section>
     </div>
-    <div class="card spinecard">
-      <div class="cardhead"><h2>Spine</h2><a class="hint" href="#cal">calibrate in step 4</a></div>
-      <iframe id="spineFrame" class="spineframe" title="Spine model" data-src="/spine?embed"></iframe>
-    </div>
-  </div>
-</section>
+    <div class="slot" data-slot="log"></div>
+    <div class="viewnext"><a class="btn" href="#sensorcal">Next: 2 · Sensor calibration ›</a></div>
+  </section>
 
-<div class="keyshelp hidden" id="keys">
-  <div class="card">
-    <h2>Keyboard</h2>
-    <table class="kv">
-      <tr><td><kbd>Space</kbd></td><td>Start / stop recording</td></tr>
-      <tr><td><kbd>M</kbd></td><td>Marker (uses the marker text)</td></tr>
-      <tr><td><kbd>Z</kbd></td><td>Zero the IMU display</td></tr>
-      <tr><td><kbd>1</kbd>–<kbd>5</kbd></td><td>Steps</td></tr>
-      <tr><td><kbd>Esc</kbd></td><td>Leave a text field · close this</td></tr>
-    </table>
+  <!-- ================= 2 · Sensor calibration (per board, before or apart from a session) ================= -->
+  <section class="view" data-view="sensorcal">
+    <div class="viewhead"><span class="stepn">2</span><h1>Sensor calibration</h1>
+      <span class="hint">six-face jig calibration · per board · before or apart from the session</span></div>
+    <div class="formgrid">
+      <section class="card stepcard">
+        <h2>Six-face jig calibration <span class="pill" id="jigCalPill">NOT DONE</span></h2>
+        <p class="cap">Accelerometer bias, scale and axis alignment, and gyroscope bias of every board in the jig.</p>
+        <ol class="steps jigsteps">
+          <li>Mount the boards in the jig, all facing the same way. Power on and <b>warm up 10–15 min</b>
+            <span class="hint" id="warmup"></span></li>
+          <li>Put the jig on a level, still table. <b>Record</b>, then hold each of its <b>6 faces still for ≥ 15 s</b>
+            (any order), turning it between faces. The table on the right ticks off each face as it is seen.</li>
+          <li><b>Stop</b>, then <b>Analyse</b>. The result is saved with the recording (jig_calibration.json).</li>
+        </ol>
+        <div class="row">
+          <button class="btn" id="btnJigRec">● Record six-face trial</button>
+          <button class="btn ghost" id="btnJigAnalyze">Analyse latest</button>
+        </div>
+        <p class="cap mono" id="jigRecInfo"></p>
+        <p class="cap">The board streams its accelerometer and gyroscope only during this recording; normal trials keep the
+          lighter quaternion stream. The recording is saved under the test date and subject of step 3 (e.g. subject "jig").</p>
+      </section>
+      <section class="card stepcard">
+        <h2>Faces <span class="hint">&nbsp;live: which face is down, how long it was held still</span></h2>
+        <div class="restable" id="jigFaces"></div>
+      </section>
+      <section class="card stepcard wide">
+        <h2>Result</h2>
+        <div class="restable" id="jigCalRes"><p class="cap">No analysis yet.</p></div>
+      </section>
+    </div>
+    <div class="slot" data-slot="imu"></div>
+    <div class="viewnext"><a class="btn ghost" href="#connect">‹ 1 · Connect</a><a class="btn" href="#session">Next: 3 · Session ›</a></div>
+  </section>
+
+  <!-- ================= 3 · Session ================= -->
+  <section class="view" data-view="session">
+    <div class="viewhead"><span class="stepn">3</span><h1>Session information</h1>
+      <span class="hint">who, where, when, conditions · saved in the subject folder and copied into every trial</span></div>
+    <div class="formgrid">
+      <section class="card stepcard">
+        <h2>Session</h2>
+        <div class="pairrow">
+          <label>Test date<input id="date" type="date" title="Folder for the day"></label>
+          <label>Subject ID<input id="subject" placeholder="sub01" autocomplete="off" title="Subject folder name, e.g. sub01"></label>
+        </div>
+        <div class="pairrow">
+          <label>Start time<span class="inrow"><input id="si_start" type="time" autocomplete="off"><button class="btn small ghost" data-now="si_start" type="button">Now</button></span></label>
+          <label>End time<span class="inrow"><input id="si_end" type="time" autocomplete="off"><button class="btn small ghost" data-now="si_end" type="button">Now</button></span></label>
+        </div>
+        <div class="pairrow">
+          <label>Study / protocol<input id="si_protocol" placeholder="e.g. spine IMU study" autocomplete="off"></label>
+          <label>IRB / approval no.<input id="si_irb" placeholder="optional" autocomplete="off"></label>
+        </div>
+        <p class="cap mono" id="siFolder"></p>
+      </section>
+      <section class="card stepcard">
+        <h2>Location &amp; environment</h2>
+        <div class="pairrow">
+          <label>Location<input id="si_location" placeholder="e.g. university lab" autocomplete="off"></label>
+          <label>Room / area<input id="si_room" placeholder="e.g. motion lab, room 301" autocomplete="off"></label>
+        </div>
+        <div class="pairrow">
+          <label>Weather<select id="si_wcond">
+            <option value="">—</option><option>Clear</option><option>Partly cloudy</option><option>Cloudy</option>
+            <option>Rain</option><option>Snow</option><option>Fog</option><option>Windy</option></select></label>
+          <label>Outdoor °C · %RH<span class="inrow"><input id="si_wtemp" type="number" step="0.1" placeholder="°C"><input id="si_whum" type="number" min="0" max="100" placeholder="%RH"></span></label>
+        </div>
+        <div class="pairrow">
+          <label>Indoor °C · %RH<span class="inrow"><input id="si_itemp" type="number" step="0.1" placeholder="°C"><input id="si_ihum" type="number" min="0" max="100" placeholder="%RH"></span></label>
+          <label>Floor / surface<input id="si_surface" placeholder="e.g. concrete" autocomplete="off"></label>
+        </div>
+        <p class="cap">Temperature changes the IMUs' warm-up drift.</p>
+      </section>
+      <section class="card stepcard wide">
+        <h2>Team &amp; roles <span class="hint">&nbsp;one row per person</span></h2>
+        <div class="team" id="siTeam"></div>
+        <div class="row"><button class="btn small" id="btnAddPerson" type="button">+ Add person</button>
+          <span class="hint">Names and roles are remembered for the next session.</span></div>
+        <datalist id="siRoles">
+          <option>Principal investigator</option><option>GUI operator</option><option>IMU placement</option>
+          <option>Participant instructions</option><option>Safety / spotter</option><option>Note taker</option></datalist>
+      </section>
+      <section class="card stepcard wide">
+        <h2>Session notes</h2>
+        <textarea id="si_notes" rows="3" placeholder="Deviations from the protocol, equipment swaps, interruptions…"></textarea>
+        <div class="applyrow"><p class="cap" id="siState">Not saved yet.</p>
+          <button class="btn" id="btnSessSave">Save session</button></div>
+      </section>
+    </div>
+    <div class="viewnext"><a class="btn ghost" href="#sensorcal">‹ 2 · Sensor calibration</a><a class="btn" href="#participant">Next: 4 · Participant ›</a></div>
+  </section>
+
+  <!-- ================= 4 · Participant ================= -->
+  <section class="view" data-view="participant">
+    <div class="viewhead"><span class="stepn">4</span><h1>Participant information</h1>
+      <span class="hint" id="piWho"></span></div>
+    <div class="formgrid">
+      <section class="card stepcard wide" id="ppCard">
+        <h2>Participants <span class="hint">&nbsp;all saved participants · data/participants.xlsx</span><span class="pill" id="ppCount">—</span></h2>
+        <div class="pp-tools">
+          <input class="filesearch" id="ppSearch" placeholder="Filter by ID, group, sex…" autocomplete="off">
+          <button class="btn small" id="btnPpNew" type="button" title="Next free Subject ID, empty form">+ New participant</button>
+          <button class="btn small ghost" id="btnPpExcel" type="button" title="Open participants.xlsx in Excel">Open Excel</button>
+          <button class="btn small ghost" id="btnPpRefresh" type="button" title="Reload the list">↻</button>
+        </div>
+        <div class="pp-list" id="ppList"></div>
+        <p class="cap" id="ppFoot">Select a participant to record them: it sets the Subject ID (step 3) and fills the form below.</p>
+      </section>
+      <section class="card stepcard wide">
+        <h2>Identification</h2>
+        <div class="pairrow">
+          <label>Name<input id="pi_name" placeholder="participant's name" autocomplete="off"
+            title="Kept in participant.json and participants.xlsx; file and folder names use the Subject ID only"></label>
+          <label>Subject ID<input id="pi_subject" placeholder="sub01" autocomplete="off" spellcheck="false"
+            title="Folder name of this participant's recordings (letters, digits, _ and -). Same field as in step 3."></label>
+        </div>
+        <p class="cap" id="piIdHint">Recordings are saved under the Subject ID; the name stays in the participant files.</p>
+      </section>
+      <section class="card stepcard">
+        <h2>Anthropometrics</h2>
+        <div class="pairrow">
+          <label>Age (years)<input id="pi_age" type="number" min="1" max="120" autocomplete="off"></label>
+          <label>Sex<select id="pi_sex"><option value="">—</option><option>Female</option><option>Male</option><option>Other / not stated</option></select></label>
+        </div>
+        <div class="pairrow">
+          <label>Height (cm)<input id="heightCm" type="number" min="100" max="230" step="0.5" placeholder="e.g. 172" autocomplete="off"
+            title="Scales the spine model (height ÷ 180 cm) and is saved with every trial"></label>
+          <label>Weight (kg)<input id="pi_weight" type="number" min="20" max="250" step="0.1" autocomplete="off"></label>
+        </div>
+        <div class="pairrow">
+          <label>BMI<input id="pi_bmi" readonly tabindex="-1" placeholder="from height and weight"></label>
+          <label>Waist (cm)<input id="pi_waist" type="number" min="30" max="200" step="0.5" placeholder="optional"></label>
+        </div>
+        <div class="pairrow">
+          <label>Dominant hand<select id="pi_hand"><option value="">—</option><option>Right</option><option>Left</option><option>Both</option></select></label>
+          <label>Dominant leg<select id="pi_leg"><option value="">—</option><option>Right</option><option>Left</option></select></label>
+        </div>
+      </section>
+      <section class="card stepcard">
+        <h2>Health &amp; eligibility</h2>
+        <div class="pairrow">
+          <label>Group<input id="pi_group" placeholder="e.g. healthy, LBP" autocomplete="off" list="piGroups"></label>
+          <label>Activity level<select id="pi_activity"><option value="">—</option><option>Sedentary</option><option>Light</option><option>Moderate</option><option>Vigorous</option></select></label>
+        </div>
+        <datalist id="piGroups"><option>Healthy</option><option>Chronic low back pain</option><option>Acute low back pain</option></datalist>
+        <div class="pairrow">
+          <label>Low back pain<select id="pi_lbp"><option value="">—</option><option>None</option><option>Current</option><option>Past (resolved)</option></select></label>
+          <label>Pain today (NRS 0–10)<input id="pi_nrs" type="number" min="0" max="10" step="1" autocomplete="off"></label>
+        </div>
+        <label>Medical history, surgery, medication<textarea id="pi_history" rows="2" placeholder="optional"></textarea></label>
+        <div class="checks">
+          <label class="ck"><input type="checkbox" id="pi_consent"> Informed consent signed</label>
+          <label class="ck"><input type="checkbox" id="pi_eligible"> Inclusion / exclusion criteria checked</label>
+          <label class="ck"><input type="checkbox" id="pi_clothing"> Clothing gives access to the back</label>
+        </div>
+      </section>
+      <section class="card stepcard wide">
+        <h2>Trial notes <span class="hint">&nbsp;saved with every trial</span></h2>
+        <input id="notes" placeholder="optional" autocomplete="off" title="Saved with every trial">
+        <div class="applyrow">
+          <p class="cap" id="subjHint">Saved in the subject folder as participant.json and in participants.xlsx.</p>
+          <button class="btn" id="btnSubjApply">Save participant</button>
+        </div>
+      </section>
+    </div>
+    <div class="viewnext"><a class="btn ghost" href="#session">‹ 3 · Session</a><a class="btn" href="#cal">Next: 5 · Calibration ›</a></div>
+  </section>
+
+  <!-- ================= 5 · Calibration (per participant) ================= -->
+  <section class="view" data-view="cal">
+    <div class="viewhead"><span class="stepn">5</span><h1>Calibration</h1>
+      <span class="hint">per participant: jig alignment (5a) · record a Static and a Flexion trial here (5b, 5c)</span></div>
+    <div class="formgrid">
+      <section class="card stepcard wide protocol" id="calProtocol">
+        <h2>Protocol <span class="hint">&nbsp;which steps need the same facing direction</span></h2>
+        <table class="proto">
+          <thead><tr><th>Step</th><th>Same facing direction?</th><th>Why / what to keep</th></tr></thead>
+          <tbody>
+            <tr><td>2 · Six-face jig calibration</td><td class="no">No</td><td>Sensor's own errors from gravity. Level, still table only.</td></tr>
+            <tr><td>5a · Jig alignment</td><td class="no">No</td><td>Heading differences between the IMUs. <b>No IMU reset or restart</b> afterwards, or capture it again.</td></tr>
+            <tr><td>5b · Static (still hold)</td><td class="yes">Yes</td><td>Defines neutral and "forward" for this participant.</td></tr>
+            <tr><td>5c · Forward bend</td><td class="yes">Yes</td><td>Fixes the forward / back axis in the room.</td></tr>
+            <tr><td>6 · Every task</td><td class="yes">Yes</td><td>Start from the marked spot, facing the same way, neutral posture.</td></tr>
+          </tbody>
+        </table>
+        <ol class="proto-list">
+          <li><b>Mark the spot and direction</b> on the floor (tape footprints or a wall target) before 5b.</li>
+          <li><b>Start every recording standing still for 2–3 s</b> there: it lets the analysis correct heading drift per trial.</li>
+          <li><b>Redo 5b + 5c</b> after an IMU reset or restart, when the participant was repositioned, or every 15–20 min.</li>
+          <li>Tasks that turn or walk are fine: they <b>start</b> from the marked direction. Room angles then mean "relative to the start";
+            angles between segments stay correct throughout.</li>
+        </ol>
+      </section>
+      <section class="card stepcard">
+        <h2><span class="subn">a</span> Jig alignment <span class="pill" id="jigPill">NOT DONE</span></h2>
+        <p class="cap">All IMUs sit in the jig with the <b>same orientation</b>, jig still on a level table. The capture averages
+          each IMU's quaternion and compares it with the reference IMU. With the game rotation vector the heading is set
+          when an IMU starts: <b>do not restart the IMUs</b> between this capture and the recordings.</p>
+        <div class="calrow">
+          <label class="inl">Reference<select id="jigRef"></select></label>
+          <div class="seg" id="jigSecs" title="Capture duration">
+            <button data-s="3">3 s</button><button data-s="5" class="on">5 s</button><button data-s="10">10 s</button></div>
+          <button class="btn calbtn" id="btnJigCap">◎ Capture jig alignment</button>
+        </div>
+        <div class="calprog hidden" id="jigProg"><div class="bar"><i id="jigBar"></i></div><span id="jigLeft">Keep the jig still…</span></div>
+        <div class="restable" id="jigRes"></div>
+      </section>
+      <section class="card stepcard">
+        <h2>Static calibration <span class="hint">&nbsp;after the IMUs are attached to the participant</span></h2>
+        <div class="calstale hidden" id="calStale"></div>
+        <div class="substep" id="calStep">
+          <div class="subhead"><span class="subn">b</span><b>Still hold</b><span class="pill" id="calPill">NOT DONE</span></div>
+          <p class="cap">From this participant's <b>Static (quiet standing)</b> trial: its stillest 3 s is the neutral posture
+            (upright, looking ahead, arms relaxed). Record it here after the jig alignment: press Record, stand still ~10 s, Stop.</p>
+          <div class="calrow">
+            <select id="calSrcStill" title="Static trial of this participant"></select>
+            <button class="btn calbtn" id="btnCalRec" disabled>◎ Use this trial</button>
+            <button class="btn ghost recbtn" id="btnCalRecNew" title="Record a Static (quiet standing) trial now and use it">● Record</button>
+          </div>
+          <details class="calalt"><summary>or capture live</summary>
+            <div class="calrow">
+              <div class="seg" id="calSecs" title="Hold duration">
+                <button data-s="3">3 s</button><button data-s="5" class="on">5 s</button><button data-s="10">10 s</button>
+              </div>
+              <button class="btn ghost" id="btnCal" title="Record a still hold and save it as the calibration (shortcut: C)">◎ Calibrate live <kbd class="k">C</kbd></button>
+            </div>
+            <div class="calprog hidden" id="calProg"><div class="bar"><i id="calBar"></i></div><span id="calLeft">Hold still…</span></div>
+          </details>
+          <div class="calres" id="calRes"></div>
+        </div>
+        <div class="substep bendstep" id="bendStep">
+          <div class="subhead"><span class="subn">c</span><b>Forward bend</b><span class="pill" id="bendPill">NOT DONE</span></div>
+          <p class="cap">Sets the body's left–right axis for spine angles, from an <b>Upper Body Flexion</b> trial of this
+            participant (bend forward 40° or more without turning the feet). Press Record, bend forward slowly and come back up, Stop.</p>
+          <div class="calrow">
+            <select id="calSrcBend" title="Flexion trial of this participant"></select>
+            <button class="btn bendbtn" id="btnBendRec" disabled>↓ Use this trial</button>
+            <button class="btn ghost recbtn" id="btnBendRecNew" title="Record an Upper Body Flexion trial now and use it">● Record</button>
+          </div>
+          <details class="calalt"><summary>or capture live</summary>
+            <button class="btn ghost" id="btnBend" title="Capture a forward bend for 6 s (shortcut: B)">↓ Forward bend live · 6 s <kbd class="k">B</kbd></button>
+            <div class="calprog hidden" id="bendProg"><div class="bar"><i id="bendBar"></i></div><span id="bendLeft"></span></div>
+          </details>
+          <div class="calres" id="bendRes"></div>
+        </div>
+        <p class="cap" id="calAlign"></p>
+        <p class="cap">Sensor positions: T1 T7 T12 L3 L5 S2 as named (change them in the <a href="/spine" target="_blank">Spine view</a>).
+          Saved per participant (data/&lt;date&gt;/&lt;subject&gt;/spine_cal.json) and with every recording.</p>
+      </section>
+    </div>
+    <div class="slot" data-slot="imu"></div>
+    <div class="viewnext"><a class="btn ghost" href="#participant">‹ 4 · Participant</a><a class="btn" href="#record">Next: 6 · Task recording ›</a></div>
+  </section>
+
+  <!-- ================= 6 · Task recording ================= -->
+  <section class="view" data-view="record">
+    <div class="slot" data-slot="tiles"></div>
+    <section class="card stepcard recmain">
+      <h2><span class="stepn">6</span>Record trials</h2>
+      <div class="rm-grid">
+        <div class="rm-col rm-task">
+          <div class="taskrow">
+            <label class="f-task">Task<select id="taskSel"></select></label>
+            <label class="f-trialn">Trial<input id="trial" type="number" min="1" step="1" placeholder="1" autocomplete="off"></label>
+          </div>
+          <p class="cap taskinfo" id="taskInfo"></p>
+          <div class="takepath mono" id="takePath" title="Where the next trial is saved"></div>
+          <p class="cap mono" id="stSdLine"></p>
+        </div>
+      </div>
+    </section>
+    <div class="divider"><span>Live signals</span></div>
+    <div class="slot" data-slot="imu"></div>
+    <div class="slot" data-slot="log"></div>
+    <div class="viewnext"><a class="btn ghost" href="#cal">‹ 5 · Calibration</a><a class="btn" href="/review">Next: 7 · Data review ›</a></div>
+  </section>
+</main>
+
+<!-- Saved recordings (right side on wide screens, Task recording page only) -->
+<aside class="files card" id="filesPanel">
+  <div class="fileshead">
+    <h2>Saved recordings</h2><span class="hint" id="filesCount"></span>
+    <div class="spacer"></div>
+    <button class="btn small ghost" id="btnRefreshFiles" title="Reload the list">↻</button>
+    <button class="btn small ghost" id="btnOpenData" title="Open the data folder in Explorer">Open folder</button>
+  </div>
+  <input class="filesearch" id="filesSearch" placeholder="Filter by subject, trial or date" autocomplete="off">
+  <div class="sessions" id="sessions"></div>
+  <p class="hint filesfoot" id="filesFoot"></p>
+</aside>
+</div>
+
+<!-- Transport bar (always at the bottom): take name, timecode, frame count, record / stop, marker -->
+<footer class="transport" id="transport">
+  <div class="tp-left">
+    <span class="tp-mode" id="tpMode" title="Recorder state"><i></i><b>LIVE</b></span>
+    <button class="tp-take" id="tpTake" title="Take name = subject + task + trial (click to edit the trial)">
+      <small>Take</small><span id="tpTakeName" class="mono">—</span></button>
+  </div>
+  <div class="tp-center">
+    <span class="tp-tc mono" id="tpTc" title="Recording time (hh:mm:ss.mmm)">00:00:00.000</span>
+    <span class="tp-fr mono" id="tpFrames" title="IMU frames recorded">000000</span>
+    <button class="tp-rec" id="tpRec" title="Start / stop recording (Space)" aria-label="Start recording"><i></i></button>
+    <button class="tp-mark" id="tpMark" title="Event marker (M)" aria-label="Add marker">⚑</button>
+    <span class="tp-keys"><kbd>Space</kbd> rec · <kbd>M</kbd> mark</span>
+  </div>
+  <div class="tp-right">
+    <span class="tp-stat" title="Missing IMU frames in this take (the SD card has them)"><small>Missing</small><b id="tpMissing" class="mono">—</b></span>
+    <span class="tp-stat" title="Markers in this take"><small>Markers</small><b id="tpMarkers" class="mono">—</b></span>
+    <span class="tp-stat" title="Frame rate at the PC · SD file on the Teensy"><small>Data</small><b id="tpData" class="mono">—</b></span>
+  </div>
+</footer>
+
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+
+<div class="keyshelp hidden" id="keysHelp" role="dialog" aria-label="Keyboard shortcuts">
+  <div class="kh">
+    <h2>Keyboard shortcuts</h2>
+    <dl>
+      <dt><kbd>Space</kbd></dt><dd>Start / stop recording (Task recording page)</dd>
+      <dt><kbd>M</kbd></dt><dd>Event marker</dd>
+      <dt><kbd>Z</kbd></dt><dd>Zero the IMU display (data unchanged)</dd>
+      <dt><kbd>C</kbd></dt><dd>Still hold (step 5 · Calibration)</dd>
+      <dt><kbd>B</kbd></dt><dd>Forward bend (after the still hold)</dd>
+      <dt><kbd>1</kbd> <kbd>2</kbd></dt><dd>Open / close IMU · Event log</dd>
+      <dt><kbd>Esc</kbd></dt><dd>Leave a text field · close panels</dd>
+      <dt><kbd>?</kbd></dt><dd>This list</dd>
+    </dl>
+    <p class="hint">Keys do nothing while typing in a text field: press <kbd>Esc</kbd> first. Space ignores a second press within 1 s.</p>
   </div>
 </div>
-<div class="toasts" id="toasts"></div>
+
+<template id="podTpl">
+  <section class="pod">
+    <div class="podhead">
+      <span class="light"></span>
+      <h2 class="podname">T1</h2>
+      <span class="addr mono"></span>
+      <span class="pill podstate">—</span>
+      <div class="spacer"></div>
+      <span class="metric roll"><b>—</b><small>roll</small></span>
+      <span class="metric pitch"><b>—</b><small>pitch</small></span>
+      <span class="metric yaw"><b>—</b><small>yaw</small></span>
+      <span class="metric" title="Share of frames with a new IMU sample (100% = no dropped samples)"><b class="fresh">—</b><small>new data</small></span>
+      <span class="metric" title="Times the IMU stopped sending and was set up again"><b class="stalls">0</b><small>stalls</small></span>
+    </div>
+    <div class="podbody">
+      <canvas class="cube"></canvas>
+      <canvas class="plot"></canvas>
+    </div>
+  </section>
+</template>
 
 <script src="/static/stream.js"></script>
+<script src="/static/flownav.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/connections.js"></script>
 </body>

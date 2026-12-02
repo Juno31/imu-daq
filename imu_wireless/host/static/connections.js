@@ -141,6 +141,8 @@
 
   // ---------------- evidence -> states ----------------
   function set(k, s, badgeTxt, title, facts, fix) { ST[k] = { s, badge: badgeTxt, title, facts: facts || [], fix: fix || "" }; }
+  // reset buttons for a problem: [what, target, label] (only those the firmware has wires for)
+  function acts(k, list) { if (ST[k]) ST[k].acts = list.filter(Boolean); }
   const f1 = (v) => (v == null ? "—" : (+v).toFixed(1));
 
   function compute() {
@@ -228,6 +230,11 @@
 
     // IMUs, buses, muxes
     const pods = s.pods || [], diag = C.pod_diag || {};
+    const W = C.wires || {}, wires = { fw: W.imu_rst != null, mux: (b) => (W.mux_rst || "")[b === "A" ? 0 : 1] === "1",
+      pwr: (b) => (W.bus_pwr || "")[b === "A" ? 0 : 1] === "1" };
+    if (ST.tx && ST.tx.s === "bad") acts("tx", [["teensy", "", "Reboot the Teensy"], ["bridge", "", "Restart the WiFi bridge"]]);
+    if (ST.rx && ST.rx.s === "bad") acts("rx", [["bridge", "", "Restart the WiFi bridge"]]);
+    if (ST.xiao && ST.xiao.s === "warn") acts("xiao", [["bridge", "", "Restart the WiFi bridge"]]);
     ORDER.forEach((name, j) => {
       const pd = pods.find((x) => x.name === name) || pods[j];
       const b = j < 3 ? "A" : "B", ch = j % 3, where = `mux ${b} ch${ch}`, d = diag[name] || (pd && diag[pd.name]);
@@ -235,25 +242,35 @@
       const ae = svg && svg.querySelector(`[data-addr="${name}"]`); if (ae && ae.textContent !== addr) ae.textContent = addr;
       const facts = [`${where} · ${addr}`];
       if (pd && pd.hz != null) facts.push(`${pd.hz.toFixed(1)} reports/s at the Teensy`);
-      if (pd && pd.fresh_pct != null) facts.push(`new data in ${pd.fresh_pct.toFixed(0)} % of the last 120 frames`);
+      // "Fresh" below 100 % is not a wiring sign: the BNO085 and the Teensy each run their own 100 Hz clock, which drift
+      // against each other, so now and then two reports land in one frame and the first is replaced. The evidence for a
+      // marginal contact is the IMU's own report rate at the Teensy and I2C errors on its bus.
+      if (pd && pd.fresh_pct != null) facts.push(`new data in ${pd.fresh_pct.toFixed(0)} % of the last 120 frames` +
+        (pd.fresh_pct < 97 ? " (below 100 %: the IMU's and the Teensy's 100 Hz clocks drift against each other; not a wiring fault)" : ""));
       if (d) facts.push(`last scan: ${d.state} (${Math.max(0, (C.now || 0) - d.t).toFixed(0)} s ago)`);
+      const busErr = (R["i2c_" + b] || 0) > 0;
       let st, bg, fix = "";
       if (!teensy || !pd) { st = "unk"; bg = "—"; }
-      else if (pd.ok && (pd.fresh_pct == null || pd.fresh_pct >= 90) && (pd.hz == null || pd.hz > 0.9 * E)) { st = "ok"; bg = pd.hz ? `${pd.hz.toFixed(0)} Hz` : "OK"; }
+      else if (pd.ok && (pd.hz == null || pd.hz > 0.9 * E)) { st = "ok"; bg = pd.hz ? `${pd.hz.toFixed(0)} Hz` : "OK"; }
       else if (pd.ok) {
-        st = "warn"; bg = pd.hz != null && pd.hz <= 0.9 * E ? `${pd.hz.toFixed(0)} Hz` : `${(pd.fresh_pct || 0).toFixed(0)} %`;
-        fix = `${name} sends, but too slowly: a marginal contact on bus ${b}. Press the STEMMA QT plugs on ${where} and on ${name}, or swap the cable.`;
+        st = "warn"; bg = `${pd.hz.toFixed(0)} Hz`;
+        fix = busErr ? `${name} reports only ${pd.hz.toFixed(0)} of ${E} times a second and bus ${b} has I2C errors: a marginal contact. ` +
+            `Press the STEMMA QT plugs on ${where} and on ${name}, or swap the cable.`
+          : `${name} reports only ${pd.hz.toFixed(0)} of ${E} times a second (no I2C errors on bus ${b}): Reset ${name}; if it stays slow, replug its cable.`;
       } else {
         st = "bad";
         const ds = d && d.state;
-        bg = { nomux: "NO MUX", noimu: "NOT FOUND", nostart: "NO DATA", lost: "LOST" }[ds] || "NOT OK";
+        bg = { nomux: "NO MUX", noimu: "NOT FOUND", nostart: "NO DATA", lost: "LOST", reset: "RESETTING" }[ds] || "NOT OK";
         fix = ds === "nomux" ? `Mux ${b} itself does not answer: see bus ${b}.`
-          : ds === "nostart" ? `${name} answers at ${addr} but sends no quaternion: unplug and replug its cable (this power-cycles the IMU), then Re-scan.`
+          : ds === "reset" ? `Bus ${b} is being power-cycled: ${name} starts again in about a second.`
+          : ds === "nostart" ? (wires.fw ? `${name} answers at ${addr} but sends no quaternion: Reset ${name}${wires.pwr(b) ? `, or power-cycle bus ${b}` : ""}. If it stays, unplug and replug its cable.`
+            : `${name} answers at ${addr} but sends no quaternion: unplug and replug its cable (this power-cycles the IMU), then Re-scan.`)
           : ds === "lost" ? `${name} stopped answering while running: a loose plug on ${where} or at the IMU. The firmware retries every 0.2 s.`
           : `No IMU at 0x4A or 0x4B behind ${where}: check the STEMMA QT cable ${where} → ${name} (both plugs fully in), or swap it with a neighbour's. Then Re-scan.` +
             (d ? "" : " Re-scan to get the firmware's reason.");
       }
       set("imu_" + name, st, bg, `IMU${j + 1} · ${name}`, facts, fix);
+      if (st === "bad" && wires.fw) acts("imu_" + name, [["imu", name, `Reset ${name}`], wires.pwr(b) && ["pwr", b, `Power-cycle bus ${b}`]]);
       ST["q_" + name] = { ...ST["imu_" + name], title: `STEMMA QT cable ${where} → ${name}` };
     });
     for (const b of ["A", "B"]) {
@@ -269,7 +286,8 @@
       if (!teensy) { st = "unk"; bg = "—"; }
       else if (okN === 0) {
         st = "bad"; bg = nomux ? "NO MUX" : "BUS DOWN";
-        fix = `No IMU answers on bus ${b}: the fault is between the Teensy and Mux ${b}. Check the 4 wires (${pins}), that SDA / SCL are not swapped, and the mux address (A0–A2 open = 0x70). Then Re-scan.`;
+        fix = (wires.fw ? `Try the resets first, in this order: Recover bus ${b} (SCL clocks + START/STOP)${wires.mux(b) ? `, Reset Mux ${b}` : ""}${wires.pwr(b) ? `, Power-cycle bus ${b}` : ""}. If it stays down: ` : "") +
+          `No IMU answers on bus ${b}: the fault is between the Teensy and Mux ${b}. Check the 4 wires (${pins}), that SDA / SCL are not swapped, and the mux address (A0–A2 open = 0x70). Then Re-scan.`;
         for (const n of names) {
           ST["imu_" + n] = { ...ST["imu_" + n], badge: "BUS DOWN", fix: `Bus ${b} is down: fix that first.` };
           ST["q_" + n] = { ...ST["q_" + n], s: "unk", fix: `Bus ${b} is down: fix that first.` };
@@ -279,6 +297,7 @@
         fix = `I2C errors are rising on bus ${b}: a contact is marginal. Press the plugs on the Teensy side and on Mux ${b}; keep the cable short.`;
       } else { st = "ok"; bg = `${okN}/${names.length}`; }
       set("bus" + b, st, bg, `Bus ${b} · Teensy → Mux ${b}`, facts, fix);
+      if (st === "bad" && wires.fw) acts("bus" + b, [["bus", b, `Recover bus ${b}`], wires.mux(b) && ["mux", b, `Reset Mux ${b}`], wires.pwr(b) && ["pwr", b, `Power-cycle bus ${b}`]]);
       ST["mux" + b] = { ...ST["bus" + b], title: `Mux ${b} · PCA9546A · 0x70` };
     }
   }
@@ -324,12 +343,12 @@
     // problem list
     const order = ["wifi", "xiao", "x5v", "xgnd", "tx", "rx", "teensy", "pbank", "sd", "busA", "busB", ...ORDER.map((n) => "imu_" + n)];
     const probs = order.filter((k) => ST[k] && (ST[k].s === "bad" || ST[k].s === "warn") && ST[k].badge !== "BUS DOWN");
-    const key = probs.map((k) => k + ST[k].s + ST[k].badge).join("|") + (conn ? "c" : "");
+    const key = probs.map((k) => k + ST[k].s + ST[k].badge + (ST[k].acts || []).length).join("|") + (conn ? "c" : "") + (S && S.state);
     if (key !== lastProbs) {
       lastProbs = key;
       $("connProblems").innerHTML = probs.length ? probs.map((k) => {
         const st = ST[k];
-        return `<li class="cx-prob ${st.s}" data-k="${k}"><b>${esc(st.title)}</b><span class="pill ${st.s === "bad" ? "bad" : "warn"}">${esc(st.badge)}</span><p>${esc(st.fix)}</p></li>`;
+        return `<li class="cx-prob ${st.s}" data-k="${k}"><b>${esc(st.title)}</b><span class="pill ${st.s === "bad" ? "bad" : "warn"}">${esc(st.badge)}</span><p>${esc(st.fix)}</p>${actHtml(st)}</li>`;
       }).join("") : `<li class="cx-none">${conn ? "No problem found on any link." : "Connect a board to check it."}</li>`;
     }
     detail();
@@ -338,8 +357,11 @@
       (S && S.board_age_s != null ? ` · Teensy status ${S.board_age_s.toFixed(0)} s old` : "");
     const idle = S && S.state === "idle";
     $("btnConnScan").disabled = !idle;
-    // one automatic scan on a connected, idle board whose start-up lines were missed (only when commands get through)
-    if (!autoScan && idle && !C.scan_t && C.pong_age_s != null && C.pong_age_s < 5) { autoScan = true; scan(true); }
+    // one automatic scan on a connected, idle board whose start-up lines were missed (only when commands get through).
+    // A scan restarts every IMU (new heading: the spine calibration would no longer fit), so not when all of them
+    // already run: then the board's status line says enough.
+    const allOk = S.board && /^1+$/.test(S.board.ok || "");
+    if (!autoScan && idle && !allOk && !C.scan_t && C.pong_age_s != null && C.pong_age_s < 5) { autoScan = true; scan(true); }
     if (!conn) autoScan = false;
   }
   function detail() {
@@ -348,9 +370,21 @@
     box.classList.remove("hidden");
     const html = `<div class="cx-dh"><b>${esc(st.title)}</b><span class="pill ${st.s === "ok" ? "good" : st.s === "unk" ? "" : st.s}">${esc(st.badge || st.s)}</span>` +
       `<button class="btn small ghost" id="connDetailX" title="Close">✕</button></div>` +
-      `<ul>${st.facts.map((f) => `<li class="mono">${esc(f)}</li>`).join("")}</ul>` + (st.fix ? `<p class="cx-fix">${esc(st.fix)}</p>` : "");
+      `<ul>${st.facts.map((f) => `<li class="mono">${esc(f)}</li>`).join("")}</ul>` + (st.fix ? `<p class="cx-fix">${esc(st.fix)}</p>` : "") + actHtml(st);
     if (box.dataset.h !== html) { box.dataset.h = html; box.innerHTML = html; $("connDetailX").onclick = () => select(null); }
   }
+  function actHtml(st) {
+    const conn = S && S.link && S.link.connected;
+    return st.acts && st.acts.length && conn ? `<div class="cx-acts">${st.acts.map(([w, t, l]) =>
+      `<button class="btn small ghost" data-rst="${w}" data-tgt="${esc(t)}" data-label="${esc(l)}">↻ ${esc(l)}</button>`).join("")}</div>` : "";
+  }
+  function onAct(e) {
+    const b = e.target.closest("[data-rst]"); if (!b) return false;
+    e.stopPropagation();
+    if (window.hwReset) window.hwReset(b.dataset.rst, b.dataset.tgt, b.dataset.label);
+    return true;
+  }
+  $("connDetail").addEventListener("click", onAct);
   function select(k) { sel = k; if (svg) paint(); }
   function highlight(k, on) { if (svg) for (const g of svg.querySelectorAll(`[data-k="${k}"]`)) g.classList.toggle("hl", on); }
   async function scan(auto) {
@@ -365,9 +399,13 @@
     compute();
     paint();
   };
-  $("btnConnScan").onclick = () => scan(false);
+  $("btnConnScan").onclick = () => {
+    if (S && S.spine_cal_rev != null && !confirm("Re-scanning restarts every IMU, so their headings change and the spine calibration " +
+      "(step 5) has to be done again.\n\nRe-scan the IMUs?")) return;
+    scan(false);
+  };
   const pl = $("connProblems");
   pl.addEventListener("mouseover", (e) => { const li = e.target.closest("[data-k]"); if (li) highlight(li.dataset.k, true); });
   pl.addEventListener("mouseout", (e) => { const li = e.target.closest("[data-k]"); if (li) highlight(li.dataset.k, false); });
-  pl.addEventListener("click", (e) => { const li = e.target.closest("[data-k]"); if (li) select(li.dataset.k); });
+  pl.addEventListener("click", (e) => { if (onAct(e)) return; const li = e.target.closest("[data-k]"); if (li) select(li.dataset.k); });
 })();

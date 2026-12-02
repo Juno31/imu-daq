@@ -3,13 +3,17 @@
     python sim_board.py                 then connect the GUI to 127.0.0.1 (WiFi)
     python sim_board.py --drop 0.02     lose 2 % of the frames on the "WiFi" (the SD copy keeps them all)
     python server.py --sim              starts this inside the server and connects to it
+    python sim_board.py --jig              the six IMUs sit in a jig; with extras on ('a', jig recordings) the jig rests
+                                        on each of its 6 faces for 17 s in turn (for the six-face calibration)
     python sim_board.py --fault imu:T7,busB   faults for the connection check (also server.py --sim-fault ...):
         imu:<name>    no IMU behind that mux channel        nostart:<name>  IMU answers but sends no data
         stall:<name>  IMU sends only about half the frames  busA / busB     mux does not answer (bus down)
         tx            Teensy TX2 -> XIAO RX wire broken     rx              XIAO TX -> Teensy RX2 wire broken
+        stuck:<name>  IMU hangs until its RST pulse (#Ln) or a power cycle    stuckbus:A / B  bus hangs until #Pa / #Pb
+        sdalow:A / B  a device holds SDA low: freed by the SCL-clock bus recovery (#Ra / #Rb)
 
 Six IMUs (T1 T7 T12 L3 L5 S2): 8 s standing still, then 8 s bending forward (with a little side bend and twist). Commands as the firmware:
-i s h r S E D n x. The SD card is kept in memory (TRIAL001.CSV, ...).
+i s h r S E D n x, the resets #L #M #P #T #A and the bridge's 'Z' restart. The SD card is kept in memory (TRIAL001.CSV, ...).
 """
 import argparse
 import math
@@ -41,8 +45,16 @@ def qaxis(ax, deg):
 
 
 class Sim:
-    def __init__(self, drop=0.0, port=3333, faults=()):
-        self.drop, self.port = drop, port
+    def __init__(self, drop=0.0, port=3333, faults=(), jig=False):
+        self.drop, self.port, self.jig = drop, port, jig
+        self.extras = False
+        self.extras_t0 = 0.0
+        self.moving = False
+        rj = random.Random(11)
+        # per IMU errors for the six-face calibration: accelerometer bias (m/s^2) and scale, gyroscope bias (rad/s)
+        self.acc_bias = [[rj.uniform(-0.08, 0.08) for _ in range(3)] for _ in NAMES]
+        self.acc_scale = [[1 + rj.uniform(-0.01, 0.01) for _ in range(3)] for _ in NAMES]
+        self.gyr_bias = [[rj.uniform(-0.004, 0.004) for _ in range(3)] for _ in NAMES]
         self.faults = set(faults)
         self.state = []                                    # per IMU: ok / noimu / nostart / nomux
         for i, n in enumerate(NAMES):
@@ -54,6 +66,9 @@ class Sim:
         rnd = random.Random(7)
         # each IMU sits on the back with its own heading and a small tilt (mounting does not matter after calibration)
         self.mount = [qmul(qaxis([0, 0, 1], rnd.uniform(-180, 180)), qaxis([1, 0, 0], rnd.uniform(-8, 8))) for _ in NAMES]
+        if jig:                                            # all boards square in the jig, within half a degree
+            self.mount = [qmul(qaxis([1, 0, 0], rnd.uniform(-0.5, 0.5)), qaxis([0, 1, 0], rnd.uniform(-0.5, 0.5))) for _ in NAMES]
+            self.heads = [rnd.uniform(-180, 180) for _ in NAMES]   # game rotation vector: each IMU has its own heading
         self.heading = rnd.uniform(-180, 180)              # game rotation vector: arbitrary world heading
         self.frame = 0
         self.t0 = time.perf_counter()
@@ -68,6 +83,18 @@ class Sim:
         self.lock = threading.Lock()
         self.ok = [1 if st == "ok" else 0 for st in self.state]
         self.stall = [f"stall:{n}" in self.faults for n in NAMES]
+        # reset faults: "stuck:T7" = this IMU hangs (needs its RST pulse or a power cycle), "stuckbus:A" = the whole
+        # bus hangs (needs a power cycle). Both start working after the right reset.
+        for i, n in enumerate(NAMES):
+            bus = "A" if i < 3 else "B"
+            if f"stuck:{n}" in self.faults or f"stuckbus:{bus}" in self.faults or f"sdalow:{bus}" in self.faults:
+                self.state[i], self.ok[i] = "lost", 0
+        self.timers = []                                   # (perf_counter time, function)
+        self.auto = True
+        self.dead_t = [None, None]
+        self.auto_step = [0, 0]
+        self.blocked_until = 0.0                           # Teensy rebooting / bridge restarting: no connection
+        self.rparse = None
 
     # ---------------- output ----------------
     def send(self, ptype, payload):
@@ -89,14 +116,193 @@ class Sim:
     def info(self):
         pods = ",".join(f"{n}:{'A' if i < 3 else 'B'}{i % 3}:{'4A' if self.state[i] in ('ok', 'nostart') else '00'}:{self.ok[i]}"
                         for i, n in enumerate(NAMES))
-        self.say(f"@info fw=sim_board ver=2.0 frame_us={FRAME_US} report_us=9000 npods={len(NAMES)} pods={pods} sd=1 link_baud=1000000")
+        self.say(f"@info fw=sim_board ver=2.1 frame_us={FRAME_US} report_us=10000 extras={int(self.extras)} npods={len(NAMES)} pods={pods} sd=1 link_baud=1000000"
+                 f" imu_rst=111111 mux_rst=11 bus_pwr=11 auto_reset={int(self.auto)}")
+
+    # ---------------- resets ----------------
+    def later(self, dt, fn):
+        self.timers.append((time.perf_counter() + dt, fn))
+
+    def pod(self, i, st):
+        n = NAMES[i]
+        self.state[i], self.ok[i] = st, 1 if st == "ok" else 0
+        self.say(f"@pod {n} bus={'A' if i < 3 else 'B'} ch={i % 3} addr={'4A' if st in ('ok', 'nostart', 'lost') else '-'} state={st}")
+
+    def native(self, i):                                   # the state an IMU comes back in after a good reset
+        n, bus = NAMES[i], "A" if i < 3 else "B"
+        return ("nomux" if f"bus{bus}" in self.faults else "noimu" if f"imu:{n}" in self.faults
+                else "nostart" if f"nostart:{n}" in self.faults else "ok")
+
+    def reset_line(self, what, target, event, by, why=None):
+        self.say(f"@reset what={what} target={target} event={event} by={by}" + (f" why={why}" if why else ""))
+
+    def imu_reset(self, i, by):
+        self.reset_line("imu", NAMES[i], "pulse", by)
+        bus = "A" if i < 3 else "B"
+        if f"stuckbus:{bus}" in self.faults:               # the bus hangs: an IMU reset does not help
+            return
+        self.faults.discard(f"stuck:{NAMES[i]}")
+        self.ok[i] = 0
+        self.later(0.6, lambda: self.pod(i, self.native(i)))
+
+    def bus_recover(self, k, by):
+        bus = "AB"[k]
+        if f"sdalow:{bus}" in self.faults:
+            self.faults.discard(f"sdalow:{bus}")
+            self.reset_line("bus", bus, "recovered", by, "clocks:6,sda-free")
+            for i in range(3 * k, 3 * k + 3):
+                if f"stuck:{NAMES[i]}" not in self.faults and f"stuckbus:{bus}" not in self.faults:
+                    self.later(0.4 + 0.02 * i, lambda i=i: self.pod(i, self.native(i)))
+        elif f"stuckbus:{bus}" in self.faults:
+            self.reset_line("bus", bus, "stuck", by, "clocks:9,sda-stuck")
+        else:
+            self.reset_line("bus", bus, "recovered", by, "clocks:0,sda-free")
+
+    def power_cycle(self, k, by):
+        bus = "AB"[k]
+        self.reset_line("pwr", bus, "off", by)
+        self.faults.discard(f"sdalow:{bus}")
+        for i in range(3 * k, 3 * k + 3):
+            self.pod(i, "reset")
+
+        def on():
+            self.faults.discard(f"stuckbus:{bus}")
+            for i in range(3 * k, 3 * k + 3):
+                self.faults.discard(f"stuck:{NAMES[i]}")
+            self.reset_line("pwr", bus, "on", "-", "1")
+            for i in range(3 * k, 3 * k + 3):
+                self.later(0.5 + 0.02 * i, lambda i=i: self.pod(i, self.native(i)))
+        self.later(0.32, on)
+
+    def reboot(self, by, bridge=False):
+        if bridge:
+            self.say("@bridge restarting")
+        else:
+            if self.recording:
+                self.cmd("E")
+            self.reset_line("teensy", "-", "reboot", by)
+        c, self.conn = self.conn, None
+        self.blocked_until = time.perf_counter() + (4.0 if bridge else 1.5)
+        time.sleep(0.05)
+        if c:
+            try:
+                c.close()
+            except OSError:
+                pass
+        if not bridge:                                     # a fresh Teensy: frame 0, IMUs start again
+            self.frame = 0
+            for i in range(len(NAMES)):
+                self.ok[i] = 0
+                self.later(1.8 + 0.05 * i, lambda i=i: self.pod(i, self.native(i) if self.state[i] != "lost" else "lost"))
+
+    def reset_cmd(self, kind, arg, force):
+        busy = self.recording or self.start_pending or bool(self.dump)
+        if kind == "?":
+            return self.info()
+        if kind == "A":
+            self.auto = arg == "1"
+            self.auto_step = [0, 0]
+            return self.say(f"@reset what=auto target=- event={'on' if self.auto else 'off'} by=user")
+        what = {"L": "imu", "M": "mux", "P": "pwr", "R": "bus", "T": "teensy"}.get(kind, "?")
+        if busy and not force:
+            return self.reset_line(what, arg or "-", "refused", "user", "recording" if self.recording or self.start_pending else "dumping")
+        k = {"a": 0, "A": 0, "0": 0, "b": 1, "B": 1, "1": 1}.get(arg, -1)
+        if kind == "L" and arg == "a":
+            for i in range(len(NAMES)):
+                self.imu_reset(i, "user")
+        elif kind == "L" and arg.isdigit() and int(arg) < len(NAMES):
+            self.imu_reset(int(arg), "user")
+        elif kind == "R" and k >= 0:
+            self.bus_recover(k, "user")
+        elif kind == "M" and k >= 0:
+            self.reset_line("mux", "AB"[k], "pulse", "user")
+        elif kind == "P" and k >= 0:
+            self.auto_step[k] = 0
+            self.power_cycle(k, "user")
+        elif kind == "T":
+            self.reboot("user")
+        else:
+            self.reset_line("?", arg or "-", "refused", "user", "unknown")
+
+    def reset_parse(self, c):                              # "#L3", "#!Pa", "#T"
+        r = self.rparse
+        if r is None:
+            if c != "#":
+                return False
+            self.rparse = {"st": 1, "force": False}
+            return True
+        if r["st"] == 1:
+            if c == "!":
+                r["force"] = True
+            elif c in "T?":
+                self.rparse = None
+                self.reset_cmd(c, "", r["force"])
+            elif c in "LMPAR":
+                r["kind"], r["st"] = c, 2
+            else:
+                self.rparse = None
+            return True
+        self.rparse = None
+        self.reset_cmd(r["kind"], c, r["force"])
+        return True
+
+    def service_auto(self):                                # once a second, like the firmware
+        for k in (0, 1):
+            if any(self.ok[3 * k: 3 * k + 3]):
+                self.dead_t[k], self.auto_step[k] = None, 0
+                continue
+            if any(self.state[i] == "reset" for i in range(3 * k, 3 * k + 3)):
+                continue
+            now = time.perf_counter()
+            if self.dead_t[k] is None:
+                self.dead_t[k] = now
+                continue
+            if not self.auto or self.recording or self.auto_step[k] >= 6:
+                continue
+            if now - self.dead_t[k] < (2, 5, 10, 40, 100, 220)[self.auto_step[k]]:
+                continue
+            self.auto_step[k] += 1
+            if self.auto_step[k] == 1:
+                self.bus_recover(k, "auto")
+            elif self.auto_step[k] == 2:
+                self.reset_line("mux", "AB"[k], "pulse", "auto")
+            else:
+                self.power_cycle(k, "auto")
 
     def header(self):
         h = "F,frame,t_us" + "".join(f",{n}_ok,{n}_fresh,{n}_w,{n}_x,{n}_y,{n}_z" for n in NAMES) + "".join(f",{n}_age_us" for n in NAMES)
+        if self.extras:
+            h += "".join(f",{n}_ax,{n}_ay,{n}_az,{n}_gx,{n}_gy,{n}_gz,{n}_acc_new,{n}_gyr_new" for n in NAMES)
         return h
 
     # ---------------- motion ----------------
+    def jig_face(self, t):
+        """Jig orientation (world) at time t: flat (+z up); with extras on each face 17 s, then a 3 s turn."""
+        faces = [qaxis([1, 0, 0], 0), qaxis([1, 0, 0], 180), qaxis([0, 1, 0], -90), qaxis([0, 1, 0], 90),
+                 qaxis([1, 0, 0], 90), qaxis([1, 0, 0], -90)]
+        if not self.extras:
+            return faces[0], False
+        k, r = divmod(t - self.extras_t0, 20.0)
+        a, b = faces[int(k) % 6], faces[int(k + 1) % 6]
+        if r < 17:
+            return a, False
+        f = (r - 17) / 3
+        d = 1 if sum(x * y for x, y in zip(a, b)) >= 0 else -1
+        q = [(1 - f) * x + f * d * y for x, y in zip(a, b)]
+        n = math.sqrt(sum(v * v for v in q))
+        return [v / n for v in q], True
+
     def quats(self, t):
+        if self.jig:
+            face, self.moving = self.jig_face(t)
+            out = []
+            for i in range(len(NAMES)):
+                q = qmul(qmul(qaxis([0, 0, 1], self.heads[i]), face), self.mount[i])
+                q = [v + random.gauss(0, 0.0003) for v in q]
+                n = math.sqrt(sum(v * v for v in q))
+                out.append([v / n for v in q])
+            return out
+        self.moving = False
         ph = t % 16.0                                               # 16 s cycle: stand still 8 s, then bend for 8 s
         act = 0.0 if ph < 8 else math.sin(math.pi * (ph - 8) / 8.0)
         flex = 50 * act ** 2                                        # 0..50 deg forward bend
@@ -131,11 +337,29 @@ class Sim:
         p = struct.pack("<IIBBB", self.frame, t_us, okb, frb, len(NAMES))
         p += struct.pack(f"<{4 * len(NAMES)}h", *[max(-32768, min(32767, round(v * 16384))) for qq in q for v in qq])
         p += struct.pack(f"<{len(NAMES)}i", *ages)
+        xs = None
+        if self.extras:
+            xs = []
+            for i, qq in enumerate(q):
+                c = [qq[0], -qq[1], -qq[2], -qq[3]]          # gravity in sensor axes: conj(q) (0, 0, g) q
+                gs = qmul(qmul(c, [0, 0, 0, 9.80]), qq)[1:]
+                acc = [gs[k] * self.acc_scale[i][k] + self.acc_bias[i][k] + random.gauss(0, 0.02) for k in range(3)]
+                gyr = [self.gyr_bias[i][k] + random.gauss(0, 0.002) + (random.gauss(0, 0.6) if self.moving else 0) for k in range(3)]
+                xs.append((acc, gyr))
+            xp = struct.pack("<IBBB", self.frame, len(NAMES), okb, okb)
+            xp += struct.pack(f"<{6 * len(NAMES)}h", *[max(-32768, min(32767, round(v * (256 if k < 3 else 512))))
+                                                       for a, g in xs for k, v in enumerate(a + g)])
+            if not (self.drop and random.random() < self.drop):
+                self.send("X", xp)
         if not (self.drop and random.random() < self.drop):
             self.send("F", p)
         if self.recording:
             line = f"F,{self.frame},{t_us}" + "".join(f",{self.ok[i]},1,{a[0]:.5f},{a[1]:.5f},{a[2]:.5f},{a[3]:.5f}" for i, a in enumerate(q))
-            line += "".join(f",{a}" for a in ages) + "\n"
+            line += "".join(f",{a}" for a in ages)
+            if xs:
+                line += "".join(f",{a[0]:.4f},{a[1]:.4f},{a[2]:.4f},{g[0]:.5f},{g[1]:.5f},{g[2]:.5f},{self.ok[i]},{self.ok[i]}"
+                                for i, (a, g) in enumerate(xs))
+            line += "\n"
             self.files[self.trial] += line.encode()
             self.rec_frames += 1
         self.frame += 1
@@ -154,6 +378,8 @@ class Sim:
 
     # ---------------- commands ----------------
     def cmd(self, c):
+        if self.reset_parse(c):
+            return
         if c == "i":
             self.info()
         elif c == "h":
@@ -161,6 +387,14 @@ class Sim:
         elif c == "s":
             for n in NAMES:
                 self.say(f"# {n} ok=1 addr=0x4A updates={self.frame} empty_reads=0 fresh_frames=100.0%")
+        elif c in "aA":
+            if self.recording or self.start_pending:
+                self.say("# extras: not while recording")
+            else:
+                self.extras = c == "a"
+                self.extras_t0 = time.perf_counter() - self.t0
+                self.say(f"@extras {'on' if self.extras else 'off'}")
+                self.info()
         elif c == "p":
             self.say(f"@pong rx={self.link_rx}")
         elif c == "r":
@@ -170,9 +404,11 @@ class Sim:
                 text = {"ok": f"OK (mux {bus} ch{ch}, addr 0x4A, report every 7 ms)",
                         "nomux": f"mux {bus} did not answer at 0x70 (ch{ch})",
                         "noimu": f"no BNO08x on mux {bus} ch{ch} (tried 0x4A, 0x4B)",
-                        "nostart": f"answered but sent no quaternion after the start command (mux {bus} ch{ch}, addr 0x4A)"}[st]
+                        "nostart": f"answered but sent no quaternion after the start command (mux {bus} ch{ch}, addr 0x4A)",
+                        "lost": f"stopped reporting (mux {bus} ch{ch}); setting it up again",
+                        "reset": f"its bus is being power-cycled"}[st]
                 self.say(f"# {n}: {text}")
-                self.say(f"@pod {n} bus={bus} ch={ch} addr={'4A' if st in ('ok', 'nostart') else '-'} state={st}")
+                self.say(f"@pod {n} bus={bus} ch={ch} addr={'4A' if st in ('ok', 'nostart', 'lost') else '-'} state={st}")
             self.info()
         elif c == "S":
             if self.recording:
@@ -243,6 +479,11 @@ class Sim:
                 n = buf[j + 2] | buf[j + 3] << 8
                 if len(buf) - j < 6 + n:
                     break
+                if buf[j + 1] == ord("Z") and bytes(buf[j + 4: j + 4 + n]) == b"restart":   # for the bridge itself
+                    del buf[: j + 6 + n]
+                    with self.lock:
+                        self.reboot("user", bridge=True)
+                    break
                 if buf[j + 1] == ord("C") and "rx" not in self.faults:
                     self.link_rx += 1
                     with self.lock:
@@ -265,6 +506,9 @@ class Sim:
         while True:
             try:
                 c, addr = srv.accept()
+                if time.perf_counter() < self.blocked_until:   # rebooting: refuse
+                    c.close()
+                    raise BlockingIOError
                 c.setblocking(True)                    # Windows: accepted sockets inherit non-blocking
                 c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 old, self.conn = self.conn, c
@@ -279,9 +523,15 @@ class Sim:
                 while now >= nxt:
                     self.tick()
                     nxt += FRAME_US / 1e6
+                due = [t for t in self.timers if t[0] <= now]
+                if due:
+                    self.timers = [t for t in self.timers if t[0] > now]
+                    for _, fn in due:
+                        fn()
                 if now - last_s >= 1.0:
                     last_s = now
                     self.stat()
+                    self.service_auto()
                     try:
                         udp.sendto(f"IMUWIFI name=IMU-WIFI-SIM ver=1.0 mode=sim ssid=localhost ip=127.0.0.1 rssi=-48 "
                                    f"port={self.port} client={1 if self.conn else 0}".encode(), ("127.0.0.1", 3334))
@@ -291,8 +541,8 @@ class Sim:
             time.sleep(0.002)
 
 
-def start_background(drop=0.0, port=3333, faults=()):
-    s = Sim(drop, port, faults)
+def start_background(drop=0.0, port=3333, faults=(), jig=False):
+    s = Sim(drop, port, faults, jig)
     threading.Thread(target=s.run, daemon=True, name="sim").start()
     time.sleep(0.2)
     return s
@@ -303,5 +553,6 @@ if __name__ == "__main__":
     ap.add_argument("--drop", type=float, default=0.0, help="fraction of frames lost on the link")
     ap.add_argument("--port", type=int, default=3333)
     ap.add_argument("--fault", default="", help="comma list, see the top of this file")
+    ap.add_argument("--jig", action="store_true", help="IMUs in a jig; with extras on it rests on its 6 faces in turn")
     a = ap.parse_args()
-    Sim(a.drop, a.port, [f for f in a.fault.split(",") if f]).run()
+    Sim(a.drop, a.port, [f for f in a.fault.split(",") if f], a.jig).run()

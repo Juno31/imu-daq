@@ -2,7 +2,8 @@
 
 Both carry the same packets (see firmware/teensy_imu_wifi/teensy_imu_wifi.ino):
     A5 | type u8 | len u16 | payload | Fletcher-16 over type, len and payload
-    'F' frame, 'T' text line, 'D' SD file chunk, 'B' bridge status (WiFi only)
+    'F' frame, 'X' accelerometer + gyroscope of the next frame (extras on), 'T' text line, 'D' SD file chunk,
+    'B' bridge status (WiFi only)
 Commands to the Teensy: over WiFi as 'C' packets, over USB as plain characters (after 'b' = packets on USB).
 
 Link(on_frame, on_text, on_dump, on_bridge) runs one reader thread. Beacons() listens for the bridges'
@@ -50,6 +51,19 @@ def parse_kv(text):
         else:
             kv.setdefault("_", []).append(p)
     return head, kv
+
+
+def decode_extras(p):
+    """'X' payload -> dict(frame, acc [[m/s^2]*3 per IMU], gyr [[rad/s]*3], acc_new[], gyr_new[])"""
+    if len(p) < 7:
+        return None
+    frame, n, ab, gb = struct.unpack_from("<IBBB", p, 0)
+    if len(p) < 7 + 12 * n:
+        return None
+    v = struct.unpack_from(f"<{6 * n}h", p, 7)
+    return {"frame": frame, "acc": [[v[6 * i + k] / 256.0 for k in range(3)] for i in range(n)],
+            "gyr": [[v[6 * i + 3 + k] / 512.0 for k in range(3)] for i in range(n)],
+            "acc_new": [(ab >> i) & 1 for i in range(n)], "gyr_new": [(gb >> i) & 1 for i in range(n)]}
 
 
 def decode_frame(p):
@@ -109,8 +123,9 @@ class Parser:
 
 
 class Link:
-    def __init__(self, on_frame, on_text, on_dump=None, on_bridge=None, on_state=None):
+    def __init__(self, on_frame, on_text, on_dump=None, on_bridge=None, on_state=None, on_extras=None):
         self.on_frame, self.on_text, self.on_dump, self.on_bridge = on_frame, on_text, on_dump, on_bridge
+        self.on_extras = on_extras
         self.on_state = on_state or (lambda *a: None)
         self.kind = None            # "wifi" / "usb"
         self.addr = None
@@ -127,80 +142,97 @@ class Link:
         self.want = None            # (kind, addr) to keep reconnecting to
 
     # ---------------- connect ----------------
+    # Each connection thread has its own stop event and its own socket / serial port, and only ever closes what it
+    # opened itself. A thread left over from an earlier connect (e.g. still in a 4 s WiFi connect attempt) must never
+    # close or reopen the port of the next one: two threads on one COM port fail with "access denied", and closing a
+    # serial port while another thread reads it can crash Python.
     def connect(self, kind, addr):
         self.close()
         self.want = (kind, addr)
-        self.stop_evt.clear()
-        self.thread = threading.Thread(target=self._run, daemon=True, name="link")
+        self.stop_evt = threading.Event()
+        self.thread = threading.Thread(target=self._run, args=(self.stop_evt, (kind, addr)), daemon=True, name="link")
         self.thread.start()
 
     def close(self):
         self.want = None
         self.stop_evt.set()
-        self._drop()
+        sock = self.sock
+        if sock:                                  # unblock a recv(); the thread closes the socket itself
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except Exception:
+                pass
         if self.thread and self.thread is not threading.current_thread():
-            self.thread.join(timeout=2)
+            self.thread.join(timeout=5)
+        self.connected = False
         self.thread = None
 
-    def _open(self, kind, addr):
-        self.parser = Parser()
+    def _open(self, kind, addr, stop):
+        """Open the link; returns the socket or serial port, owned by the calling thread."""
+        parser = Parser()
         if kind == "wifi":
             host, _, port = addr.partition(":")
-            s = socket.create_connection((host, int(port or TCP_PORT)), timeout=4)
-            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-            s.settimeout(0.2)
-            self.sock = s
+            o = socket.create_connection((host, int(port or TCP_PORT)), timeout=4)
+            o.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            o.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            o.settimeout(0.2)
         elif kind == "usb":
             if serial is None:
                 raise RuntimeError("pyserial is not installed (pip install pyserial)")
-            self.ser = serial.Serial(addr, 115200, timeout=0.05)
-            self.ser.dtr = True
+            o = serial.Serial(addr, 115200, timeout=0.05)
+            o.dtr = True
             time.sleep(0.1)
-            self.ser.reset_input_buffer()
-            self.ser.write(b"qb")             # USB: no text frame lines, packets instead
+            o.reset_input_buffer()
+            o.write(b"qb")                    # USB: no text frame lines, packets instead
         else:
             raise ValueError(f"unknown link kind {kind}")
-        self.kind, self.addr = kind, addr
-        self.connected, self.error = True, None
-        self.last_rx = time.time()
+        with self.wlock:
+            if stop.is_set():                 # closed or replaced meanwhile: not ours to publish
+                o.close()
+                raise ConnectionError("link closed")
+            self.parser = parser
+            self.sock, self.ser = (o, None) if kind == "wifi" else (None, o)
+            self.kind, self.addr = kind, addr
+            self.connected, self.error = True, None
+            self.last_rx = time.time()
+        return o
 
-    def _drop(self):
-        self.connected = False
-        for o in (self.sock, self.ser):
-            try:
-                if o:
-                    o.close()
-            except Exception:
-                pass
-        self.sock = self.ser = None
+    def _drop(self, o):
+        """Close this thread's own socket / port; clear the shared fields only if they still point at it."""
+        with self.wlock:
+            if o is not None and (self.sock is o or self.ser is o):
+                self.sock = self.ser = None
+                self.connected = False
+        try:
+            if o is not None:
+                o.close()
+        except Exception:
+            pass
 
-    def _read(self):                     # USB (the TCP socket is read in _run)
-        if self.ser:
-            n = self.ser.in_waiting
-            return self.ser.read(n or 1)
-        return b""
-
-    def _run(self):
+    def _run(self, stop, want):
         backoff = 0.5
-        while not self.stop_evt.is_set() and self.want:
-            kind, addr = self.want
+        kind, addr = want
+        while not stop.is_set():
+            o = None
             try:
-                self._open(kind, addr)
+                o = self._open(kind, addr, stop)
                 self.on_state("connected", f"{kind} {addr}")
                 self.send("i")
                 self.send("h")
                 backoff = 0.5
-                while not self.stop_evt.is_set():
-                    if self.sock:
+                while not stop.is_set():
+                    if kind == "wifi":
                         try:
-                            data = self.sock.recv(65536)
+                            data = o.recv(65536)
                             if not data:
+                                if stop.is_set():
+                                    break
                                 raise ConnectionError("the bridge closed the connection")
                         except socket.timeout:
                             data = b""
                     else:
-                        data = self._read()
+                        n = o.in_waiting
+                        data = o.read(n or 1)
                     now = time.time()
                     if data:
                         self.rx_bytes += len(data)
@@ -210,22 +242,30 @@ class Link:
                     elif now - self.last_rx > 4.0:
                         raise ConnectionError("no data for 4 s")
             except Exception as e:  # noqa: BLE001 - any link failure: report, wait, retry
-                was = self.connected
-                self._drop()
-                self.error = str(e)
-                if self.stop_evt.is_set() or not self.want:
+                was = o is not None
+                self._drop(o)
+                o = None
+                if stop.is_set():
                     break
+                self.error = str(e)
                 self.on_state("lost" if was else "failed", str(e))
-                self.stop_evt.wait(backoff)
+                stop.wait(backoff)
                 backoff = min(backoff * 2, 3.0)
-        self._drop()
-        self.on_state("disconnected", "")
+            finally:
+                if o is not None and stop.is_set():
+                    self._drop(o)
+        if self.stop_evt is stop:                 # not replaced by a newer connection
+            self.on_state("disconnected", "")
 
     def _dispatch(self, t, p):
         if t == "F":
             f = decode_frame(p)
             if f:
                 self.on_frame(f)
+        elif t == "X" and self.on_extras:
+            x = decode_extras(p)
+            if x:
+                self.on_extras(x)
         elif t == "T":
             self.on_text(p.decode("utf-8", "replace"))
         elif t == "D" and self.on_dump and len(p) >= 4:
@@ -234,6 +274,17 @@ class Link:
             self.on_bridge(p.decode("utf-8", "replace"))
 
     # ---------------- commands ----------------
+    def send_bridge(self, text):
+        """A 'Z' packet for the WiFi bridge itself (e.g. "restart"); WiFi only."""
+        with self.wlock:
+            try:
+                if self.sock:
+                    self.sock.sendall(packet(ord("Z"), text.encode()))
+                    return True
+            except Exception as e:  # noqa: BLE001
+                self.error = str(e)
+        return False
+
     def send(self, chars):
         data = chars.encode()
         with self.wlock:

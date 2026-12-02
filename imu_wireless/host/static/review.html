@@ -6,7 +6,8 @@
 <title>Review · IMU Wireless</title>
 <link rel="icon" href="/favicon.ico">
 <link rel="stylesheet" href="/static/app.css">
-<link rel="stylesheet" href="/static/wl.css">
+<link rel="stylesheet" href="/static/workflow.css">
+<link rel="stylesheet" href="/static/review.css">
 <script type="importmap">
 { "imports": {
   "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -17,43 +18,100 @@
 <body>
 <header class="topbar">
   <div class="brand"><span class="logo">◆</span> IMU Wireless · Review</div>
-  <div class="chip mono" id="rvName">no recording open</div>
+  <span class="hint" id="rvTitle">Pick a recording on the left</span>
+  <nav class="flownav" id="flowNav" aria-label="Experiment steps"></nav>
   <div class="spacer"></div>
-  <a class="chip linkchip" href="/#record">← Record</a>
+  <a class="chip linkchip" href="/spine" title="Live spine view">Spine view</a>
 </header>
 
-<main class="rvlayout">
-  <aside class="card">
-    <div class="cardhead"><h2>Recordings</h2><input id="rvFilter" placeholder="filter" spellcheck="false" style="width:120px"></div>
-    <div class="rvlist" id="rvList"><div class="empty">Loading…</div></div>
+<div class="rv-shell">
+  <!-- recordings -->
+  <aside class="card rv-list">
+    <div class="fileshead"><h2>Recordings</h2><span class="hint" id="rvCount"></span><div class="spacer"></div>
+      <button class="btn small ghost" id="rvRefresh" title="Reload the list">↻</button></div>
+    <input class="filesearch" id="rvSearch" placeholder="Filter by subject, task, trial or date" autocomplete="off">
+    <label class="rv-check"><input type="checkbox" id="rvShowCal"> Show jig calibrations</label>
+    <div class="rv-sessions" id="rvSessions"></div>
   </aside>
 
-  <section class="card">
-    <div class="metaline" id="rvMeta"><span class="hint">Pick a recording on the left.</span></div>
-    <div class="transportbar">
-      <button class="btn small" id="rvPlay" disabled>▶ Play</button>
-      <select id="rvSpeed" style="width:auto"><option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
-      <input type="range" id="rvTime" min="0" max="1000" value="0" disabled>
-      <span class="mono" id="rvClock">0.00 s</span>
+  <main class="rv-main">
+    <div class="rv-empty card" id="rvEmpty">
+      <b>No recording open</b>
+      <p>Choose a recording on the left to see its IMU signals and replay the spine model.</p>
     </div>
-    <div class="rvplots">
-      <div class="rvplot"><span class="ttl" id="ttlSpine">Spine angles</span><canvas id="cvSpine"></canvas></div>
-      <div class="rvplot"><span class="ttl">IMU <select id="rvImu" style="width:auto;padding:2px 6px;font-size:12px"></select>
-        roll / pitch / yaw from the first frame</span><canvas id="cvImu"></canvas></div>
-      <div class="rvplot"><span class="ttl">Data quality: frames from the link (blue) and filled from SD (orange); IMUs without data (red)</span><canvas id="cvQual" style="height:70px"></canvas></div>
+
+    <div class="rv-body hidden" id="rvBody">
+      <!-- recording info -->
+      <section class="card rv-info">
+        <div class="rv-infohead">
+          <div><h2 id="rvName">—</h2><div class="hint mono" id="rvRel"></div></div>
+          <div class="spacer"></div>
+          <button class="btn small ghost" id="rvOpenFolder" title="Open this recording's folder in Explorer">Open folder</button>
+        </div>
+        <dl class="rv-stats" id="rvStats"></dl>
+        <p class="cap" id="rvNotes"></p>
+      </section>
+
+      <!-- transport -->
+      <section class="card rv-transport">
+        <button class="rv-play" id="rvPlay" title="Play / pause (Space)" aria-label="Play">▶</button>
+        <div class="seg" id="rvSpeed" title="Playback speed">
+          <button data-v="0.25">¼×</button><button data-v="0.5">½×</button><button data-v="1" class="on">1×</button><button data-v="2">2×</button>
+        </div>
+        <span class="rv-time mono" id="rvTime">0.000 s</span>
+        <div class="rv-overview" id="rvOverview" title="Whole recording: click to jump, the box is the visible window">
+          <canvas id="rvOvCv"></canvas><div class="rv-ovwin" id="rvOvWin"></div><div class="rv-ovcur" id="rvOvCur"></div>
+        </div>
+        <span class="rv-keys hint"><kbd>Space</kbd> play · <kbd>←</kbd><kbd>→</kbd> step · wheel zoom · drag pan · double-click reset</span>
+      </section>
+
+      <div class="rv-grid">
+        <!-- spine replay -->
+        <section class="card rv-spine">
+          <div class="fileshead"><h2>Spine model</h2><span class="hint" id="rvCalSrc"></span><div class="spacer"></div>
+            <div class="seg" id="rvView"><button data-v="side" class="on">Side</button><button data-v="front">Front</button><button data-v="back">Back</button><button data-v="iso">3/4</button></div>
+          </div>
+          <div class="rv-stage" id="rvStage">
+            <div class="rv-three" id="rvThree"></div>
+            <div class="overlay" id="rvLoad3d">Loading 3D…</div>
+            <div class="calgate hidden" id="rvGate" role="status">
+              <div class="cg-icon">◎</div>
+              <b id="rvGateTitle">No calibration in this recording</b>
+              <p id="rvGateText"></p>
+              <button class="btn small" id="rvGateAnyway">Show anyway</button>
+            </div>
+          </div>
+          <div class="rv-angles" id="rvAngles"></div>
+          <p class="cap"><span data-seg="up">T6</span> relative to <span data-seg="lo">T11</span> at the cursor: flexion +forward, lateral bend +left, axial rotation +left.</p>
+        </section>
+
+        <!-- signals -->
+        <div class="rv-plots" id="rvPlots">
+          <section class="card rv-plotcard" id="rvSpinePlot">
+            <div class="fileshead"><h2>Spine angles</h2><span class="hint"><span data-seg="up">T6</span> relative to <span data-seg="lo">T11</span></span><div class="spacer"></div>
+              <span class="legend"><span><i style="background:var(--roll)"></i>Flexion</span><span><i style="background:var(--pitch)"></i>Lat. bend</span><span><i style="background:var(--yaw)"></i>Axial rot.</span></span></div>
+            <div class="rv-tracks" id="rvSpineTracks"></div>
+          </section>
+          <section class="card rv-plotcard" id="rvImuCard">
+            <div class="fileshead"><h2>IMU</h2><span class="hint" id="rvImuHint"></span><div class="spacer"></div>
+              <div class="seg" id="rvImuMode"><button data-v="ang" class="on">Angles</button><button data-v="acc">Acc</button><button data-v="gyr">Gyro</button></div></div>
+            <div class="rv-tracks" id="rvImuTracks"></div>
+          </section>
+          <section class="card rv-plotcard hidden" id="rvEmgCard"><!-- no EMG in IMU Wireless; kept so review.js runs unchanged -->
+            <div class="fileshead"><h2>EMG</h2><span class="hint" id="rvEmgHint"></span><div class="spacer"></div>
+              <div class="seg" id="rvEmgMode" title="Raw envelope (min/max) or 100 ms RMS"><button data-v="raw" class="on">Raw</button><button data-v="rms">RMS</button><button data-v="norm" id="rvEmgNorm" title="RMS as % of the saved MVC / RVC (EMG normalization page)">%MVC</button></div>
+              <div class="seg" id="rvEmgScale" title="Vertical scale"><button data-v="each" class="on">Per channel</button><button data-v="same">Shared</button></div></div>
+            <div class="rv-tracks" id="rvEmgTracks"></div>
+          </section>
+        </div>
+      </div>
     </div>
-    <p class="legend"><i style="background:var(--roll)"></i>flexion / roll <i style="background:var(--pitch)"></i>lateral / pitch <i style="background:var(--yaw)"></i>axial / yaw · markers are dashed lines · click a plot to jump</p>
-    <div class="frow end"><button class="btn small ghost" id="rvOpen" disabled>Open folder</button></div>
-  </section>
+  </main>
+</div>
 
-  <section class="card rvspine">
-    <div class="cardhead"><h2>Spine replay</h2>
-      <select id="rvView" style="width:auto"><option value="side">side</option><option value="front">front</option><option value="back">back</option><option value="iso">3/4</option></select></div>
-    <div class="stage3d" id="rvStage"><div class="gate" id="rvGate">Open a recording.</div></div>
-    <p class="hint" id="rvCalSrc"></p>
-  </section>
-</main>
-
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 <script type="module" src="/static/review.js"></script>
+<script src="/static/flownav.js"></script>
+<script>FlowNav.mount(document.getElementById("flowNav"), "review");</script>
 </body>
 </html>

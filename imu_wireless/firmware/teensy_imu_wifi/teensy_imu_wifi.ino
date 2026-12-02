@@ -8,8 +8,13 @@
 //   Bus B = Wire : pin 19 SCL,  pin 18 SDA  -> Mux B (PCA9546A, 0x70) IN; ch0 L3, ch1 L5, ch2 S2 (ch3 free)
 //   STEMMA QT cables: red 3.3 V (Teensy 3V3), black GND. BNO085 at 0x4A (DI pad open). Mux A0-A2 open.
 //   pin 8 (TX2) -> XIAO D7 (RX) | pin 7 (RX2) <- XIAO D6 (TX) | VIN (5 V) -> XIAO 5V | GND -> XIAO GND
-//   Optional, for the most robust start-up: each BNO085 RST and INT pad, and each mux RST pad, to a free Teensy pin
-//   (set IMU_RST / IMU_INT / MUX_RST below). Not needed with STEMMA QT cables only.
+//   RESET WIRES (set IMU_RST / MUX_RST / BUS_PWR below; -1 = not wired, everything else still works):
+//   - each BNO085 RST pad -> pins 2 3 4 (T1 T7 T12) and 5 6 9 (L3 L5 S2): hard reset of one IMU, even one that no
+//     longer answers on I2C. Used automatically on every retry.
+//   - each mux RST pad -> pin 20 (A) / 21 (B): all channels off, the mux's I2C state cleared.
+//   - power switch per bus -> pin 22 (A) / 23 (B): P-MOSFET (e.g. AO3401A) between Teensy 3V3 and the red wire to
+//     the mux, gate to the pin through 1 kOhm and to GND through 100 kOhm (on by default; pin high = off). Cuts the
+//     power of the mux and its three IMUs: clears any stuck chip.
 //
 //  HOW THE IMUS ARE RUN (bno085.h / bno085.cpp, pca9546a.h)
 //   - Every IMU has its own state machine: switch the mux channel (read back to verify), find the IMU, reset it, read
@@ -17,7 +22,7 @@
 //   - One short I2C transaction per step, alternating bus A and bus B, so one missing or stuck IMU never stops the
 //     others. A failed IMU is tried again every second; one that stops reporting or resets itself is set up again.
 //   - Start-up traffic runs at I2C_BOOT_HZ (100 kHz, safe on long cables), streaming at I2C_RUN_HZ (400 kHz).
-//   - Teensy's Wire clocks a stuck SDA free by itself and allows the BNO085's long clock stretching.
+//   - Teensy's Wire allows the BNO085's long clock stretching. A stuck SDA is clocked free by busRecover() (#R, boot).
 //
 //  FRAMES: the Teensy's own clock makes one frame every FRAME_US. A frame holds each IMU's newest quaternion,
 //  whether it is new (fresh) and how old it is. 'S' starts a recording (next frame = frame 0, new SD file), 'E' ends it.
@@ -26,15 +31,30 @@
 //    A5 | type u8 | len u16 | payload[len] | Fletcher-16 over type, len and payload (s1, s2)
 //    'F' frame : frame u32, t_us u32, ok bits u8, fresh bits u8, npods u8, npods x (w,x,y,z) int16 Q14, npods x age_us i32
 //    'T' text  : one line. '#...' log, '@...' machine-readable (@info @stat @pod @scan @rec @dump @pong)
+//    'X' extras: sent just before its frame when extras are on: frame u32, npods u8, acc-new bits u8, gyro-new bits u8,
+//                per IMU ax ay az (int16 Q8 m/s^2), gx gy gz (int16 Q9 rad/s)
 //    'D' chunk : SD file bytes: offset u32, then data          ('B' = bridge status, added by the ESP32)
 //   PC -> Teensy on Serial2: 'C' packets, payload = command characters (framed: the ESP32's boot log on its TX pin (D6)
 //   can never be taken for a command). On USB, plain characters work too (Arduino Serial Monitor).
 //
-//  COMMANDS: i info | p ping | s status per IMU | h CSV header | r restart all IMUs | k scan the muxes (not while
+//  COMMANDS: a / A extras on / off: also stream accelerometer + gyroscope (six-face jig calibration; not while recording)
+//            i info | p ping | s status per IMU | h CSV header | r restart all IMUs | k scan the muxes (not while
 //            recording) | S start recording | E end | D send the last SD file (n = ack 4096 bytes, x = abort)
 //            R send the file repaired at power-up | b / t USB packets / text | v / q frame lines on / off (text mode)
+//  RESETS (answered with "@reset what=... target=... event=... by=..."; refused while recording or sending an SD
+//  file unless '!' follows the '#', e.g. "#!Pa"):
+//            #Ra / #Rb I2C bus recovery: up to 9 SCL clocks until SDA is released, then START + STOP (no wires needed)
+//            #L0..#L5 one IMU (RST pin, else soft reset), #La all | #Ma / #Mb mux | #Pa / #Pb power-cycle a bus
+//            #T reboot the Teensy | #A1 / #A0 automatic resets on / off | #? show what is wired (@info)
+//  AUTOMATIC (AUTO_RESET): an IMU that fails is hard-reset on its next try (RST wired). A bus with none of its IMUs
+//  running gets a bus recovery after 2 s, a mux reset after 5 s, then power cycles after 10, 40, 100 and 220 s;
+//  then it is left alone until one of its IMUs runs again. Not while recording (AUTO_RESET_REC 0).
+//  Bus recovery also runs once per bus at power-up, before Wire.begin(), when SDA is found held low: after a Teensy
+//  reset in the middle of a read, a BNO085 (or the mux) may still be sending a 0 bit and holds SDA low until it gets
+//  the rest of its clocks; no START is possible until then.
 //
 //  SD / USB text, one line per frame:  F,frame,t_us, per IMU ok,fresh,w,x,y,z, then per IMU age_us
+//  (with extras on, then per IMU ax,ay,az [m/s^2], gx,gy,gz [rad/s], acc_new, gyr_new)
 //  BOARD: Teensy 4.1, USB Type "Serial". No extra library (SdFat comes with Teensyduino).
 // =====================================================================
 #include <Wire.h>
@@ -69,14 +89,28 @@
 #define USE_SD 0
 #endif
 #define FW_NAME "teensy_imu_wifi"
-#define FW_VERSION "2.0"
+#define FW_VERSION "2.1"
+#ifndef BUS_PWR_ON
+#define BUS_PWR_ON LOW               // gate level that switches the bus on (P-MOSFET: low)
+#endif
+#ifndef BUS_OFF_MS
+#define BUS_OFF_MS 300               // power off this long: the boards' capacitors drain, every chip starts clean
+#endif
+#ifndef AUTO_RESET
+#define AUTO_RESET 1
+#endif
+#ifndef AUTO_RESET_REC
+#define AUTO_RESET_REC 0             // 1 = automatic mux resets / power cycles also while recording
+#endif
 
 const uint32_t FRAME_US = FRAME_PERIOD_US;
 const int LED_PIN = 13;
 // optional wires (-1 = not connected), in IMU order T1 T7 T12 L3 L5 S2
 const int8_t IMU_INT[6] = {-1, -1, -1, -1, -1, -1};
-const int8_t IMU_RST[6] = {-1, -1, -1, -1, -1, -1};
-const int8_t MUX_RST[2] = {-1, -1};                       // Mux A, Mux B
+const int8_t IMU_RST[6] = {2, 3, 4, 5, 6, 9};             // BNO085 RST pads
+const int8_t MUX_RST[2] = {20, 21};                       // Mux A, Mux B RST pads
+const int8_t BUS_PWR[2] = {22, 23};                       // power switch gate of bus A, bus B
+const uint8_t BUS_SDA[2] = {17, 18}, BUS_SCL[2] = {16, 19};
 
 // ---------------- buses and IMUs ----------------
 I2cBus busA = {&Wire1, "A", {}, I2C_RUN_HZ, I2C_BOOT_HZ};
@@ -99,6 +133,7 @@ void onFrameTick() { edgeT[edgeCount % EDGE_Q] = micros(); edgeCount++; }
 bool recording = false, startPending = false;
 uint32_t recFrames = 0;
 uint32_t bootMs = 0;
+bool autoReset = AUTO_RESET;
 
 // ---------------- link packets ----------------
 static uint8_t linkTxMem[16384];
@@ -119,7 +154,7 @@ void linkPkt(uint8_t type, const uint8_t* p, uint16_t n, bool block) {
   if (usbBinary && !putPkt(Serial, type, p, n, false)) usbDropped++;
 }
 void say(const char* fmt, ...) {
-  char b[480];
+  char b[960];                                             // < the bridge's 1024-byte packet limit
   va_list ap; va_start(ap, fmt); int n = vsnprintf(b, sizeof b, fmt, ap); va_end(ap);
   if (n < 0) return;
   if (n >= (int)sizeof b) n = sizeof b - 1;
@@ -135,11 +170,19 @@ void podLine(Bno085& m) {
   static const char* const human[][2] = {
     {"ok", "streaming"}, {"nomux", "mux does not answer at 0x70 (or the channel did not switch)"},
     {"noimu", "no BNO085 at 0x4A or 0x4B behind this channel"}, {"nostart", "answers but did not start streaming"},
-    {"lost", "stopped reporting (or reset itself); setting it up again"}};
+    {"lost", "stopped reporting (or reset itself); setting it up again"}, {"reset", "its bus is being power-cycled"}};
   for (auto& h : human) if (!strcmp(h[0], m.reason)) say("# %s (mux %s ch%d): %s", m.name, m.bus->name, m.ch, h[1]);
 }
 
 // ---------------- frames ----------------
+void sendExtras(uint32_t fr, uint8_t accBits, uint8_t gyrBits) {
+  uint8_t b[7 + NIMU * 12]; int n = 0;
+  memcpy(b, &fr, 4); n = 4;
+  b[n++] = NIMU; b[n++] = accBits; b[n++] = gyrBits;
+  for (int i = 0; i < NIMU; i++) { memcpy(b + n, imus[i].acc, 6); n += 6; memcpy(b + n, imus[i].gyr, 6); n += 6; }
+  linkPkt('X', b, n, false);
+}
+
 void sendFrame(uint32_t fr, uint32_t t, uint8_t freshBits) {
   uint8_t b[11 + NIMU * 12]; int n = 0; uint8_t okBits = 0;
   memcpy(b + n, &fr, 4); n += 4; memcpy(b + n, &t, 4); n += 4;
@@ -154,9 +197,12 @@ int headerLine(char* b, int n) {
   int L = snprintf(b, n, "F,frame,t_us");
   for (int i = 0; i < NIMU; i++) { const char* m = imus[i].name; L += snprintf(b + L, n - L, ",%s_ok,%s_fresh,%s_w,%s_x,%s_y,%s_z", m, m, m, m, m, m); }
   for (int i = 0; i < NIMU; i++) L += snprintf(b + L, n - L, ",%s_age_us", imus[i].name);
+  if (Bno085::extras)
+    for (int i = 0; i < NIMU; i++) { const char* m = imus[i].name;
+      L += snprintf(b + L, n - L, ",%s_ax,%s_ay,%s_az,%s_gx,%s_gy,%s_gz,%s_acc_new,%s_gyr_new", m, m, m, m, m, m, m, m); }
   return L;
 }
-void printHeader() { char b[600]; headerLine(b, sizeof b); say("# columns: %s", b); }
+void printHeader() { char b[900]; headerLine(b, sizeof b); say("# columns: %s", b); }
 
 // ---------------- watchdog: a hang resets the Teensy after ~2 s ----------------
 uint32_t resetCause = 0;
@@ -174,14 +220,26 @@ void watchdogStart() {
 inline void wdtFeed() { WDOG3_CNT = 0xB480A602; }
 
 #include "sd_log.h"
+#if !USE_SD
+const bool dumping = false;
+#endif
 
 // ---------------- status ----------------
+uint8_t bootRec[2] = {0xFF, 0xFF}, bootClk[2] = {0, 0};   // power-up bus check: 0xFF = bus was idle, else busRecoverPins()
 void printInfo() {
+  char bb[40]; int bl = 0;                                 // boot_bus=A:-,B:6+ (- idle, N clocks then free +, stuck !)
+  for (int k = 0; k < 2; k++) {
+    if (bootRec[k] == 0xFF) bl += snprintf(bb + bl, sizeof bb - bl, "%s%c:-", k ? "," : "", 'A' + k);
+    else bl += snprintf(bb + bl, sizeof bb - bl, "%s%c:%u%c", k ? "," : "", 'A' + k, bootClk[k], bootRec[k] == 0 ? '+' : '!');
+  }
   char pl[220]; int L = 0; pl[0] = 0;
   for (int i = 0; i < NIMU; i++)
     L += snprintf(pl + L, sizeof pl - L, "%s%s:%s%d:%02X:%d", i ? "," : "", imus[i].name, imus[i].bus->name, imus[i].ch, imus[i].addr, imus[i].ok());
-  say("@info fw=%s ver=%s frame_us=%lu report_us=%lu npods=%d pods=%s sd=%d link_baud=%lu i2c=%lu", FW_NAME, FW_VERSION,
-      (unsigned long)FRAME_US, (unsigned long)Bno085::reportUs, NIMU, pl, USE_SD ? 1 : 0, (unsigned long)LINK_BAUD, (unsigned long)I2C_RUN_HZ);
+  char rst[8]; for (int i = 0; i < NIMU; i++) rst[i] = imus[i].hasRst() ? '1' : '0'; rst[NIMU] = 0;
+  say("@info fw=%s ver=%s frame_us=%lu report_us=%lu npods=%d pods=%s sd=%d link_baud=%lu i2c=%lu extras=%d"
+      " imu_rst=%s mux_rst=%d%d bus_pwr=%d%d auto_reset=%d boot_bus=%s", FW_NAME, FW_VERSION,
+      (unsigned long)FRAME_US, (unsigned long)Bno085::reportUs, NIMU, pl, USE_SD ? 1 : 0, (unsigned long)LINK_BAUD, (unsigned long)I2C_RUN_HZ,
+      Bno085::extras ? 1 : 0, rst, MUX_RST[0] >= 0, MUX_RST[1] >= 0, BUS_PWR[0] >= 0, BUS_PWR[1] >= 0, autoReset ? 1 : 0, bb);
 }
 
 void printStat(uint32_t winUs) {
@@ -282,8 +340,243 @@ void endRec() {
   say("@rec stop file=%s frames=%lu missed=%lu", nm, (unsigned long)recFrames, (unsigned long)missedEdges);
 }
 
+// ---------------- resets ----------------
+struct BusPower { uint8_t st = 0; uint32_t t = 0; uint32_t cycles = 0; };   // st: 0 on, 1 off, 2 settling
+BusPower bpwr[2];
+I2cBus* const BUSES[2] = {&busA, &busB};
+int busIndex(const I2cBus* b) { return b == &busA ? 0 : 1; }
+// automatic resets per bus
+uint32_t deadMs[2] = {0, 0}, autoStep[2] = {0, 0};
+const uint32_t AUTO_AT_MS[] = {2000, 5000, 10000, 40000, 100000, 220000};     // bus recovery, mux reset, power cycles
+
+void resetSay(const char* what, const char* target, const char* event, const char* by, const char* why = nullptr) {
+  if (why) say("@reset what=%s target=%s event=%s by=%s why=%s", what, target, event, by, why);
+  else say("@reset what=%s target=%s event=%s by=%s", what, target, event, by);
+}
+
+// ---- I2C bus recovery (SCL clocking) ----
+// A device stopped in the middle of a byte keeps SDA low until it has seen the rest of that byte and its ACK slot:
+// at most 8 bits + 1, so up to 9 SCL clocks free it whatever bit it stopped on. Lines are driven open-drain only
+// (low, or released to the boards' pull-ups) - never pushed high, which would fight a device holding the line.
+// Then a START + STOP with SCL high puts every device back to idle, and the I2C port is set up again.
+// Blocking ~100 us at a 100 kHz pace. Returns: 0 bus free (it was or now is), 1 SDA still low after 9 clocks,
+// 2 SCL held low by a device (clock stretching that never ends: recovery cannot help, reset or power-cycle).
+// Clear the output latch through the GPIO clear register first: on Teensy 4, digitalWrite(LOW) on an INPUT pin only
+// changes its pull resistor, and Wire's own force_clock() leaves the latch HIGH - the pin would then drive HIGH push-pull.
+static inline void odLow(uint8_t pin) { *portClearRegister(pin) = digitalPinToBitMask(pin); pinMode(pin, OUTPUT); }
+static inline void odRelease(uint8_t pin) { pinMode(pin, INPUT_PULLUP); }   // + the boards' 10 k pull-ups
+uint8_t lastClocks[2] = {0, 0};
+int busRecoverPins(uint8_t sda, uint8_t scl, uint8_t& clocks) {
+  odRelease(sda); odRelease(scl);
+  delayMicroseconds(10);
+  clocks = 0;
+  uint32_t t0 = micros();
+  while (digitalRead(scl) == LOW) {                        // a device may still be stretching the clock: wait a bit
+    if (micros() - t0 > 2000) return 2;
+  }
+  for (int i = 0; i < 9 && digitalRead(sda) == LOW; i++) {
+    odLow(scl); delayMicroseconds(5);
+    odRelease(scl); delayMicroseconds(5);
+    uint32_t t1 = micros();
+    while (digitalRead(scl) == LOW && micros() - t1 < 1000) {}   // allow stretching on each clock
+    clocks++;
+  }
+  if (digitalRead(sda) == LOW) return 1;                  // still held after 9 clocks
+  // SCL is high and SDA is free here. SDA free can also mean the chip is sending a '1' in the middle of a byte: taking
+  // SCL low for a normal STOP would let it shift out its next bit (maybe a 0) over our STOP. So, without touching SCL:
+  // SDA low = START (resets every chip's I2C state machine at once), SDA high = STOP.
+  odLow(sda); delayMicroseconds(5);
+  odRelease(sda); delayMicroseconds(5);
+  return digitalRead(sda) == HIGH && digitalRead(scl) == HIGH ? 0 : 1;
+}
+
+// recover bus k: stop using it, clock it free, set the port up again, start the IMUs that were not running
+int busRecover(int k, const char* by, bool quiet = false) {
+  I2cBus* b = BUSES[k];
+  if (bpwr[k].st) return 0;                                // being power-cycled
+  b->w->end();
+  int r = busRecoverPins(BUS_SDA[k], BUS_SCL[k], lastClocks[k]);
+  b->w->begin(); b->w->begin();                           // 2nd: reset the port again now its pins are connected
+  b->hz = 0; b->speed(b->bootHz);
+  b->mux.invalidate();
+  uint32_t now = micros();
+  for (int i = 0; i < NIMU; i++) if (imus[i].bus == b && !imus[i].ok()) imus[i].restart(now);
+  if (!quiet || r || lastClocks[k]) {
+    char why[40]; snprintf(why, sizeof why, "clocks:%u,%s", lastClocks[k], r == 0 ? "sda-free" : r == 1 ? "sda-stuck" : "scl-stuck");
+    resetSay("bus", b->name, r == 0 ? "recovered" : "stuck", by, why);
+  }
+  return r;
+}
+
+// TEST ONLY (#J): leave one chip stuck mid-byte, the way a Teensy reset in the middle of a read does, so the bus
+// recovery can be tried on real hardware. Bit-banged: START, address + read, ACK, then data bits until the chip drives
+// a 0 - and the clock simply stops there. The chip keeps SDA low until it is clocked out (#R, auto, or boot).
+// target 0..5 = that IMU (through its mux channel), 'a'/'b' = the mux itself. Reply "@jam ... sda=0" = stuck.
+void jamBus(char arg) {
+  int k; uint8_t addr; const char* who;
+  if (arg >= '0' && arg < '0' + NIMU) { Bno085& m = imus[arg - '0']; k = m.bus == &busA ? 0 : 1; addr = m.addr ? m.addr : 0x4A; who = m.name;
+    if (!m.bus->mux.select(m.ch)) { say("@jam target=%s event=failed why=mux", who); return; } }
+  else if (busArg(arg) >= 0) { k = busArg(arg); addr = BUSES[k]->mux.addr; who = k ? "muxB" : "muxA"; }
+  else { say("@jam target=%c event=failed why=unknown", arg); return; }
+  uint8_t sda = BUS_SDA[k], scl = BUS_SCL[k];
+  auto sclHigh = [&]() { odRelease(scl); uint32_t t = micros(); while (digitalRead(scl) == LOW && micros() - t < 2000) {} };
+  odRelease(sda); odRelease(scl); delayMicroseconds(10);
+  odLow(sda); delayMicroseconds(5); odLow(scl); delayMicroseconds(5);            // START
+  uint8_t a = (addr << 1) | 1;
+  for (int i = 7; i >= 0; i--) {                                                  // address + R
+    if (a >> i & 1) odRelease(sda); else odLow(sda);
+    delayMicroseconds(5); sclHigh(); delayMicroseconds(5); odLow(scl);
+  }
+  odRelease(sda); delayMicroseconds(5); sclHigh(); delayMicroseconds(2);
+  bool ack = digitalRead(sda) == LOW; delayMicroseconds(3); odLow(scl);            // ACK
+  int bits = 0; bool held = false;
+  for (int n = 0; n < 64 && ack; n++) {                                           // data bits (ACK each byte) until a 0
+    delayMicroseconds(5); sclHigh(); delayMicroseconds(2);
+    if (n % 9 == 8) { delayMicroseconds(3); odLow(scl); delayMicroseconds(2); odRelease(sda); continue; }   // our ACK slot (driven below)
+    bits++;
+    if (digitalRead(sda) == LOW) { held = true; break; }                        // chip drives 0: stop the clock here (SCL stays high)
+    delayMicroseconds(3); odLow(scl);
+    if (n % 9 == 7) odLow(sda);                                                    // master ACK for the next byte
+  }
+  delayMicroseconds(20);
+  int level = digitalRead(sda);
+  // The pins stay parked as GPIO inputs (not handed back to the I2C port), as after a Teensy reset: Teensy's own
+  // Wire force_clock() could otherwise free the bus first, and the test would not show what busRecover() does.
+  BUSES[k]->mux.invalidate();
+  say("@jam target=%s bus=%s addr=%02X ack=%d bits=%d held=%d sda=%d", who, BUSES[k]->name, addr, ack, bits, held, level);
+}
+
+void imuReset(int i, const char* by) {
+  imus[i].restartHard(micros());
+  resetSay("imu", imus[i].name, imus[i].hasRst() ? "pulse" : "soft", by);
+}
+
+bool muxReset(int k, const char* by) {
+  if (MUX_RST[k] < 0) { resetSay("mux", BUSES[k]->name, "refused", by, "nowire"); return false; }
+  BUSES[k]->mux.hardReset();                               // all channels off; running IMUs carry on (verify re-selects)
+  uint32_t now = micros();
+  for (int i = 0; i < NIMU; i++) if (imus[i].bus == BUSES[k] && !imus[i].ok()) imus[i].restart(now);
+  resetSay("mux", BUSES[k]->name, "pulse", by);
+  return true;
+}
+
+// power off: nothing may feed the unpowered boards through a pin, so SDA / SCL and the RST wires are driven low
+bool powerCycle(int k, const char* by) {
+  if (BUS_PWR[k] < 0) { resetSay("pwr", BUSES[k]->name, "refused", by, "nowire"); return false; }
+  if (bpwr[k].st) return true;
+  I2cBus* b = BUSES[k];
+  for (int i = 0; i < NIMU; i++) if (imus[i].bus == b) { imus[i].halt("reset"); imus[i].rstLevel(false); }
+  b->w->end();
+  for (uint8_t pin : {BUS_SDA[k], BUS_SCL[k]}) odLow(pin);
+  if (MUX_RST[k] >= 0) digitalWrite(MUX_RST[k], LOW);
+  digitalWrite(BUS_PWR[k], !BUS_PWR_ON);
+  bpwr[k].st = 1; bpwr[k].t = millis(); bpwr[k].cycles++;
+  resetSay("pwr", b->name, "off", by);
+  return true;
+}
+
+void servicePower() {
+  for (int k = 0; k < 2; k++) {
+    BusPower& p = bpwr[k];
+    if (p.st == 1 && millis() - p.t >= BUS_OFF_MS) {       // power back on, chips still held in reset
+      digitalWrite(BUS_PWR[k], BUS_PWR_ON);
+      p.st = 2; p.t = millis();
+    } else if (p.st == 2 && millis() - p.t >= 20) {        // rail up: I2C back, resets released, IMUs started
+      I2cBus* b = BUSES[k];
+      b->w->begin(); b->hz = 0; b->speed(b->bootHz);
+      b->mux.begin();                                      // RST pad high again
+      uint32_t now = micros(); int j = 0;
+      for (int i = 0; i < NIMU; i++) if (imus[i].bus == b) { imus[i].rstLevel(true); imus[i].begin(now, 300000 + 20000 * j++); }
+      p.st = 0;
+      char n[12]; snprintf(n, sizeof n, "%lu", (unsigned long)p.cycles);
+      resetSay("pwr", b->name, "on", "-", n);
+    }
+  }
+}
+
+// once a second: a bus with none of its IMUs running is reset, step by step
+void serviceAutoReset() {
+  for (int k = 0; k < 2; k++) {
+    bool any = false;
+    for (int i = 0; i < NIMU; i++) if (imus[i].bus == BUSES[k] && imus[i].ok()) any = true;
+    if (any) { deadMs[k] = 0; autoStep[k] = 0; continue; }
+    if (bpwr[k].st) continue;
+    if (!deadMs[k]) { deadMs[k] = millis(); continue; }
+    if (!autoReset || millis() - bootMs < 3000 || (recording && !AUTO_RESET_REC) || dumping) continue;
+    const uint32_t nSteps = sizeof AUTO_AT_MS / sizeof AUTO_AT_MS[0];
+    if (autoStep[k] >= nSteps) continue;                   // gave up until one of its IMUs runs again
+    if (millis() - deadMs[k] < AUTO_AT_MS[autoStep[k]]) continue;
+    uint32_t st = autoStep[k]++;
+    if (st == 0) { busRecover(k, "auto"); continue; }
+    if (st == 1) { if (MUX_RST[k] >= 0) muxReset(k, "auto"); continue; }
+    if (BUS_PWR[k] >= 0) powerCycle(k, "auto");
+    if (autoStep[k] == nSteps) say("# bus %s: no IMU came back after %lu automatic resets; leaving it alone (#P%c to try again)",
+                                   BUSES[k]->name, (unsigned long)nSteps, k ? 'b' : 'a');
+  }
+}
+
+void rebootTeensy(const char* by) {
+  if (recording) endRec();
+  resetSay("teensy", "-", "reboot", by);
+  Serial2.flush(); Serial.flush(); delay(30);
+  SCB_AIRCR = 0x05FA0004;                                  // system reset request
+  while (1) {}
+}
+
+int busArg(char a) { return a == 'a' || a == 'A' || a == '0' ? 0 : a == 'b' || a == 'B' || a == '1' ? 1 : -1; }
+
+void resetCmd(char kind, char arg, bool force) {
+  bool busy = recording || startPending || dumping;
+  if (kind == '?') { printInfo(); return; }
+  if (kind == 'R' && busArg(arg) >= 0 && !recording) { busRecover(busArg(arg), "user"); return; }
+  if (kind == 'J') { if (busy) say("@jam target=%c event=refused why=recording", arg); else jamBus(arg); return; }
+  if (kind == 'A') { autoReset = arg == '1'; if (autoReset) for (int k = 0; k < 2; k++) autoStep[k] = 0;
+                     say("@reset what=auto target=- event=%s by=user", autoReset ? "on" : "off"); return; }
+  char tgt[4] = {arg, 0};
+  if (busy && !force) { resetSay(kind == 'L' ? "imu" : kind == 'M' ? "mux" : kind == 'P' ? "pwr" : kind == 'R' ? "bus" : "teensy", tgt, "refused", "user",
+                                 recording || startPending ? "recording" : "dumping"); return; }
+  switch (kind) {
+    case 'L':
+      if (arg == 'a') { for (int i = 0; i < NIMU; i++) imuReset(i, "user"); return; }
+      if (arg >= '0' && arg < '0' + NIMU) { imuReset(arg - '0', "user"); return; }
+      break;
+    case 'M': if (busArg(arg) >= 0) { muxReset(busArg(arg), "user"); return; } break;
+    case 'P': if (busArg(arg) >= 0) { autoStep[busArg(arg)] = 0; powerCycle(busArg(arg), "user"); return; } break;
+    case 'R': if (busArg(arg) >= 0) { busRecover(busArg(arg), "user"); return; } break;
+    case 'T': rebootTeensy("user"); return;
+  }
+  resetSay("?", tgt, "refused", "user", "unknown");
+}
+
+// '#' commands: "#L3", "#Pa", "#!Pa" (forced), "#T"; one parser per source so USB and WiFi bytes never mix
+struct ResetParse { uint8_t st = 0; char kind = 0; bool force = false; };
+ResetParse rparse[2];
+bool resetParse(char c, bool fromUsb) {
+  ResetParse& r = rparse[fromUsb ? 1 : 0];
+  if (!r.st) { if (c != '#') return false; r.st = 1; r.force = false; return true; }
+  if (r.st == 1) {
+    if (c == '!') { r.force = true; return true; }
+    if (c == 'T' || c == '?') { r.st = 0; resetCmd(c, 0, r.force); return true; }
+    if (c == 'L' || c == 'M' || c == 'P' || c == 'A' || c == 'R' || c == 'J') { r.kind = c; r.st = 2; return true; }
+    r.st = 0; return true;
+  }
+  r.st = 0; resetCmd(r.kind, c, r.force);
+  return true;
+}
+
 void handleCmd(char c, bool fromUsb) {
+  if (resetParse(c, fromUsb)) return;
   switch (c) {
+    case 'a': case 'A':
+      if (recording || startPending) { say("# extras: not while recording"); break; }
+      Bno085::extras = c == 'a';
+      for (int i = 0; i < NIMU; i++) imus[i].reconfigure();
+#if USE_SD
+      if (armed && !trialOpen) { sdFile.close(); sd.remove(trialName); armTrial(); }   // the next file gets the new columns
+#endif
+      say("@extras %s", Bno085::extras ? "on" : "off");
+      printInfo(); printHeader();
+      break;
     case 'i': printInfo(); break;
     case 'p': say("@pong rx=%lu", (unsigned long)linkRxOk); break;
     case 's': printStatus(); break;
@@ -340,6 +633,12 @@ void setup() {
   Serial.begin(115200);
   Serial2.begin(LINK_BAUD); Serial2.addMemoryForWrite(linkTxMem, sizeof linkTxMem);
   pinMode(LED_PIN, OUTPUT);
+  for (int k = 0; k < 2; k++) if (BUS_PWR[k] >= 0) { digitalWrite(BUS_PWR[k], BUS_PWR_ON); pinMode(BUS_PWR[k], OUTPUT); digitalWrite(BUS_PWR[k], BUS_PWR_ON); }
+  // boot: a device left mid-byte by a Teensy reset may hold SDA low - clock it free before the I2C ports start
+  for (int k = 0; k < 2; k++) {
+    pinMode(BUS_SDA[k], INPUT_PULLUP); pinMode(BUS_SCL[k], INPUT_PULLUP); delayMicroseconds(20);
+    if (digitalRead(BUS_SDA[k]) == LOW || digitalRead(BUS_SCL[k]) == LOW) bootRec[k] = busRecoverPins(BUS_SDA[k], BUS_SCL[k], bootClk[k]);
+  }
   for (I2cBus* b : {&busA, &busB}) {
     b->w->begin();
     b->speed(b->bootHz);
@@ -349,6 +648,10 @@ void setup() {
   }
   Bno085::reportUs = REPORT_US;
   Bno085::onState = podLine;
+  for (int k = 0; k < 2; k++) if (bootRec[k] != 0xFF) {
+    char why[40]; snprintf(why, sizeof why, "clocks:%u,%s", bootClk[k], bootRec[k] == 0 ? "sda-free" : bootRec[k] == 1 ? "sda-stuck" : "scl-stuck");
+    resetSay("bus", BUSES[k]->name, bootRec[k] == 0 ? "recovered" : "stuck", "boot", why);
+  }
   say("# Teensy 4.1 IMU logger %s %s: %d x BNO085 on 2 x PCA9546A, %lu Hz frames", FW_NAME, FW_VERSION, NIMU,
       (unsigned long)(1000000UL / FRAME_US));
 #if USE_SD
@@ -382,6 +685,11 @@ void serviceFrame() {
   edgesDone++;
   if (startPending && millis() - bootMs > 1000) { startPending = false; beginRec(); }
   uint8_t freshBits = 0; for (int i = 0; i < NIMU; i++) if (imus[i].fresh && imus[i].ok()) freshBits |= 1 << i;
+  uint8_t accBits = 0, gyrBits = 0;
+  if (Bno085::extras) {
+    for (int i = 0; i < NIMU; i++) { if (imus[i].accNew && imus[i].ok()) accBits |= 1 << i; if (imus[i].gyrNew && imus[i].ok()) gyrBits |= 1 << i; }
+    sendExtras(frame, accBits, gyrBits);                   // before its frame, so the PC has both when the frame arrives
+  }
   sendFrame(frame, tFrame, freshBits);
   bool text = verbose && !usbBinary;
 #if USE_SD
@@ -390,7 +698,7 @@ void serviceFrame() {
   bool toSd = false;
 #endif
   if (text || toSd) {
-    char line[600];
+    char line[1200];
     int L = snprintf(line, sizeof line, "F,%lu,%lu", (unsigned long)frame, (unsigned long)tFrame);
     for (int i = 0; i < NIMU; i++) {
       Bno085& m = imus[i];
@@ -398,13 +706,19 @@ void serviceFrame() {
     }
     for (int i = 0; i < NIMU; i++)
       L += snprintf(line + L, sizeof line - L, ",%ld", imus[i].ok() ? (long)(int32_t)(tFrame - imus[i].lastRepUs) : 0L);
+    if (Bno085::extras)
+      for (int i = 0; i < NIMU; i++) {
+        const int16_t* a = imus[i].acc; const int16_t* g = imus[i].gyr;
+        L += snprintf(line + L, sizeof line - L, ",%.4f,%.4f,%.4f,%.5f,%.5f,%.5f,%d,%d", a[0] / 256.0f, a[1] / 256.0f, a[2] / 256.0f,
+                      g[0] / 512.0f, g[1] / 512.0f, g[2] / 512.0f, (accBits >> i) & 1, (gyrBits >> i) & 1);
+      }
     line[L++] = '\n';
     if (text) Serial.write(line, L);
 #if USE_SD
     if (toSd) { sdWrite(line, L); trialFrames++; }
 #endif
   }
-  for (int i = 0; i < NIMU; i++) imus[i].fresh = false;
+  for (int i = 0; i < NIMU; i++) imus[i].fresh = imus[i].accNew = imus[i].gyrNew = false;
   if (recording) recFrames++;
   frame++;
   digitalWrite(LED_PIN, recording ? (frame / 12) & 1 : (frame / 50) & 1);   // fast blink = recording
@@ -412,6 +726,7 @@ void serviceFrame() {
 
 // one IMU step on this bus (round robin over the IMUs whose step is due)
 void serviceBus(I2cBus& b) {
+  if (bpwr[busIndex(&b)].st) return;                       // being power-cycled
   uint32_t now = micros();
   for (int k = 1; k <= NIMU; k++) {
     int i = (b.rr + k) % NIMU;
@@ -431,7 +746,8 @@ void loop() {
   dumpService();
 #endif
   uint32_t now = micros();
-  if (now - statUs >= 1000000) { printStat(now - statUs); statUs = now; }
+  servicePower();
+  if (now - statUs >= 1000000) { printStat(now - statUs); statUs = now; serviceAutoReset(); }
   while (Serial2.available()) linkRx(Serial2.read());
   while (Serial.available()) handleCmd(Serial.read(), true);
   if (usbBinary && !Serial.dtr()) usbBinary = false;

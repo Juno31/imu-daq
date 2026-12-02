@@ -2,8 +2,8 @@
 //
 // Each IMU runs its own small state machine, one short I2C transaction per step, so a missing or stuck IMU never holds
 // up the others:
-//   START   switch the mux channel (read back), find the IMU at 0x4A (Adafruit default) or 0x4B, reset it
-//           (soft reset over SHTP, or the RST pin when wired)
+//   START   (after a failure, with the RST pin wired: pulse RST first and wait 150 ms - frees an IMU that no longer
+//           answers at all) switch the mux channel (read back), find the IMU at 0x4A or 0x4B, soft-reset it over SHTP
 //   BOOT    read away its start-up messages until "reset complete" (it needs ~100 ms before it answers)
 //   CONFIG  send Set Feature: game rotation vector every REPORT_US
 //   WAIT    until the first quaternion arrives (else configure again, then reset again)
@@ -37,12 +37,15 @@ public:
 
   uint8_t addr = 0;
   Phase phase = RETRY;
-  const char* reason = "starting";      // for the PC: ok / nomux / noimu / nostart / lost / starting
+  const char* reason = "starting";      // for the PC: ok / nomux / noimu / nostart / lost / starting / reset
   float q[4] = {1, 0, 0, 0};
   uint8_t accuracy = 0;                 // status bits of the last report (0 unreliable .. 3 high)
   bool fresh = false;                   // a new quaternion since the last frame
+  int16_t acc[3] = {0, 0, 0};           // accelerometer, Q8 m/s^2 (with 'extras' on: jig calibration)
+  int16_t gyr[3] = {0, 0, 0};           // calibrated gyroscope, Q9 rad/s
+  bool accNew = false, gyrNew = false;
   uint32_t lastRepUs = 0;
-  uint32_t reports = 0, reportsWin = 0, errors = 0, resets = 0, polls = 0, emptyPolls = 0, starts = 0;
+  uint32_t reports = 0, reportsWin = 0, errors = 0, resets = 0, polls = 0, emptyPolls = 0, starts = 0, pulses = 0;
   // start-up diagnostics of the last attempt (printed by 's')
   const char* failedIn = "-";           // BOOT (no start-up messages) / WAIT (no report after Set Feature) / ...
   uint16_t bootPkts = 0;                // packets read while booting
@@ -54,10 +57,18 @@ public:
   static uint32_t reportUs;             // report interval asked from the IMU
   static uint32_t gapUs;                // pause between the header read and the packet read
   static uint32_t lostUs;               // no report for this long while running = lost
+  static bool extras;                   // also stream accelerometer + gyroscope (six-face jig calibration)
   static void (*onState)(Bno085&);      // called when reason changes (the .ino prints "@pod ...")
 
   void begin(uint32_t now, uint32_t firstDelayUs);
   void restart(uint32_t now) { setReason("starting", false); phase = RETRY; pending = 0; nextUs = now; }
+  // hard reset through the RST wire (falls back to the soft reset when there is none); then started as usual
+  void restartHard(uint32_t now) { restart(now); pulseFirst = rstPin >= 0; }
+  // stop using this IMU (its bus is being power-cycled); start it again with begin() / restart()
+  void halt(const char* why) { setReason(why, false); phase = RETRY; pending = 0; nextUs = micros() + 3600000000UL; }
+  bool hasRst() const { return rstPin >= 0; }
+  void rstLevel(bool high) { if (rstPin >= 0) digitalWrite(rstPin, high ? HIGH : LOW); }
+  void reconfigure() { cfgStep = 0; cfgPending = phase == RUN; }   // send the Set Feature commands again (extras changed)
   bool ok() const { return phase == RUN; }
   bool step(uint32_t now);              // at most one I2C transaction; true if it used the bus
 
@@ -66,7 +77,12 @@ private:
   uint16_t pending = 0;                 // packet length from the last header read: the packet is read next
   uint8_t seq[6] = {0, 0, 0, 0, 0, 0};  // SHTP sequence number per channel (host -> IMU)
   uint8_t errRun = 0, tries = 0, duds = 0;
+  uint8_t cfgStep = 0;                  // which Set Feature command is next (GRV, accelerometer, gyroscope)
+  bool cfgPending = false;              // RUN: Set Feature commands still to send
+  bool sendFeature(uint32_t now);
   bool resetSeen = false, gotAny = false;
+  bool pulseFirst = false;              // START: pulse RST before looking for the IMU (it may not answer at all)
+  bool justPulsed = false;              // ... and then it is already booting: no second reset
   uint8_t pkt[256];
   uint16_t pktLen = 0;
 

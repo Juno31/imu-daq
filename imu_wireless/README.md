@@ -39,7 +39,7 @@ Pin-level drawing: [hardware/wiring.html](hardware/wiring.html) (regenerate with
 ## Firmware (once per board, Arduino IDE 2)
 
 **Teensy 4.1:** board *Teensy 4.1*, USB Type *Serial* (Teensy package tested 1.62.0). No library to install.
-Upload `firmware/teensy_imu_wifi/teensy_imu_wifi.ino` (version 2.0, written for the Adafruit PCA9546A + BNO085).
+Upload `firmware/teensy_imu_wifi/teensy_imu_wifi.ino` (version 2.1, written for the Adafruit PCA9546A + BNO085).
 
 How the Teensy firmware runs the IMUs (`bno085.cpp`, `pca9546a.h`):
 - **One state machine per IMU:** switch the mux channel (the mux register is read back to check it switched), find
@@ -50,11 +50,11 @@ How the Teensy firmware runs the IMUs (`bno085.cpp`, `pca9546a.h`):
 - **Automatic recovery:** a failed IMU is tried again every second. One that stops reporting for 0.3 s, or resets
   itself, is set up again. Each change is reported to the GUI (`@pod … state=ok / nomux / noimu / nostart / lost`).
 - **I2C speeds:** start-up traffic at 100 kHz (safe on longer cables), streaming at 400 kHz. Teensy's `Wire`
-  clocks a stuck SDA line free by itself, and it allows the BNO085's long clock stretching.
+  allows the BNO085's long clock stretching.
 - **Rate:** frames at 100 Hz, a native BNO085 rate (set `FRAME_PERIOD_US 8333` for 120 Hz).
-- **Optional wires** (STEMMA QT alone is enough): each BNO085's RST and INT pad, and each mux's RST pad, to free
-  Teensy pins. Set `IMU_RST` / `IMU_INT` / `MUX_RST` at the top of the sketch. RST gives a hard reset of a stuck
-  IMU; INT means the Teensy reads an IMU only when it has data.
+- **Reset wires** (see *Hardware reset* below; STEMMA QT alone still works): each BNO085 RST pad, each mux RST pad
+  and a power switch per bus. Set `IMU_RST` / `MUX_RST` / `BUS_PWR` at the top of the sketch (−1 = not wired).
+  `IMU_INT` (optional) lets the Teensy read an IMU only when it has data.
 
 **Bench check:** in the Arduino Serial Monitor (115200), type `k`. Each mux reports what answers on each channel:
 ```
@@ -70,6 +70,30 @@ If an IMU still drops out:
 - Keep the BNO085 DI pad open (0x4A) and the mux A0–A2 open (0x70).
 - Power everything from the Teensy's 3V3, never 5 V on the STEMMA QT red wire.
 - Wire the IMU's RST pad if `s` shows it reaching `nostart` again and again.
+
+### Hardware reset
+
+From the GUI (step 1, card **Hardware reset**, and a button on each problem in the connection check), from least to
+most drastic. Wiring: second drawing in `hardware/wiring.html`.
+
+| Reset | Command | Wires | What it clears |
+|---|---|---|---|
+| I2C bus recovery | `#Ra` / `#Rb` | none | A chip left in the middle of a byte (e.g. the Teensy reset during a read) holds SDA low, so no START is possible. Up to 9 SCL clocks (8 bits + ACK) free it, then a START + STOP with SCL high (resets every chip's I2C state). Open-drain only; stops as soon as SDA is free. Also runs at every power-up when SDA or SCL is found low (result in `@info` as `boot_bus=A:-,B:6+`: - idle, N clocks then free +, still stuck !). |
+| IMU reset | `#L0`…`#L5`, `#La` | BNO085 RST → pins 2 3 4 (T1 T7 T12), 5 6 9 (L3 L5 S2) | A hung BNO085, even one that no longer answers on I2C. Without the wire: soft reset over SHTP. |
+| Mux reset | `#Ma` / `#Mb` | mux RST → pin 20 (A), 21 (B) | The mux's own I2C state; all channels off. |
+| Bus power cycle | `#Pa` / `#Pb` | P-MOSFET gate → pin 22 (A), 23 (B) | Everything on the bus: 3.3 V off for 0.3 s (SDA, SCL and the RST wires are held low meanwhile so nothing back-powers the boards), then the IMUs start again. |
+| Teensy reboot | `#T` | none | The Teensy (closes an open SD recording first). |
+| Bridge restart | `Z` packet `restart` | none | The XIAO. The link reconnects by itself (~5 s). |
+
+- **Automatic** (`#A1` / `#A0`, the *Automatic* box): an IMU that fails is hard-reset on its next try. A bus with
+  none of its IMUs running gets a bus recovery after 2 s, a mux reset after 5 s, then power cycles after 10, 40,
+  100 and 220 s, then it is left alone until one of its IMUs runs again. Not while recording.
+- **Test:** `#J0`…`#J5` (an IMU) or `#Ja` / `#Jb` (a mux) leaves that chip stuck in the middle of a read, holding SDA
+  low, exactly as a Teensy reset during a read does; the bus stays down until a recovery (`#R`, automatic or at boot).
+  Refused while recording. Tested on the hardware: every IMU and both muxes, 3 times each, all freed (3-8 clocks).
+- **While recording** (or sending an SD file) the firmware refuses a reset unless forced (`#!Pa`); the GUI asks first.
+- Every reset is answered with `@reset what=… target=… event=… by=user|auto|boot`, listed in the card and the event log.
+- A reset restarts the IMU's game rotation vector (a new heading): capture the **jig alignment** again after one.
 
 **XIAO ESP32-S3:** Boards Manager **esp32 by Espressif** (tested 3.3.5), board *XIAO_ESP32S3*, *USB CDC On Boot: Enabled*.
 
@@ -90,45 +114,22 @@ arduino-cli compile --upload -p COM6 --fqbn esp32:esp32:XIAO_ESP32S3:USBMode=hwc
 ## Run the GUI
 
 Double-click **`start.bat`** (Python from the `daq` conda env or `.venv`, as for the main GUI). Use
-`start.bat --sim` to try everything with the **board simulator** (no hardware needed). The simulator stands still
+`start.bat --sim` to try everything with the **board simulator** (no hardware needed; `--sim-jig` puts its IMUs in a jig that rests on its 6 faces during a six-face recording). The simulator stands still
 for 8 s, then bends for 8 s, and `--sim-drop 0.02` loses 2 % of the frames on the "WiFi". The GUI needs only the
 Python standard library; pyserial is needed only for the USB connection.
 
+The pages follow the IMU DAQ GUI's layout: the step strip in the top bar, one page per step, and on Task recording the
+spine panel (left, wide screens), the live IMU cards, Saved recordings (right) and the transport bar at the bottom.
+
 | Step | What you do |
 |---|---|
-| **1 · Connect & check** | Bridges announce themselves every second and are listed; click *Connect*, or type the address (`192.168.4.1` on the bridge's own network). *Connect USB* uses the Teensy's cable instead (same protocol). Then the **connection check** (below) shows every wire live. |
-| **2 · Session** | test date, subject, location, protocol, team, notes → `data/<date>/<subject>/session_info.json` |
-| **3 · Participant** | age, sex, height, weight (BMI), dominant side, group, pain, consent → `participant.json`. The height also scales the spine model. |
-| **4 · Calibration** | the spine page: sensor placement, **still hold** (3 s, stand still) and **forward bend** (6 s, bend 40° or more). Needed for spine angles and the 3D model. |
-| **5 · Record** | task and trial, **Space** = start / stop, **M** = marker, **Z** = zero the display. Live 3D board and roll / pitch / yaw per IMU, the calibrated spine, and the recordings of this subject. |
-| **6 · Review** | `/review`: spine angles (T7 relative to T12), each IMU's angles, data quality (link vs SD frames), markers, 3D replay. |
-
-### Connection check (step 1)
-
-A live pin-out of the whole set. It is drawn like [hardware/wiring.html](hardware/wiring.html):
-- PC ~ WiFi ~ XIAO
-- the four Teensy ↔ XIAO wires
-- Wire / Wire1 to Mux B / Mux A
-- the STEMMA QT cables to the six IMUs
-- the microSD card and the power bank
-
-Every wire and part is coloured by what the live data say about it: green working, orange marginal, red broken,
-grey no evidence yet. Four tiles give the summary (WiFi link · Teensy ↔ bridge · IMU n/6 · SD card). **Check first**
-lists the problems in the order to fix them, each with what to check. Click any wire or part to see its evidence.
-
-| Part | How it is judged |
-|---|---|
-| WiFi link, XIAO | TCP connection, bridge status every second, signal (RSSI), link drops |
-| 5 V, GND to the XIAO | the bridge runs |
-| Teensy TX2 → XIAO D7 | frames arrive; bad-checksum count at the bridge |
-| XIAO D6 → Teensy RX2 | a ping every 2 s (`p` → `@pong`); bad-command count at the Teensy |
-| Bus A / B, muxes | the IMUs behind each mux, rising I2C error counts, the firmware's scan (`@pod … state=nomux`) |
-| Each IMU | ok bit, reports per second, % fresh frames, the scan result (`noimu`, `nostart`, `lost`) |
-| SD card | the Teensy's status (card present, free space, buffer overruns) |
-
-**↻ Re-scan IMUs** restarts the IMUs: each one reports OK or why not. It runs once by itself after connecting.
-To see every fault without hardware: `python server.py --sim --sim-fault imu:T7,stall:L5,rx` (also `busA`, `busB`,
-`nostart:<IMU>`, `tx`; see `host/sim_board.py`).
+| **1 · Connect & check** | Bridges announce themselves every second and are listed; click *Connect*, or type the address (`192.168.4.1` on the bridge's own network). *Connect USB* uses the Teensy's cable instead (same protocol). The **connection check** (below) shows every wire live. |
+| **2 · Sensor calibration** | **Six-face jig calibration, per board**, before or apart from a session. Boards in the jig, all facing the same way, warm up 10–15 min (the page shows how long the board has been on). *Record six-face trial*, hold each of the 6 faces still ≥ 15 s (a live table ticks off each face), *Stop*: the analysis runs by itself and gives each IMU's accelerometer bias, scale and axis alignment and gyroscope bias (`jig_calibration.json`). The board streams accelerometer + gyroscope only during this recording. |
+| **3 · Session** | test date, subject, times, protocol, IRB, location and climate, team and roles, notes → `data/<date>/<subject>/session_info.json` |
+| **4 · Participant** | age, sex, height, weight (BMI), dominant side, group, back pain, history, consent → `participant.json`. The height scales the spine model. |
+| **5 · Calibration** | **Per participant, all on one page:** **a · jig alignment** (all IMUs in the jig, same orientation: tilt and heading against a reference IMU → `jig_alignment.json`), then on the body **b · still hold** (key `C`) and **c · forward bend** (key `B`) → the spine calibration saved with every trial (`spine_cal.json`). |
+| **6 · Task recording** | task (from `tasks.json`) and trial, **Space** = start / stop, **M** = marker, **Z** = zero the display. |
+| **7 · Data review** | `/review`, the IMU DAQ GUI's Review page: spine angles, each IMU's angles (and acc / gyro for jig recordings), events, 3D replay. |
 
 If the server is not running, the browser page shows *Server offline*. Only one server runs at a time; a second
 start just opens the browser.
@@ -162,10 +163,12 @@ Packets in both directions: `A5 | type | length u16 | payload | Fletcher-16`.
 | Type | Direction | Payload |
 |---|---|---|
 | `F` | Teensy → PC | frame u32, t_us u32, ok bits, fresh bits, IMU count, per IMU w x y z (int16, Q14), per IMU age_us (int32) |
-| `T` | Teensy → PC | a text line: `#…` log, `@info`, `@stat` (every second), `@pod` (IMU scan result), `@pong`, `@rec start/stop`, `@dump …` |
+| `X` | Teensy → PC | accelerometer (Q8 m/s²) and gyroscope (Q9 rad/s) of the next frame, only with extras on (`a` / `A`) |
+| `T` | Teensy → PC | a text line: `#…` log, `@info`, `@stat` (every second), `@pod` (IMU scan result), `@pong`, `@rec start/stop`, `@dump …`, `@reset …` |
 | `D` | Teensy → PC | SD file bytes: offset u32 + data (the PC confirms every 4 KB with `n`) |
 | `B` | bridge → PC | `@bridge name=… mode=sta/ap ip=… rssi=…` every second |
-| `C` | PC → Teensy | command letters: `i` info, `p` ping, `s` status, `h` header, `r` restart IMUs, `S` start, `E` end, `D` send last SD file, `n` / `x` download ack / abort |
+| `C` | PC → Teensy | command letters: `i` info, `p` ping, `s` status, `h` header, `r` restart IMUs, `S` start, `E` end, `D` send last SD file, `n` / `x` download ack / abort, `#…` resets (see *Hardware reset*) |
+| `Z` | PC → bridge | for the XIAO itself, not passed on: `restart` |
 
 The bridge reads the Teensy's stream packet by packet, so its own `B` packets never split one. Commands are framed,
 so stray bytes (an ESP32 reset, noise) can never start or stop a recording. Over USB, plain command letters work

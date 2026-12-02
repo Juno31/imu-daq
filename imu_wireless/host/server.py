@@ -24,6 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import link as linkmod                    # noqa: E402
+import participants                       # noqa: E402
 import recorder                           # noqa: E402
 
 APP_VERSION = "1.0.0"
@@ -59,7 +60,12 @@ class App:
         self.data_dir = data_dir
         os.makedirs(data_dir, exist_ok=True)
         self.lock = threading.RLock()
-        self.link = linkmod.Link(self._on_frame, self._on_text, self._on_dump, self._on_bridge, self._on_link_state)
+        self.link = linkmod.Link(self._on_frame, self._on_text, self._on_dump, self._on_bridge, self._on_link_state,
+                                 self._on_extras)
+        self.extras_on = False                            # the board also streams accelerometer + gyroscope ('a')
+        self.extras_evt = threading.Event()
+        self.pending_x = None                             # 'X' packet of the frame that comes next
+        self.last_x = None
         self.beacons = linkmod.Beacons()
         self.state = "disconnected"          # disconnected / connecting / idle / starting / recording / stopping
         self.link_note = ""
@@ -81,13 +87,22 @@ class App:
         self.link_drops = 0
         s = load_settings()
         self.settings = {"auto_fill": s.get("auto_fill", True), "last_kind": s.get("last_kind"),
-                         "last_addr": s.get("last_addr"), "auto_connect": s.get("auto_connect", True)}
-        self.spine_cal, self.spine_cal_rev = recorder.read_json(os.path.join(data_dir, "spine_cal_last.json")), 1
+                         "last_addr": s.get("last_addr"), "auto_connect": s.get("auto_connect", True),
+                         "record_extras": s.get("record_extras", True)}
+        # Spine calibration per participant: data/<date>/<subject>/spine_cal.json. The GUI tells the server whose
+        # calibration is active (its date / subject); new recordings get a copy of it.
+        self.cal_who = s.get("cal_who") or {}
+        self.spine_cal, self.spine_cal_rev = self._read_cal(self.cal_who), 1
+        # When each IMU last started (its game rotation vector heading is set then): a calibration or jig
+        # alignment made before that no longer fits. Kept across server restarts in data/imu_starts.json.
+        self.imu_started = recorder.read_json(os.path.join(data_dir, "imu_starts.json")) or {}
+        self.board_boot = None
         # connection check evidence
         self.pod_diag = {}                                # name -> {state, bus, ch, addr, t} from the firmware's @pod lines
         self.scan_t = None
         self.ping_t = self.pong_t = None                  # 'p' sent / '@pong' back: the XIAO -> Teensy wire
         self.ping_unanswered = 0
+        self.resets = collections.deque(maxlen=20)        # the firmware's @reset lines (newest last)
         self.counters = collections.deque(maxlen=12)      # (t, i2c A, i2c B, bridge bad, teensy link_bad) every second
         threading.Thread(target=self._pinger, daemon=True, name="ping").start()
 
@@ -169,6 +184,19 @@ class App:
                 if not recording:
                     self.state = "disconnected"
 
+    def _on_extras(self, x):
+        with self.lock:
+            self.pending_x = x
+            self.last_x = dict(x, t=time.time())
+
+    def set_extras(self, on, wait=2.5):
+        """Switch the board's accelerometer + gyroscope streaming on / off and wait for its answer."""
+        if self.extras_on == on:
+            return True
+        self.extras_evt.clear()
+        self.link.send("a" if on else "A")
+        return self.extras_evt.wait(wait) and self.extras_on == on
+
     def _on_bridge(self, text):
         _, kv = linkmod.parse_kv(text)
         with self.lock:
@@ -189,8 +217,14 @@ class App:
         if text.startswith("@"):
             head, kv = linkmod.parse_kv(text)
             with self.lock:
+                if head == "extras":
+                    self.extras_on = (kv.get("_") or [""])[0] == "on"
+                    self.extras_evt.set()
+                    self.log("info", f"accelerometer + gyroscope streaming {'on' if self.extras_on else 'off'}", "board")
+                    return
                 if head == "info":
                     self.info = kv
+                    self.extras_on = kv.get("extras") == "1"
                     names = [p.split(":")[0] for p in kv.get("pods", "").split(",") if p]
                     if names and names != self.names:
                         self.names = names
@@ -202,8 +236,15 @@ class App:
                         self.pod_diag[name] = {"state": kv.get("state"), "bus": kv.get("bus"), "ch": kv.get("ch"),
                                                "addr": kv.get("addr"), "t": time.time()}
                         self.scan_t = time.time()
-                        if kv.get("state") != "ok":
+                        if kv.get("state") != "ok":              # starting / reset / lost: the IMU starts again
+                            self._mark_started([name], time.time())
                             self.log("warn", f"{name}: {kv.get('state')} (mux {kv.get('bus')} ch{kv.get('ch')})", "board")
+                    return
+                if head == "reset":
+                    self._on_reset(kv)
+                    return
+                if head == "bridge" and "restarting" in (kv.get("_") or []):
+                    self.log("warn", "WiFi bridge restarting: the link comes back in a few seconds", "bridge")
                     return
                 if head == "pong":
                     self.pong_t = time.time()
@@ -212,6 +253,13 @@ class App:
                 if head == "stat":
                     self.stat = dict(kv, t=time.time())
                     self._push_counters()
+                    try:                                          # board (re)booted: every IMU started then
+                        boot = time.time() - float(kv.get("up_s"))
+                        if self.board_boot is None or abs(boot - self.board_boot) > 5:
+                            self.board_boot = boot
+                            self._mark_started(self.names, boot)
+                    except (TypeError, ValueError):
+                        pass
                     if kv.get("rec") == "1" and (self.rec is None or self.rec.closed) and self.state == "idle":
                         if not getattr(self, "_stray_noted", False):
                             self._stray_noted = True
@@ -238,6 +286,103 @@ class App:
         level = "warn" if any(w in text.lower() for w in ("no answer", "cannot", "missing", "did not", "no bno", "no card")) else "info"
         self.log(level, text, "board")
 
+    RESET_WORDS = {"pulse": "reset", "soft": "soft reset (no RST wire)", "off": "power off", "on": "power on",
+                   "reboot": "rebooting", "refused": "reset refused", "recovered": "I2C bus recovered",
+                   "stuck": "I2C bus still stuck"}
+
+    def _on_reset(self, kv):
+        """One '@reset what=.. target=.. event=.. by=.. [why=..]' line (lock held)."""
+        ev = {k: kv.get(k, "") for k in ("what", "target", "event", "by", "why")}
+        ev["t"] = time.time()
+        self.resets.append(ev)
+        what, tgt, e, by, why = ev["what"], ev["target"], ev["event"], ev["by"], ev["why"]
+        # IMUs that start again (new heading): an IMU reset, a bus power-on (its IMUs), a Teensy reboot (all)
+        if what == "imu" and e in ("pulse", "soft"):
+            self._mark_started([tgt], ev["t"])
+        elif what == "pwr" and e == "on":
+            pods = [p.split(":") for p in (self.info.get("pods") or "").split(",") if p]
+            self._mark_started([p[0] for p in pods if len(p) > 1 and p[1][:1].upper() == tgt.upper()], ev["t"])
+        elif what == "teensy" and e == "reboot":
+            self._mark_started(self.names, ev["t"])
+        if what == "auto":
+            self.info["auto_reset"] = "1" if e == "on" else "0"
+            return self.log("info", f"automatic resets {e}", "board")
+        part = {"imu": tgt, "mux": f"Mux {tgt}", "pwr": f"bus {tgt}", "bus": f"bus {tgt}", "teensy": "Teensy"}.get(what, what)
+        text = f"{part}: {self.RESET_WORDS.get(e, e)}"
+        if what == "bus":                                  # why=clocks:N,sda-free|sda-stuck|scl-stuck
+            n, _, how = why.partition(",")
+            text += f" ({n.replace('clocks:', '')} SCL clocks" + {"sda-stuck": ", SDA still held low: reset or power-cycle",
+                                                                    "scl-stuck": ", SCL held low by a device: reset or power-cycle"}.get(how, "") + ")"
+        if e == "refused":
+            text += {"recording": " while recording (confirm to force it)", "dumping": " while an SD file is being sent",
+                     "nowire": ": that reset wire is not set in the firmware"}.get(why, f" ({why})")
+        elif what == "pwr" and e == "on":
+            text += ", IMUs starting again"
+        if by == "boot":
+            text += " at power-up"
+        if by == "auto":
+            text += " (automatic: no IMU on that bus was running)"
+        if what == "teensy":
+            self.pod_diag.clear()
+            self.scan_t = None
+        self.log("warn" if e in ("refused", "stuck") or by in ("auto", "boot") or what in ("teensy", "pwr") else "info", text, "board")
+
+    def reset(self, b):
+        """POST /api/reset {what: imu|mux|pwr|bus|teensy|bridge|auto|all, target, force, on}.
+        target "all" with mux / pwr / bus = both buses; what "all" = every sensor device (see below)."""
+        what, target, force = b.get("what"), str(b.get("target", "")), bool(b.get("force"))
+        if not self.link.connected:
+            raise RuntimeError("no board connected")
+        busy = self.state not in ("idle",) or self.dump is not None or self.stat.get("rec") == "1"
+        if what == "auto":
+            return {"ok": self.link.send("#A1" if b.get("on") else "#A0")}
+        cmds = []                                     # (letter, arg); the firmware runs '#' commands one after another
+        if what == "bridge":
+            if self.link.kind != "wifi":
+                raise RuntimeError("the bridge can only be restarted over WiFi (connected by USB now)")
+        elif what == "imu":
+            if target == "all":
+                cmds = [("L", "a")]
+            elif target in self.names:
+                cmds = [("L", str(self.names.index(target)))]
+            else:
+                raise ValueError(f"unknown IMU {target!r}")
+        elif what in ("mux", "pwr", "bus"):
+            if target not in ("A", "B", "all"):
+                raise ValueError("target must be A, B or all")
+            letter = {"mux": "M", "pwr": "P", "bus": "R"}[what]
+            cmds = [(letter, k) for k in (("a", "b") if target == "all" else (target.lower(),))]
+        elif what == "all":
+            # Every sensor device: free both I2C buses, then power-cycle each bus (its mux and IMUs start cold).
+            # A bus without the power wire gets a mux reset and a reset of each of its IMUs instead.
+            # The Teensy and the WiFi bridge are left running (restarting them drops the link).
+            wires = {k: self.info.get(k, "") for k in ("bus_pwr", "mux_rst")}
+            pods = [p.split(":") for p in (self.info.get("pods") or "").split(",") if p]
+            cmds = [("R", "a"), ("R", "b")]
+            for k, bus in enumerate("ab"):
+                if wires["bus_pwr"][k:k + 1] == "1":
+                    cmds.append(("P", bus))
+                else:
+                    if wires["mux_rst"][k:k + 1] == "1":
+                        cmds.append(("M", bus))
+                    cmds += [("L", str(i)) for i, p in enumerate(pods) if len(p) > 1 and p[1][:1].lower() == bus]
+        elif what != "teensy":
+            raise ValueError(f"unknown reset {what!r}")
+        if busy and not force:
+            why = "an SD file is being sent" if self.dump is not None else "a recording is running"
+            return {"ok": True, "sent": False, "need_force": True, "msg": f"{why}: this reset interrupts it"}
+        if what == "bridge":
+            self.log("warn", "restarting the WiFi bridge (the link reconnects in a few seconds)")
+            return {"ok": self.link.send_bridge("restart")}
+        if what == "teensy":
+            self.log("warn", "rebooting the Teensy (the link reconnects in a few seconds)")
+            cmds = [("T", "")]
+        f = "!" if force else ""
+        line = "".join(f"#{f}{c}{a}" for c, a in cmds)
+        if what == "all" or target == "all":
+            self.log("warn", f"reset {'all devices' if what == 'all' else what + ' on both buses'}: {line}")
+        return {"ok": self.link.send(line), "sent": line}
+
     def _on_frame(self, f):
         pc = time.time()
         with self.lock:
@@ -257,8 +402,13 @@ class App:
             self.frames.append((self.fseq, row))
             self.recent_t.append(t)
             self.last_frame_pc = pc
+            x = self.pending_x if self.pending_x and self.pending_x["frame"] == f["frame"] else None
+            self.pending_x = None
+            if x:                                        # extras on: per IMU ax ay az gx gy gz after the quaternions
+                for k in range(n):
+                    row += [round(v, 3) for v in x["acc"][k]] + [round(v, 4) for v in x["gyr"][k]]
             if self.rec is not None and not self.rec.closed and self.rec.started:
-                self.rec.frame(f, t, pc)
+                self.rec.frame(f, t, pc, x)
 
     # ---------------- recording ----------------
     def start(self, body):
@@ -268,10 +418,29 @@ class App:
             raise RuntimeError("already recording")
         if self.dump:
             raise RuntimeError("an SD download is running; wait for it to finish")
-        meta = {k: body.get(k) for k in ("date", "subject", "task", "trial", "note", "operator")}
+        extras = (bool(body.get("extras")) or body.get("task") == "jigcal"      # jig recordings need accelerometer + gyroscope;
+                  or bool(self.settings.get("record_extras", True)))         # option: every trial records them too
+        if not self.set_extras(extras):
+            raise RuntimeError("the board did not switch the accelerometer / gyroscope streaming " + ("on" if extras else "off"))
+        meta = {k: body.get(k) for k in ("date", "subject", "task", "task_name", "trial", "note", "operator")}
+        meta["extras"] = extras
         meta.update(board=self.info, bridge={k: v for k, v in self.bridge.items() if k != "t"},
                     link=f"{self.link.kind} {self.link.addr}", app_version=APP_VERSION, frame_us=self.info.get("frame_us"))
-        rec = recorder.Recording(self.data_dir, meta, self.names)
+        rec = recorder.Recording(self.data_dir, meta, self.names, extras=extras)
+        if rec.jig_ref:                                # jig-relative columns: still valid? (no IMU restart since)
+            from datetime import datetime
+            try:
+                t_jig = datetime.fromisoformat(str(rec.jig.get("when")).replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                t_jig = None
+            restarted = [n for n in rec.jig_ref if t_jig is None or self.imu_started.get(n, 0) > t_jig + 2]
+            rec.meta["jig_zero"].update(valid=not restarted, restarted_since=restarted)
+            recorder.write_json(os.path.join(rec.dir, "session.json"), rec.meta)
+            if restarted:
+                note = (f"jig-relative columns not valid for {', '.join(restarted)}: restarted after the jig alignment "
+                        f"({rec.jig.get('when')}); capture the alignment again")
+                rec.event("jig_zero", note)
+                self.log("warn", note)
         if self.spine_cal:
             recorder.write_json(os.path.join(rec.dir, "spine_cal.json"), self.spine_cal)
         with self.lock:
@@ -340,6 +509,8 @@ class App:
             summ = rec.close(extra)
             self.last_summary = dict(summ, rel=rec.rel)
             self.state = "idle" if self.link.connected else ("connecting" if self.link.want else "disconnected")
+        if rec.extras and self.link.connected:
+            threading.Thread(target=self.set_extras, args=(False,), daemon=True).start()   # back to the lighter stream
         msg = f"saved {rec.rel}: {summ['frames']} frames, {summ['missing']} missing"
         self.log("ok" if not summ["missing"] else "warn", msg)
         if summ["missing"] and rec.sd_file and self.settings["auto_fill"] and self.link.connected:
@@ -525,12 +696,123 @@ class App:
                 "expected_hz": round(1e6 / int(self.info.get("frame_us") or 10000), 1), "rec": rec, "dump": dump,
                 "last_dump": getattr(self, "last_dump", None), "stop_pending": self.stop_pending,
                 "last_summary": self.last_summary, "data_dir": self.data_dir, "settings": self.settings,
-                "spine_cal_rev": self.spine_cal_rev,
+                "spine_cal_rev": self.spine_cal_rev, "spine_cal_stale": self.cal_stale(), "spine_cal_who": self.cal_who,
+                "extras": self.extras_on,
+                "accel": ({"acc": self.last_x["acc"], "gyr": self.last_x["gyr"]}
+                          if self.extras_on and self.last_x and time.time() - self.last_x["t"] < 1 else None),
                 "conn": {"pod_diag": self.pod_diag, "scan_t": self.scan_t, "now": time.time(),
                          "ping_age_s": round(time.time() - self.ping_t, 1) if self.ping_t else None,
                          "pong_age_s": round(time.time() - self.pong_t, 1) if self.pong_t else None,
-                         "ping_unanswered": self.ping_unanswered, "rates": self._counter_rates()},
+                         "ping_unanswered": self.ping_unanswered, "rates": self._counter_rates(),
+                         "resets": list(self.resets)[-12:],
+                         "wires": {"imu_rst": self.info.get("imu_rst"), "mux_rst": self.info.get("mux_rst"),
+                                   "bus_pwr": self.info.get("bus_pwr"), "auto": self.info.get("auto_reset")}},
             }
+
+    # ---------------- jig ----------------
+    def _jig_recordings(self, date, subject):
+        import glob
+        d = recorder.subject_dir(self.data_dir, date, subject)
+        found = [p for p in glob.glob(os.path.join(d, "*_jigcal_trial*")) if os.path.isfile(os.path.join(p, "summary.json"))]
+        return sorted(found, key=os.path.getmtime)
+
+    def latest_jigcal(self, date, subject):
+        """The newest six-face result for these boards, whichever date / subject it was recorded under: the
+        calibration belongs to the boards, not the participant. If this date / subject has a jig recording newer
+        than that result and not analysed yet, that recording is returned instead (result None: "Analyse")."""
+        import glob
+        rel = lambda p: os.path.relpath(p, self.data_dir).replace(os.sep, "/")
+        done = [os.path.dirname(p) for p in glob.glob(os.path.join(self.data_dir, "*", "*", "*_jigcal_trial*", "jig_calibration.json"))]
+        best = max(done, key=lambda d: os.path.getmtime(os.path.join(d, "jig_calibration.json")), default=None)
+        recs = self._jig_recordings(date, subject)
+        if recs and not os.path.isfile(os.path.join(recs[-1], "jig_calibration.json")) and (
+                best is None or os.path.getmtime(os.path.join(recs[-1], "summary.json")) >
+                os.path.getmtime(os.path.join(best, "jig_calibration.json"))):
+            return {"rel": rel(recs[-1]), "result": None}
+        if best is None:
+            return None
+        here = os.path.normcase(recorder.subject_dir(self.data_dir, date, subject))
+        return {"rel": rel(best), "result": recorder.read_json(os.path.join(best, "jig_calibration.json")),
+                "other": os.path.normcase(os.path.dirname(best)) != here}
+
+    def run_jigcal(self, date, subject, rel=None):
+        import jig_calibration as jc
+        if self.rec is not None and not self.rec.closed:
+            raise RuntimeError("stop the recording first")
+        recs = self._jig_recordings(date, subject)
+        folder = self._folder(rel) if rel else (recs or [None])[-1]
+        if not folder:
+            raise FileNotFoundError("no finished jig recording for this date / subject: record one first")
+        # Faces may be spread over several recordings of one jig session (e.g. the cable stops one face):
+        # combine this recording with the earlier jig recordings of the last hour.
+        t_end = os.path.getmtime(os.path.join(folder, "summary.json"))
+        group = [r for r in recs if r != folder and t_end - 3600 <= os.path.getmtime(os.path.join(r, "summary.json")) <= t_end]
+        try:
+            out = jc.analyze(group + [folder], jc.local_gravity())
+        except SystemExit as e:                       # the script's way of saying "no accelerometer columns"
+            raise RuntimeError(str(e))
+        jc.write(out, folder)
+        self.log("ok" if out.get("ok") else "warn", f"jig calibration {os.path.basename(folder)}: " +
+                 ("OK" if out.get("ok") else "; ".join(out.get("problems", [])) or "not complete"))
+        return {"ok": True, "result": out, "rel": os.path.relpath(folder, self.data_dir).replace(os.sep, "/")}
+
+    # ---------------- spine calibration (per participant) ----------------
+    def _cal_path(self, who):
+        if not who or not who.get("subject"):
+            return None
+        return os.path.join(recorder.subject_dir(self.data_dir, who.get("date"), who.get("subject")), "spine_cal.json")
+
+    def _read_cal(self, who):
+        p = self._cal_path(who)
+        return recorder.read_json(p) if p else None
+
+    def _mark_started(self, names, t):
+        """IMUs (re)started at time t (lock held or not: a plain dict update)."""
+        changed = False
+        for n in names:
+            if t > self.imu_started.get(n, 0) + 1:
+                self.imu_started[n] = t
+                changed = True
+        if changed:
+            try:
+                recorder.write_json(os.path.join(self.data_dir, "imu_starts.json"), self.imu_started)
+            except OSError:
+                pass
+
+    def select_cal(self, who):
+        """The GUI switched date / subject: that participant's calibration becomes the active one."""
+        who = {"date": recorder.date_id(who.get("date")), "subject": recorder.clean_id(who.get("subject"), "sub01")}
+        with self.lock:
+            if who != self.cal_who:
+                self.cal_who = who
+                self.spine_cal = self._read_cal(who)
+                self.spine_cal_rev += 1
+                save_settings({"cal_who": who})
+        return self.cal_info()
+
+    def cal_info(self):
+        d = recorder.subject_dir(self.data_dir, self.cal_who.get("date"), self.cal_who.get("subject")) if self.cal_who else None
+        return {"ok": True, "rev": self.spine_cal_rev, "cal": self.spine_cal, "who": self.cal_who,
+                "jig_alignment": recorder.read_json(os.path.join(d, "jig_alignment.json")) if d else None,
+                "stale": self.cal_stale()}
+
+    def cal_stale(self):
+        """IMUs of the active calibration that started again after it (or after the jig alignment it uses)."""
+        import datetime
+        c = self.spine_cal or {}
+        if not c.get("q0"):
+            return []
+
+        def ts(s):
+            try:
+                return datetime.datetime.fromisoformat(str(s).replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                return None
+        times = [t for t in (ts(c.get("when")), ts(c.get("align_when"))) if t]
+        if not times:
+            return []
+        t0 = min(times)
+        return [n for n in c["q0"] if self.imu_started.get(n, 0) > t0 + 2]
 
     def set_spine_cal(self, body):
         old = self.spine_cal or {}
@@ -539,8 +821,43 @@ class App:
         with self.lock:
             self.spine_cal = body
             self.spine_cal_rev += 1
+        p = self._cal_path(self.cal_who)
+        if p:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            recorder.write_json(p, body)
         recorder.write_json(os.path.join(self.data_dir, "spine_cal_last.json"), body)
-        return {"ok": True, "rev": self.spine_cal_rev, "cal": body}
+        return dict(self.cal_info(), cal=body)
+
+    def cal_from_recording(self, kind, rel):
+        """Still hold (kind "still", from a Static trial) or body axes ("bend", from a flexion trial) taken from a
+        saved recording of the active participant, with the participant's jig alignment."""
+        import spinecal
+        if kind not in ("still", "bend"):
+            raise ValueError("kind must be still or bend")
+        folder = self._folder(rel)
+        cal = dict(self.spine_cal or {})
+        names = [n for n in (cal.get("map") or {}).values() if n] or self.names
+        if kind == "still":
+            d = recorder.subject_dir(self.data_dir, self.cal_who.get("date"), self.cal_who.get("subject"))
+            jig = recorder.read_json(os.path.join(d, "jig_alignment.json"))
+            align = {n: v["q_world_offset"] for n, v in ((jig or {}).get("imus") or {}).items()}
+            res = spinecal.still_from_recording(folder, names, align)
+            meta = recorder.read_json(os.path.join(folder, "session.json")) or {}
+            when = spinecal.iso_utc(os.path.getmtime(os.path.join(folder, "summary.json")))   # end of that recording
+            cal.update(q0=res["q0"], B=None, align=align or None, align_when=(jig or {}).get("when"),
+                       when=when, source={"still": rel, "still_window_s": res["window_s"], "still_moved_deg": res["moved_deg"]},
+                       map=cal.get("map") or {n: n for n in names})
+            out = self.set_spine_cal(cal)
+            self.log("ok", f"still hold from {rel}: largest movement {res['moved_deg']:.1f} deg ({meta.get('task_name') or ''})")
+        else:
+            if not cal.get("q0"):
+                raise RuntimeError("do the still hold first")
+            res = spinecal.bend_from_recording(folder, cal["q0"], cal.get("align") or {})
+            cal["B"] = res["B"]
+            cal["source"] = dict(cal.get("source") or {}, bend=rel, bend_peak_deg=res["peak_deg"], bend_twist_deg=res["twist_deg"])
+            out = self.set_spine_cal(cal)
+            self.log("ok", f"body axes from {rel}: peak bend {res['peak_deg']:.0f} deg")
+        return dict(out, result=res)
 
     def shutdown(self):
         if self.rec and not self.rec.closed:
@@ -603,17 +920,42 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/boards":
                 return self._json({"wifi": APP.beacons.list(), "beacon_error": APP.beacons.error, "usb": linkmod.list_ports()})
             if path == "/api/spine_cal":
-                return self._json({"ok": True, "rev": APP.spine_cal_rev, "cal": APP.spine_cal})
+                return self._json(APP.cal_info())
+            if path == "/api/spine_cal/sources":        # the active participant's Static / flexion trials
+                import glob
+                d = recorder.subject_dir(APP.data_dir, APP.cal_who.get("date"), APP.cal_who.get("subject")) if APP.cal_who else None
+                out = {"still": [], "bend": []}
+                for s in sorted(glob.glob(os.path.join(d, "*", "summary.json")) if d else [], key=os.path.getmtime, reverse=True):
+                    f = os.path.dirname(s)
+                    meta = recorder.read_json(os.path.join(f, "session.json")) or {}
+                    task = meta.get("task") or ""
+                    kind = "still" if task == "static" else "bend" if "flex" in task else None
+                    if kind:
+                        out[kind].append({"rel": os.path.relpath(f, APP.data_dir).replace(os.sep, "/"), "name": os.path.basename(f),
+                                          "when": time.strftime("%H:%M", time.localtime(os.path.getmtime(s)))})
+                return self._json(out)
             if path == "/api/info":
                 d = recorder.subject_dir(APP.data_dir, q.get("date"), q.get("subject"))
                 return self._json({"ok": True, "dir": d,
                                    "session_info": recorder.read_json(os.path.join(d, "session_info.json")),
                                    "participant": recorder.read_json(os.path.join(d, "participant.json")),
+                                   "jig_alignment": recorder.read_json(os.path.join(d, "jig_alignment.json")),
+                                   "jig_calibration": APP.latest_jigcal(q.get("date"), q.get("subject")),
                                    "last_session_info": recorder.read_json(os.path.join(APP.data_dir, "session_info_last.json"))})
+            if path == "/api/participants":            # step 4 list: participants.xlsx rows + their recordings
+                out = participants.list_participants(APP.data_dir)
+                out["next_id"] = participants.next_subject_id(out["items"])
+                return self._json(out)
             if path == "/api/next_trial":
                 return self._json({"trial": recorder.next_trial(APP.data_dir, q.get("date"), q.get("subject"), q.get("task"))})
             if path == "/api/recordings":
                 return self._json({"items": recorder.list_recordings(APP.data_dir)})
+            if path == "/api/sessions":                # Review page list (the IMU DAQ GUI's format)
+                import review_data
+                return self._json({"sessions": review_data.sessions(APP.data_dir)})
+            if path == "/api/review":
+                import review_data
+                return self._json(review_data.load(APP._folder(q.get("rel")), APP.data_dir))
             if path == "/api/recording":
                 return self._json(recorder.load_recording(APP._folder(q.get("rel"))))
             if path == "/api/stream":
@@ -674,19 +1016,25 @@ class Handler(BaseHTTPRequestHandler):
                 if c not in ("r", "s", "i", "h"):
                     raise ValueError("unknown command")
                 return self._json({"ok": APP.link.send(c)})
+            if path == "/api/reset":                   # hardware resets (firmware 2.1 '#' commands, bridge 'Z')
+                return self._json(APP.reset(b))
             if path == "/api/fetch_sd":
                 return self._json(APP.fetch_sd(b.get("rel")))
             if path == "/api/settings":
-                for k in ("auto_fill", "auto_connect"):
+                for k in ("auto_fill", "auto_connect", "record_extras"):
                     if k in b:
                         APP.settings[k] = bool(b[k])
-                save_settings({k: APP.settings[k] for k in ("auto_fill", "auto_connect")})
+                save_settings({k: APP.settings[k] for k in ("auto_fill", "auto_connect", "record_extras")})
                 return self._json({"ok": True, "settings": APP.settings})
             if path == "/api/spine_cal":
                 return self._json(APP.set_spine_cal(b))
+            if path == "/api/spine_cal/select":
+                return self._json(APP.select_cal(b))
+            if path == "/api/spine_cal/from_recording":
+                return self._json(APP.cal_from_recording(b.get("kind"), b.get("rel")))
             if path == "/api/info":
                 kind = b.get("kind")
-                if kind not in ("session_info", "participant"):
+                if kind not in ("session_info", "participant", "jig_alignment"):
                     raise ValueError("unknown info kind")
                 d = recorder.subject_dir(APP.data_dir, b.get("date"), b.get("subject"))
                 os.makedirs(d, exist_ok=True)
@@ -695,7 +1043,26 @@ class Handler(BaseHTTPRequestHandler):
                 if kind == "session_info":
                     recorder.write_json(os.path.join(APP.data_dir, "session_info_last.json"), data)
                 APP.log("ok", f"saved {kind}.json for {os.path.relpath(d, APP.data_dir)}")
+                if kind == "participant":                # also the one sheet of all participants
+                    subj = os.path.basename(d)
+                    day = os.path.basename(os.path.dirname(d))
+                    err = participants.upsert(APP.data_dir, subj, data, f"20{day[:2]}-{day[2:4]}-{day[4:]}")
+                    if err:
+                        APP.log("warn", f"participant {subj}: participant.json saved, but {err}")
+                        return self._json({"ok": True, "warning": err})
+                    APP.log("ok", f"{participants.FILE}: {subj} updated")
                 return self._json({"ok": True})
+            if path == "/api/open_participants":
+                p = participants.path_of(APP.data_dir)
+                if not os.path.isfile(p):
+                    participants.list_participants(APP.data_dir)      # builds it from participant.json files
+                if not os.path.isfile(p):
+                    raise FileNotFoundError("no participants yet: save one in step 4 first")
+                if hasattr(os, "startfile"):
+                    os.startfile(p)  # noqa: S606 - opens the sheet in Excel
+                return self._json({"ok": True, "file": p})
+            if path == "/api/jigcal":                  # six-face analysis of the newest jig recording of this subject
+                return self._json(APP.run_jigcal(b.get("date"), b.get("subject"), b.get("rel")))
             if path == "/api/open":
                 full = APP._folder(b.get("rel")) if b.get("rel") else APP.data_dir
                 if hasattr(os, "startfile"):
@@ -719,6 +1086,7 @@ def main():
     ap.add_argument("--sim", action="store_true", help="start the board simulator and connect to it")
     ap.add_argument("--sim-drop", type=float, default=0.0, help="simulator: fraction of frames lost on the link")
     ap.add_argument("--sim-port", type=int, default=3333, help="simulator: TCP port")
+    ap.add_argument("--sim-jig", action="store_true", help="simulator: IMUs sit in a jig; with extras on it rests on its 6 faces")
     ap.add_argument("--sim-fault", default="", help="simulator faults, e.g. imu:T7,busB,rx (see sim_board.py)")
     a = ap.parse_args()
     url = f"http://127.0.0.1:{a.port}/"
@@ -734,11 +1102,19 @@ def main():
     print(f"IMU Wireless {APP_VERSION}: {url}  (data: {APP.data_dir})")
     if a.sim:
         import sim_board
-        sim_board.start_background(a.sim_drop, a.sim_port, faults=[f for f in a.sim_fault.split(",") if f])
+        sim_board.start_background(a.sim_drop, a.sim_port, faults=[f for f in a.sim_fault.split(",") if f], jig=a.sim_jig)
         APP.connect("wifi", f"127.0.0.1:{a.sim_port}", remember=False)
     elif (APP.settings.get("auto_connect") and APP.settings.get("last_kind") == "wifi" and APP.settings.get("last_addr")
           and not APP.settings["last_addr"].startswith("127.0.0.1")):
         APP.connect("wifi", APP.settings["last_addr"])
+    elif APP.settings.get("auto_connect") and APP.settings.get("last_kind") == "usb" and APP.settings.get("last_addr"):
+        # USB: reconnect too. Prefer the last COM port; if it is gone (Windows renumbers a Teensy moved to another
+        # USB socket), take the first Teensy found. If none is plugged in yet, the link keeps retrying the last port.
+        ports = linkmod.list_ports()
+        last = APP.settings["last_addr"]
+        teensies = [p["port"] for p in ports if p["teensy"]]
+        port = last if any(p["port"] == last for p in ports) else (teensies[0] if teensies else last)
+        APP.connect("usb", port, remember=(port != last))
     if not a.no_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     try:

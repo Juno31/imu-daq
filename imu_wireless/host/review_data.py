@@ -1,0 +1,132 @@
+"""Data for the Review page (static/review.js, the IMU DAQ GUI's review page): same JSON as host/review.py, IMU only.
+
+sessions(root)      -> the recordings list ({"sessions": [...]}, newest first)
+load(folder, root)  -> {"ok", "meta", "imu", "emg": None, "events", "cal"}
+  imu   t (s, board clock from the first frame), frame, clock "board",
+        pods {name: {ok, q [[w,x,y,z]...], acc / gyr when the recording has them (jig recordings)}}
+  The SD-filled copy (imu_filled.csv) is used when there is one.
+"""
+import csv
+import glob
+import json
+import os
+
+import numpy as np
+
+MAX_ROWS = 60000              # longer recordings are thinned for the page (every n-th frame)
+
+
+def _json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _round(a, nd):
+    return np.round(np.asarray(a, dtype=float), nd).tolist()
+
+
+def sessions(root, limit=300):
+    out = []
+    for s in glob.glob(os.path.join(root, "*", "*", "*", "summary.json")):
+        d = os.path.dirname(s)
+        summ = _json(s) or {}
+        meta = _json(os.path.join(d, "session.json")) or {}
+        files = [{"name": e.name, "bytes": e.stat().st_size} for e in sorted(os.scandir(d), key=lambda e: e.name) if e.is_file()]
+        out.append({"name": os.path.basename(d), "dir": d, "rel": os.path.relpath(d, root).replace(os.sep, "/"),
+                    "files": files, "bytes": sum(f["bytes"] for f in files),
+                    "started": meta.get("created"), "date": meta.get("date", ""), "subject": meta.get("subject", ""),
+                    "subject_id": meta.get("subject", ""), "task": meta.get("task", ""), "task_name": meta.get("task_name", ""),
+                    "trial": meta.get("name", ""), "trial_n": meta.get("trial", ""), "notes": meta.get("note") or "",
+                    "duration_s": summ.get("duration_s"), "frames": summ.get("frames"), "missing": summ.get("missing"),
+                    "filled": bool(summ.get("filled") and not summ["filled"].get("still_missing")),
+                    "sd_file": summ.get("sd_file"), "sync": None, "aborted": False,
+                    "mtime": os.path.getmtime(s)})
+    out.sort(key=lambda r: r["mtime"], reverse=True)
+    return out[:limit]
+
+
+def _imu(folder):
+    path = os.path.join(folder, "imu_filled.csv")
+    if not os.path.isfile(path):
+        path = os.path.join(folder, "imu.csv")
+    if not os.path.isfile(path):
+        return None
+    with open(path, newline="") as f:
+        rd = csv.reader(f)
+        head = next(rd)
+        rows = [r for r in rd if r]
+    if not rows:
+        return None
+    step = max(1, len(rows) // MAX_ROWS)
+    rows = rows[::step]
+    col = {h: i for i, h in enumerate(head)}
+    num = lambda v: float(v) if v not in ("", "nan") else np.nan
+    keep = [i for i, h in enumerate(head) if h != "src"]
+    data = np.array([[num(r[i]) if i < len(r) else np.nan for i in keep] for r in rows], dtype=float)
+    col = {head[i]: k for k, i in enumerate(keep)}
+    names = [h[:-3] for h in head if h.endswith("_ok")]
+    t_us = data[:, col["t_us"]]
+    out = {"t": _round((t_us - t_us[0]) / 1e6, 5), "frame": data[:, col["frame"]].astype(int).tolist(), "clock": "board",
+           "pods": {}, "source": os.path.basename(path), "step": step}
+    for n in names:
+        p = {"ok": np.nan_to_num(data[:, col[f"{n}_ok"]]).astype(int).tolist()}
+        p["q"] = _round(data[:, [col[f"{n}_{c}"] for c in "wxyz"]], 5)
+        for key, cols in (("acc", ("ax", "ay", "az")), ("gyr", ("gx", "gy", "gz"))):
+            if all(f"{n}_{c}" in col for c in cols):
+                p[key] = _round(data[:, [col[f"{n}_{c}"] for c in cols]], 4)
+        out["pods"][n] = p
+    return out
+
+
+def _events(folder, imu):
+    path = os.path.join(folder, "events.csv")
+    if not os.path.isfile(path):
+        return []
+    frames = imu["frame"] if imu else []
+    fr2t = dict(zip(frames, imu["t"])) if imu else {}
+    out = []
+    with open(path, newline="", encoding="utf-8", errors="replace") as f:
+        for r in csv.DictReader(f):
+            try:
+                fr = int(r.get("frame") or -1)
+            except ValueError:
+                fr = -1
+            t = fr2t.get(fr)
+            if t is None and frames:
+                k = min(range(len(frames)), key=lambda i: abs(frames[i] - fr)) if fr >= 0 else 0
+                t = imu["t"][k]
+            out.append({"type": r.get("kind", ""), "detail": r.get("text", ""), "frame": fr, "t": t,
+                        "pc_time": r.get("pc_time_s", "")})
+    return out
+
+
+def _cal(folder):
+    sc = _json(os.path.join(folder, "spine_cal.json"))
+    if sc and sc.get("q0"):
+        return {"q0": sc.get("q0"), "B": sc.get("B"), "map": sc.get("map"), "height_cm": sc.get("height_cm"),
+                "source": "spine_cal.json (saved with this recording)"}
+    return None
+
+
+def load(folder, root):
+    imu = _imu(folder)
+    summ = _json(os.path.join(folder, "summary.json")) or {}
+    meta = _json(os.path.join(folder, "session.json")) or {}
+    filled = summ.get("filled")
+    if not summ.get("missing"):
+        sd_note, sd_state = "not needed (no gaps)", "good"
+    elif filled and not filled.get("still_missing"):
+        sd_note, sd_state = f"filled {filled['from_sd']} frames from {summ.get('sd_file')}", "good"
+    elif filled:
+        sd_note, sd_state = f"filled {filled['from_sd']}, {filled['still_missing']} still missing", "bad"
+    else:
+        sd_note, sd_state = (f"{summ.get('sd_file')} not fetched" if summ.get("sd_file") else "no SD file"), "bad"
+    meta.update({"session": meta.get("name"), "started": meta.get("created"), "duration_s": summ.get("duration_s"),
+                 "frames_received": summ.get("frames"), "missing_frames": summ.get("missing"), "markers": summ.get("markers"),
+                 "rate_hz": summ.get("rate_hz"), "aborted": False, "sync_ok": None, "sd_note": sd_note, "sd_state": sd_state,
+                 "label": meta.get("name"), "notes": meta.get("note") or "",
+                 "rel": os.path.relpath(folder, root).replace(os.sep, "/")})
+    return {"ok": True, "meta": meta, "imu": imu, "emg": None, "events": _events(folder, imu), "cal": _cal(folder)}

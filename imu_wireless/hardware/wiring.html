@@ -38,6 +38,11 @@ svg text.tc { fill:var(--wc); } svg text.te { fill:var(--we); } svg text.ts { fi
 .cab { fill:none; stroke:var(--muted); stroke-width:7; stroke-linecap:round; stroke-linejoin:round; }
 
 .hopbg { fill:none; stroke:var(--surface); stroke-width:6; }
+svg text.tr { fill:var(--wr); } svg text.tm { fill:var(--wm); } svg text.tq { fill:var(--wq); }
+.wr { stroke:var(--wr); } .wm { stroke:var(--wm); } .wq { stroke:var(--wq); }
+.pad.fr { fill:var(--wr); } .pad.fm { fill:var(--wm); } .pad.fq { fill:var(--wq); }
+:root { --wr:#c2378b; --wm:#8a5a2b; --wq:#5f8a1d; }
+@media (prefers-color-scheme: dark) { :root { --wr:#ec6fb8; --wm:#c99560; --wq:#9ccc4f; } }
 table.parts { border-collapse:collapse; font-size:13px; } table.parts td, table.parts th { border-bottom:1px solid var(--line); padding:4px 10px; text-align:left; }
 </style></head><body><main>
 <h1>Wireless IMU logger · Teensy 4.1 + 6 × BNO085 + XIAO ESP32-S3 · pin level</h1>
@@ -457,6 +462,425 @@ Firmware: <code>firmware/teensy_imu_wifi</code>, <code>firmware/esp32_wifi_bridg
 <text class="lab" x="915" y="1110">WiFi 2.4 GHz</text>
 </svg></div>
 <p>Power bank → Teensy USB. XIAO powered from Teensy VIN (5 V) into its 5V pin, not from 3V3 (WiFi peaks ~350 mA). All signal pins are 3.3 V; never put 5 V on a Teensy pin or on a Qwiic red wire.</p>
+<h2>Reset wires (firmware 2.1)</h2>
+<p>Every reset in the GUI's <b>Hardware reset</b> card. The I2C bus recovery (9 SCL clocks + STOP) needs no wire. Without these wires the
+firmware still runs; set a pin to −1 in <code>teensy_imu_wifi.ino</code> (IMU_RST, MUX_RST, BUS_PWR) for a wire you leave out.</p>
+<div class="legend"><span><i style="border-color:var(--wr)"></i>IMU RST (pins 2 3 4 · 5 6 9)</span><span><i style="border-color:var(--wm)"></i>Mux RST (pins 20 21)</span><span><i style="border-color:var(--wq)"></i>power switch gate (pins 22 23)</span><span><i style="border-color:var(--w3)"></i>3.3 V</span><span><i style="border-color:var(--wg)"></i>GND</span></div>
+<div class="dia"><svg viewBox="0 0 1230 930" role="img" aria-label="Reset wires of the wireless IMU logger: BNO085 RST pads, mux RST pads and two P-MOSFET bus power switches to Teensy 4.1 pins" xmlns="http://www.w3.org/2000/svg">
+<rect class="pcb" x="420" y="700" width="592" height="128" rx="6"/>
+<rect class="part" x="406" y="740" width="38" height="48" rx="3"/>
+<text class="s" x="425" y="769" text-anchor="middle">USB</text>
+<rect class="part" x="876" y="746" width="108" height="40" rx="3"/>
+<text class="s" x="930" y="768" text-anchor="middle">microSD</text>
+<text class="b" x="660" y="762" text-anchor="middle">Teensy 4.1 · top view · reset wires</text>
+<text class="s" x="660" y="778" text-anchor="middle">3.3 V pins only · never 5 V on any pin</text>
+<circle class="pad" cx="438" cy="712" r="5"/>
+<text class="pin" x="438" y="736" text-anchor="middle">VIN</text>
+<circle class="pad" cx="462" cy="712" r="5"/>
+<text class="pin" x="462" y="736" text-anchor="middle">GND</text>
+<circle class="pad f3" cx="486" cy="712" r="7.5"/>
+<text class="pin b t3" x="486" y="736" text-anchor="middle">3V3</text>
+<circle class="pad fq" cx="510" cy="712" r="7.5"/>
+<text class="pin b tq" x="510" y="736" text-anchor="middle">23</text>
+<circle class="pad fq" cx="534" cy="712" r="7.5"/>
+<text class="pin b tq" x="534" y="736" text-anchor="middle">22</text>
+<circle class="pad fm" cx="558" cy="712" r="7.5"/>
+<text class="pin b tm" x="558" y="736" text-anchor="middle">21</text>
+<circle class="pad fm" cx="582" cy="712" r="7.5"/>
+<text class="pin b tm" x="582" y="736" text-anchor="middle">20</text>
+<circle class="pad" cx="606" cy="712" r="5"/>
+<text class="pin" x="606" y="736" text-anchor="middle">19</text>
+<circle class="pad" cx="630" cy="712" r="5"/>
+<text class="pin" x="630" y="736" text-anchor="middle">18</text>
+<circle class="pad" cx="654" cy="712" r="5"/>
+<text class="pin" x="654" y="736" text-anchor="middle">17</text>
+<circle class="pad" cx="678" cy="712" r="5"/>
+<text class="pin" x="678" y="736" text-anchor="middle">16</text>
+<circle class="pad" cx="702" cy="712" r="5"/>
+<text class="pin" x="702" y="736" text-anchor="middle">15</text>
+<circle class="pad" cx="726" cy="712" r="5"/>
+<text class="pin" x="726" y="736" text-anchor="middle">14</text>
+<circle class="pad" cx="750" cy="712" r="5"/>
+<text class="pin" x="750" y="736" text-anchor="middle">13</text>
+<circle class="pad" cx="774" cy="712" r="5"/>
+<text class="pin" x="774" y="736" text-anchor="middle">GND</text>
+<circle class="pad" cx="798" cy="712" r="5"/>
+<text class="pin" x="798" y="736" text-anchor="middle">41</text>
+<circle class="pad" cx="822" cy="712" r="5"/>
+<text class="pin" x="822" y="736" text-anchor="middle">40</text>
+<circle class="pad" cx="846" cy="712" r="5"/>
+<text class="pin" x="846" y="736" text-anchor="middle">39</text>
+<circle class="pad" cx="870" cy="712" r="5"/>
+<text class="pin" x="870" y="736" text-anchor="middle">38</text>
+<circle class="pad" cx="894" cy="712" r="5"/>
+<text class="pin" x="894" y="736" text-anchor="middle">37</text>
+<circle class="pad" cx="918" cy="712" r="5"/>
+<text class="pin" x="918" y="736" text-anchor="middle">36</text>
+<circle class="pad" cx="942" cy="712" r="5"/>
+<text class="pin" x="942" y="736" text-anchor="middle">35</text>
+<circle class="pad" cx="966" cy="712" r="5"/>
+<text class="pin" x="966" y="736" text-anchor="middle">34</text>
+<circle class="pad" cx="990" cy="712" r="5"/>
+<text class="pin" x="990" y="736" text-anchor="middle">33</text>
+<circle class="pad" cx="438" cy="816" r="5"/>
+<text class="pin" x="438" y="802" text-anchor="middle">GND</text>
+<circle class="pad" cx="462" cy="816" r="5"/>
+<text class="pin" x="462" y="802" text-anchor="middle">0</text>
+<circle class="pad" cx="486" cy="816" r="5"/>
+<text class="pin" x="486" y="802" text-anchor="middle">1</text>
+<circle class="pad fr" cx="510" cy="816" r="7.5"/>
+<text class="pin b tr" x="510" y="802" text-anchor="middle">2</text>
+<circle class="pad fr" cx="534" cy="816" r="7.5"/>
+<text class="pin b tr" x="534" y="802" text-anchor="middle">3</text>
+<circle class="pad fr" cx="558" cy="816" r="7.5"/>
+<text class="pin b tr" x="558" y="802" text-anchor="middle">4</text>
+<circle class="pad fr" cx="582" cy="816" r="7.5"/>
+<text class="pin b tr" x="582" y="802" text-anchor="middle">5</text>
+<circle class="pad fr" cx="606" cy="816" r="7.5"/>
+<text class="pin b tr" x="606" y="802" text-anchor="middle">6</text>
+<circle class="pad" cx="630" cy="816" r="5"/>
+<text class="pin" x="630" y="802" text-anchor="middle">7</text>
+<circle class="pad" cx="654" cy="816" r="5"/>
+<text class="pin" x="654" y="802" text-anchor="middle">8</text>
+<circle class="pad fr" cx="678" cy="816" r="7.5"/>
+<text class="pin b tr" x="678" y="802" text-anchor="middle">9</text>
+<circle class="pad" cx="702" cy="816" r="5"/>
+<text class="pin" x="702" y="802" text-anchor="middle">10</text>
+<circle class="pad" cx="726" cy="816" r="5"/>
+<text class="pin" x="726" y="802" text-anchor="middle">11</text>
+<circle class="pad" cx="750" cy="816" r="5"/>
+<text class="pin" x="750" y="802" text-anchor="middle">12</text>
+<circle class="pad" cx="774" cy="816" r="5"/>
+<text class="pin" x="774" y="802" text-anchor="middle">3V3</text>
+<circle class="pad" cx="798" cy="816" r="5"/>
+<text class="pin" x="798" y="802" text-anchor="middle">24</text>
+<circle class="pad" cx="822" cy="816" r="5"/>
+<text class="pin" x="822" y="802" text-anchor="middle">25</text>
+<circle class="pad" cx="846" cy="816" r="5"/>
+<text class="pin" x="846" y="802" text-anchor="middle">26</text>
+<circle class="pad" cx="870" cy="816" r="5"/>
+<text class="pin" x="870" y="802" text-anchor="middle">27</text>
+<circle class="pad" cx="894" cy="816" r="5"/>
+<text class="pin" x="894" y="802" text-anchor="middle">28</text>
+<circle class="pad" cx="918" cy="816" r="5"/>
+<text class="pin" x="918" y="802" text-anchor="middle">29</text>
+<circle class="pad" cx="942" cy="816" r="5"/>
+<text class="pin" x="942" y="802" text-anchor="middle">30</text>
+<circle class="pad" cx="966" cy="816" r="5"/>
+<text class="pin" x="966" y="802" text-anchor="middle">31</text>
+<circle class="pad" cx="990" cy="816" r="5"/>
+<text class="pin" x="990" y="802" text-anchor="middle">32</text>
+<rect class="pcb" x="90" y="90" width="203.2" height="182.9" rx="14"/>
+<circle class="pad" cx="140.8" cy="110.3" r="5"/>
+<text class="pin" x="140.8" y="127.3" text-anchor="middle">BT</text>
+<circle class="pad" cx="161.1" cy="110.3" r="5"/>
+<text class="pin" x="161.1" y="127.3" text-anchor="middle">P0</text>
+<circle class="pad" cx="181.4" cy="110.3" r="5"/>
+<text class="pin" x="181.4" y="127.3" text-anchor="middle">P1</text>
+<circle class="pad" cx="201.8" cy="110.3" r="5"/>
+<text class="pin" x="201.8" y="127.3" text-anchor="middle">RST</text>
+<circle class="pad" cx="222.1" cy="110.3" r="5"/>
+<text class="pin" x="222.1" y="127.3" text-anchor="middle">DI</text>
+<circle class="pad" cx="242.4" cy="110.3" r="5"/>
+<text class="pin" x="242.4" y="127.3" text-anchor="middle">CS</text>
+<circle class="pad" cx="140.8" cy="252.6" r="5"/>
+<text class="pin" x="140.8" y="242.6" text-anchor="middle">VIN</text>
+<circle class="pad" cx="161.1" cy="252.6" r="5"/>
+<text class="pin" x="161.1" y="242.6" text-anchor="middle">3Vo</text>
+<circle class="pad" cx="181.4" cy="252.6" r="5"/>
+<text class="pin" x="181.4" y="242.6" text-anchor="middle">GND</text>
+<circle class="pad" cx="201.8" cy="252.6" r="5"/>
+<text class="pin" x="201.8" y="242.6" text-anchor="middle">SCL</text>
+<circle class="pad" cx="222.1" cy="252.6" r="5"/>
+<text class="pin" x="222.1" y="242.6" text-anchor="middle">SDA</text>
+<circle class="pad" cx="242.4" cy="252.6" r="5"/>
+<text class="pin" x="242.4" y="242.6" text-anchor="middle">INT</text>
+<rect class="part fa" x="88" y="157.4" width="36" height="48" rx="2"/>
+<rect class="part" x="259.2" y="157.4" width="36" height="48" rx="2"/>
+<text class="b" x="191.6" y="177.4" text-anchor="middle">IMU4 · L3 · Mux B ch0</text>
+<text class="pin8" x="191.6" y="193.4" text-anchor="middle">BNO085 · DI open</text>
+<circle class="pad fr" cx="201.8" cy="110.3" r="7"/>
+<text class="pin b tr" x="201.8" y="127.3" text-anchor="middle">RST</text>
+<rect class="pcb" x="330" y="90" width="203.2" height="182.9" rx="14"/>
+<circle class="pad" cx="380.8" cy="110.3" r="5"/>
+<text class="pin" x="380.8" y="127.3" text-anchor="middle">BT</text>
+<circle class="pad" cx="401.1" cy="110.3" r="5"/>
+<text class="pin" x="401.1" y="127.3" text-anchor="middle">P0</text>
+<circle class="pad" cx="421.4" cy="110.3" r="5"/>
+<text class="pin" x="421.4" y="127.3" text-anchor="middle">P1</text>
+<circle class="pad" cx="441.8" cy="110.3" r="5"/>
+<text class="pin" x="441.8" y="127.3" text-anchor="middle">RST</text>
+<circle class="pad" cx="462.1" cy="110.3" r="5"/>
+<text class="pin" x="462.1" y="127.3" text-anchor="middle">DI</text>
+<circle class="pad" cx="482.4" cy="110.3" r="5"/>
+<text class="pin" x="482.4" y="127.3" text-anchor="middle">CS</text>
+<circle class="pad" cx="380.8" cy="252.6" r="5"/>
+<text class="pin" x="380.8" y="242.6" text-anchor="middle">VIN</text>
+<circle class="pad" cx="401.1" cy="252.6" r="5"/>
+<text class="pin" x="401.1" y="242.6" text-anchor="middle">3Vo</text>
+<circle class="pad" cx="421.4" cy="252.6" r="5"/>
+<text class="pin" x="421.4" y="242.6" text-anchor="middle">GND</text>
+<circle class="pad" cx="441.8" cy="252.6" r="5"/>
+<text class="pin" x="441.8" y="242.6" text-anchor="middle">SCL</text>
+<circle class="pad" cx="462.1" cy="252.6" r="5"/>
+<text class="pin" x="462.1" y="242.6" text-anchor="middle">SDA</text>
+<circle class="pad" cx="482.4" cy="252.6" r="5"/>
+<text class="pin" x="482.4" y="242.6" text-anchor="middle">INT</text>
+<rect class="part fa" x="328" y="157.4" width="36" height="48" rx="2"/>
+<rect class="part" x="499.2" y="157.4" width="36" height="48" rx="2"/>
+<text class="b" x="431.6" y="177.4" text-anchor="middle">IMU5 · L5 · Mux B ch1</text>
+<text class="pin8" x="431.6" y="193.4" text-anchor="middle">BNO085 · DI open</text>
+<circle class="pad fr" cx="441.8" cy="110.3" r="7"/>
+<text class="pin b tr" x="441.8" y="127.3" text-anchor="middle">RST</text>
+<rect class="pcb" x="570" y="90" width="203.2" height="182.9" rx="14"/>
+<circle class="pad" cx="620.8" cy="110.3" r="5"/>
+<text class="pin" x="620.8" y="127.3" text-anchor="middle">BT</text>
+<circle class="pad" cx="641.1" cy="110.3" r="5"/>
+<text class="pin" x="641.1" y="127.3" text-anchor="middle">P0</text>
+<circle class="pad" cx="661.4" cy="110.3" r="5"/>
+<text class="pin" x="661.4" y="127.3" text-anchor="middle">P1</text>
+<circle class="pad" cx="681.8" cy="110.3" r="5"/>
+<text class="pin" x="681.8" y="127.3" text-anchor="middle">RST</text>
+<circle class="pad" cx="702.1" cy="110.3" r="5"/>
+<text class="pin" x="702.1" y="127.3" text-anchor="middle">DI</text>
+<circle class="pad" cx="722.4" cy="110.3" r="5"/>
+<text class="pin" x="722.4" y="127.3" text-anchor="middle">CS</text>
+<circle class="pad" cx="620.8" cy="252.6" r="5"/>
+<text class="pin" x="620.8" y="242.6" text-anchor="middle">VIN</text>
+<circle class="pad" cx="641.1" cy="252.6" r="5"/>
+<text class="pin" x="641.1" y="242.6" text-anchor="middle">3Vo</text>
+<circle class="pad" cx="661.4" cy="252.6" r="5"/>
+<text class="pin" x="661.4" y="242.6" text-anchor="middle">GND</text>
+<circle class="pad" cx="681.8" cy="252.6" r="5"/>
+<text class="pin" x="681.8" y="242.6" text-anchor="middle">SCL</text>
+<circle class="pad" cx="702.1" cy="252.6" r="5"/>
+<text class="pin" x="702.1" y="242.6" text-anchor="middle">SDA</text>
+<circle class="pad" cx="722.4" cy="252.6" r="5"/>
+<text class="pin" x="722.4" y="242.6" text-anchor="middle">INT</text>
+<rect class="part fa" x="568" y="157.4" width="36" height="48" rx="2"/>
+<rect class="part" x="739.2" y="157.4" width="36" height="48" rx="2"/>
+<text class="b" x="671.6" y="177.4" text-anchor="middle">IMU6 · S2 · Mux B ch2</text>
+<text class="pin8" x="671.6" y="193.4" text-anchor="middle">BNO085 · DI open</text>
+<circle class="pad fr" cx="681.8" cy="110.3" r="7"/>
+<text class="pin b tr" x="681.8" y="127.3" text-anchor="middle">RST</text>
+<rect class="pcb" x="90" y="330" width="203.2" height="182.9" rx="14"/>
+<circle class="pad" cx="140.8" cy="350.3" r="5"/>
+<text class="pin" x="140.8" y="367.3" text-anchor="middle">BT</text>
+<circle class="pad" cx="161.1" cy="350.3" r="5"/>
+<text class="pin" x="161.1" y="367.3" text-anchor="middle">P0</text>
+<circle class="pad" cx="181.4" cy="350.3" r="5"/>
+<text class="pin" x="181.4" y="367.3" text-anchor="middle">P1</text>
+<circle class="pad" cx="201.8" cy="350.3" r="5"/>
+<text class="pin" x="201.8" y="367.3" text-anchor="middle">RST</text>
+<circle class="pad" cx="222.1" cy="350.3" r="5"/>
+<text class="pin" x="222.1" y="367.3" text-anchor="middle">DI</text>
+<circle class="pad" cx="242.4" cy="350.3" r="5"/>
+<text class="pin" x="242.4" y="367.3" text-anchor="middle">CS</text>
+<circle class="pad" cx="140.8" cy="492.6" r="5"/>
+<text class="pin" x="140.8" y="482.6" text-anchor="middle">VIN</text>
+<circle class="pad" cx="161.1" cy="492.6" r="5"/>
+<text class="pin" x="161.1" y="482.6" text-anchor="middle">3Vo</text>
+<circle class="pad" cx="181.4" cy="492.6" r="5"/>
+<text class="pin" x="181.4" y="482.6" text-anchor="middle">GND</text>
+<circle class="pad" cx="201.8" cy="492.6" r="5"/>
+<text class="pin" x="201.8" y="482.6" text-anchor="middle">SCL</text>
+<circle class="pad" cx="222.1" cy="492.6" r="5"/>
+<text class="pin" x="222.1" y="482.6" text-anchor="middle">SDA</text>
+<circle class="pad" cx="242.4" cy="492.6" r="5"/>
+<text class="pin" x="242.4" y="482.6" text-anchor="middle">INT</text>
+<rect class="part fa" x="88" y="397.4" width="36" height="48" rx="2"/>
+<rect class="part" x="259.2" y="397.4" width="36" height="48" rx="2"/>
+<text class="b" x="191.6" y="417.4" text-anchor="middle">IMU1 · T1 · Mux A ch0</text>
+<text class="pin8" x="191.6" y="433.4" text-anchor="middle">BNO085 · DI open</text>
+<circle class="pad fr" cx="201.8" cy="350.3" r="7"/>
+<text class="pin b tr" x="201.8" y="367.3" text-anchor="middle">RST</text>
+<rect class="pcb" x="330" y="330" width="203.2" height="182.9" rx="14"/>
+<circle class="pad" cx="380.8" cy="350.3" r="5"/>
+<text class="pin" x="380.8" y="367.3" text-anchor="middle">BT</text>
+<circle class="pad" cx="401.1" cy="350.3" r="5"/>
+<text class="pin" x="401.1" y="367.3" text-anchor="middle">P0</text>
+<circle class="pad" cx="421.4" cy="350.3" r="5"/>
+<text class="pin" x="421.4" y="367.3" text-anchor="middle">P1</text>
+<circle class="pad" cx="441.8" cy="350.3" r="5"/>
+<text class="pin" x="441.8" y="367.3" text-anchor="middle">RST</text>
+<circle class="pad" cx="462.1" cy="350.3" r="5"/>
+<text class="pin" x="462.1" y="367.3" text-anchor="middle">DI</text>
+<circle class="pad" cx="482.4" cy="350.3" r="5"/>
+<text class="pin" x="482.4" y="367.3" text-anchor="middle">CS</text>
+<circle class="pad" cx="380.8" cy="492.6" r="5"/>
+<text class="pin" x="380.8" y="482.6" text-anchor="middle">VIN</text>
+<circle class="pad" cx="401.1" cy="492.6" r="5"/>
+<text class="pin" x="401.1" y="482.6" text-anchor="middle">3Vo</text>
+<circle class="pad" cx="421.4" cy="492.6" r="5"/>
+<text class="pin" x="421.4" y="482.6" text-anchor="middle">GND</text>
+<circle class="pad" cx="441.8" cy="492.6" r="5"/>
+<text class="pin" x="441.8" y="482.6" text-anchor="middle">SCL</text>
+<circle class="pad" cx="462.1" cy="492.6" r="5"/>
+<text class="pin" x="462.1" y="482.6" text-anchor="middle">SDA</text>
+<circle class="pad" cx="482.4" cy="492.6" r="5"/>
+<text class="pin" x="482.4" y="482.6" text-anchor="middle">INT</text>
+<rect class="part fa" x="328" y="397.4" width="36" height="48" rx="2"/>
+<rect class="part" x="499.2" y="397.4" width="36" height="48" rx="2"/>
+<text class="b" x="431.6" y="417.4" text-anchor="middle">IMU2 · T7 · Mux A ch1</text>
+<text class="pin8" x="431.6" y="433.4" text-anchor="middle">BNO085 · DI open</text>
+<circle class="pad fr" cx="441.8" cy="350.3" r="7"/>
+<text class="pin b tr" x="441.8" y="367.3" text-anchor="middle">RST</text>
+<rect class="pcb" x="570" y="330" width="203.2" height="182.9" rx="14"/>
+<circle class="pad" cx="620.8" cy="350.3" r="5"/>
+<text class="pin" x="620.8" y="367.3" text-anchor="middle">BT</text>
+<circle class="pad" cx="641.1" cy="350.3" r="5"/>
+<text class="pin" x="641.1" y="367.3" text-anchor="middle">P0</text>
+<circle class="pad" cx="661.4" cy="350.3" r="5"/>
+<text class="pin" x="661.4" y="367.3" text-anchor="middle">P1</text>
+<circle class="pad" cx="681.8" cy="350.3" r="5"/>
+<text class="pin" x="681.8" y="367.3" text-anchor="middle">RST</text>
+<circle class="pad" cx="702.1" cy="350.3" r="5"/>
+<text class="pin" x="702.1" y="367.3" text-anchor="middle">DI</text>
+<circle class="pad" cx="722.4" cy="350.3" r="5"/>
+<text class="pin" x="722.4" y="367.3" text-anchor="middle">CS</text>
+<circle class="pad" cx="620.8" cy="492.6" r="5"/>
+<text class="pin" x="620.8" y="482.6" text-anchor="middle">VIN</text>
+<circle class="pad" cx="641.1" cy="492.6" r="5"/>
+<text class="pin" x="641.1" y="482.6" text-anchor="middle">3Vo</text>
+<circle class="pad" cx="661.4" cy="492.6" r="5"/>
+<text class="pin" x="661.4" y="482.6" text-anchor="middle">GND</text>
+<circle class="pad" cx="681.8" cy="492.6" r="5"/>
+<text class="pin" x="681.8" y="482.6" text-anchor="middle">SCL</text>
+<circle class="pad" cx="702.1" cy="492.6" r="5"/>
+<text class="pin" x="702.1" y="482.6" text-anchor="middle">SDA</text>
+<circle class="pad" cx="722.4" cy="492.6" r="5"/>
+<text class="pin" x="722.4" y="482.6" text-anchor="middle">INT</text>
+<rect class="part fa" x="568" y="397.4" width="36" height="48" rx="2"/>
+<rect class="part" x="739.2" y="397.4" width="36" height="48" rx="2"/>
+<text class="b" x="671.6" y="417.4" text-anchor="middle">IMU3 · T12 · Mux A ch2</text>
+<text class="pin8" x="671.6" y="433.4" text-anchor="middle">BNO085 · DI open</text>
+<circle class="pad fr" cx="681.8" cy="350.3" r="7"/>
+<text class="pin b tr" x="681.8" y="367.3" text-anchor="middle">RST</text>
+<path class="w wr" d="M201.8 350.3 L201.8 322 L76 322 L76 840 L510 840 L510 816"/>
+<text class="pin8 b tr" x="110" y="837">pin 2 → T1 RST</text>
+<path class="w wr" d="M441.8 350.3 L441.8 308 L66 308 L66 852 L534 852 L534 816"/>
+<text class="pin8 b tr" x="110" y="849">pin 3 → T7 RST</text>
+<path class="w wr" d="M681.8 350.3 L681.8 294 L56 294 L56 864 L558 864 L558 816"/>
+<text class="pin8 b tr" x="110" y="861">pin 4 → T12 RST</text>
+<path class="w wr" d="M201.8 110.3 L201.8 72 L42 72 L42 876 L582 876 L582 816"/>
+<text class="pin8 b tr" x="110" y="873">pin 5 → L3 RST</text>
+<path class="w wr" d="M441.8 110.3 L441.8 58 L32 58 L32 888 L606 888 L606 816"/>
+<text class="pin8 b tr" x="110" y="885">pin 6 → L5 RST</text>
+<path class="w wr" d="M681.8 110.3 L681.8 44 L22 44 L22 900 L678 900 L678 816"/>
+<text class="pin8 b tr" x="110" y="897">pin 9 → S2 RST</text>
+<rect class="pcb" x="880" y="40" width="203.2" height="162.6" rx="6"/>
+<circle class="pad" cx="1062.9" cy="161.9" r="5"/>
+<text class="pin" x="1052.9" y="165.9" text-anchor="end">V+</text>
+<circle class="pad" cx="1062.9" cy="141.6" r="5"/>
+<text class="pin" x="1052.9" y="145.6" text-anchor="end">−</text>
+<circle class="pad" cx="1062.9" cy="121.3" r="5"/>
+<text class="pin" x="1052.9" y="125.3" text-anchor="end">SCL</text>
+<circle class="pad" cx="1062.9" cy="101" r="5"/>
+<text class="pin" x="1052.9" y="105" text-anchor="end">SDA</text>
+<circle class="pad" cx="1062.9" cy="80.6" r="5"/>
+<text class="pin" x="1052.9" y="84.6" text-anchor="end">RST</text>
+<rect class="part fa" x="927.1" y="168.6" width="48" height="36" rx="2"/>
+<text class="pin b" x="951.1" y="160.6" text-anchor="middle">0</text>
+<rect class="part fa" x="988.1" y="168.6" width="48" height="36" rx="2"/>
+<text class="pin b" x="1012.1" y="160.6" text-anchor="middle">1</text>
+<rect class="part" x="927.1" y="38" width="48" height="36" rx="2"/>
+<text class="pin8" x="951.1" y="90" text-anchor="middle">3 free</text>
+<rect class="part fa" x="988.1" y="38" width="48" height="36" rx="2"/>
+<text class="pin b" x="1012.1" y="90" text-anchor="middle">2</text>
+<rect class="part fa" x="878" y="97.3" width="36" height="48" rx="2"/>
+<text class="pin b" x="896" y="91.3" text-anchor="middle">IN</text>
+<text class="b" x="970.4" y="119.3" text-anchor="middle">Mux A · Wire1 · 0x70</text>
+<text class="pin8" x="970.4" y="135.3" text-anchor="middle">0x70 · PCA9546A</text>
+<text class="pin8" x="970.4" y="148.3" text-anchor="middle">A0–A2 open</text>
+<circle class="pad fm" cx="1062.9" cy="80.6" r="7"/>
+<text class="pin b tm" x="1052.9" y="84.6" text-anchor="end">RST</text>
+<rect class="pcb" x="880" y="225" width="203.2" height="162.6" rx="6"/>
+<circle class="pad" cx="1062.9" cy="346.9" r="5"/>
+<text class="pin" x="1052.9" y="350.9" text-anchor="end">V+</text>
+<circle class="pad" cx="1062.9" cy="326.6" r="5"/>
+<text class="pin" x="1052.9" y="330.6" text-anchor="end">−</text>
+<circle class="pad" cx="1062.9" cy="306.3" r="5"/>
+<text class="pin" x="1052.9" y="310.3" text-anchor="end">SCL</text>
+<circle class="pad" cx="1062.9" cy="286" r="5"/>
+<text class="pin" x="1052.9" y="290" text-anchor="end">SDA</text>
+<circle class="pad" cx="1062.9" cy="265.6" r="5"/>
+<text class="pin" x="1052.9" y="269.6" text-anchor="end">RST</text>
+<rect class="part fa" x="927.1" y="353.6" width="48" height="36" rx="2"/>
+<text class="pin b" x="951.1" y="345.6" text-anchor="middle">0</text>
+<rect class="part fa" x="988.1" y="353.6" width="48" height="36" rx="2"/>
+<text class="pin b" x="1012.1" y="345.6" text-anchor="middle">1</text>
+<rect class="part" x="927.1" y="223" width="48" height="36" rx="2"/>
+<text class="pin8" x="951.1" y="275" text-anchor="middle">3 free</text>
+<rect class="part fa" x="988.1" y="223" width="48" height="36" rx="2"/>
+<text class="pin b" x="1012.1" y="275" text-anchor="middle">2</text>
+<rect class="part fa" x="878" y="282.3" width="36" height="48" rx="2"/>
+<text class="pin b" x="896" y="276.3" text-anchor="middle">IN</text>
+<text class="b" x="970.4" y="304.3" text-anchor="middle">Mux B · Wire · 0x70</text>
+<text class="pin8" x="970.4" y="320.3" text-anchor="middle">0x70 · PCA9546A</text>
+<text class="pin8" x="970.4" y="333.3" text-anchor="middle">A0–A2 open</text>
+<circle class="pad fm" cx="1062.9" cy="265.6" r="7"/>
+<text class="pin b tm" x="1052.9" y="269.6" text-anchor="end">RST</text>
+<text class="pin8" x="872" y="60" text-anchor="end">IN ← lead A (figure 1)</text>
+<text class="pin8" x="872" y="245" text-anchor="end">IN ← lead B (figure 1)</text>
+<rect class="pcb" x="880" y="420" width="180" height="70" rx="6"/>
+<rect class="part" x="950" y="442" width="40" height="26" rx="3"/>
+<text class="pin8" x="970" y="459" text-anchor="middle">Q</text>
+<text class="b" x="970" y="436" text-anchor="middle">Power switch A</text>
+<text class="pin8" x="1005" y="482" text-anchor="middle">AO3401A</text>
+<circle class="pad f3" cx="880" cy="455" r="7"/>
+<text class="pin b t3" x="892" y="459">S</text>
+<circle class="pad fq" cx="1060" cy="455" r="7"/>
+<text class="pin b tq" x="1048" y="459" text-anchor="end">G</text>
+<circle class="pad f3" cx="920" cy="490" r="7"/>
+<text class="pin b t3" x="932" y="484">D</text>
+<path class="w w3" d="M920 490 L920 508 L938 508"/>
+<rect class="plug" x="938" y="502" width="30" height="12" rx="2"/>
+<text class="pin8 b t3" x="974" y="512">lead A red</text>
+<path class="w wq" d="M1068 455 L1068 477"/>
+<rect class="res" x="1062" y="477" width="12" height="22" rx="2"/>
+<text class="pin8" x="1078" y="492">100 k</text>
+<path class="w wg" d="M1068 499 L1068 507"/>
+<path class="w wg" d="M1060 507 H1076 M1063 511 H1073 M1066 515 H1070"/>
+<text class="pin8" x="1080" y="515">GND</text>
+<rect class="pcb" x="880" y="530" width="180" height="70" rx="6"/>
+<rect class="part" x="950" y="552" width="40" height="26" rx="3"/>
+<text class="pin8" x="970" y="569" text-anchor="middle">Q</text>
+<text class="b" x="970" y="546" text-anchor="middle">Power switch B</text>
+<text class="pin8" x="1005" y="592" text-anchor="middle">AO3401A</text>
+<circle class="pad f3" cx="880" cy="565" r="7"/>
+<text class="pin b t3" x="892" y="569">S</text>
+<circle class="pad fq" cx="1060" cy="565" r="7"/>
+<text class="pin b tq" x="1048" y="569" text-anchor="end">G</text>
+<circle class="pad f3" cx="920" cy="600" r="7"/>
+<text class="pin b t3" x="932" y="594">D</text>
+<path class="w w3" d="M920 600 L920 618 L938 618"/>
+<rect class="plug" x="938" y="612" width="30" height="12" rx="2"/>
+<text class="pin8 b t3" x="974" y="622">lead B red</text>
+<path class="w wq" d="M1068 565 L1068 587"/>
+<rect class="res" x="1062" y="587" width="12" height="22" rx="2"/>
+<text class="pin8" x="1078" y="602">100 k</text>
+<path class="w wg" d="M1068 609 L1068 617"/>
+<path class="w wg" d="M1060 617 H1076 M1063 621 H1073 M1066 625 H1070"/>
+<text class="pin8" x="1080" y="625">GND</text>
+<path class="w w3" d="M486 712 L486 636 L800 636 L800 455 L880 455"/>
+<path class="w w3" d="M800 565 L880 565"/>
+<circle class="f3" cx="800" cy="565" r="4"/>
+<text class="pin8 b t3" x="806" y="630">3V3 → both switches (S)</text>
+<path class="w wq" d="M510 712 L510 648 L1120 648 L1120 565 L1060 565"/>
+<text class="pin8 b tq" x="1116" y="645" text-anchor="end">23 → G B</text>
+<path class="w wq" d="M534 712 L534 660 L1140 660 L1140 455 L1060 455"/>
+<text class="pin8 b tq" x="1136" y="657" text-anchor="end">22 → G A</text>
+<path class="w wm" d="M558 712 L558 672 L1160 672 L1160 265.6 L1062.9 265.6"/>
+<text class="pin8 b tm" x="1156" y="669" text-anchor="end">21 → Mux B RST</text>
+<path class="w wm" d="M582 712 L582 684 L1180 684 L1180 80.6 L1062.9 80.6"/>
+<text class="pin8 b tm" x="1176" y="681" text-anchor="end">20 → Mux A RST</text>
+<rect class="res" x="1082" y="449" width="26" height="12" rx="2"/>
+<text class="pin8" x="1095" y="445" text-anchor="middle">1 k</text>
+<rect class="res" x="1082" y="559" width="26" height="12" rx="2"/>
+<text class="pin8" x="1095" y="555" text-anchor="middle">1 k</text>
+</svg></div>
+<p>Each power switch sits in the red (3V3) wire of its lead: cut the red wire of lead A / B and put the switch in it (S to the Teensy 3V3 side,
+D to the mux side). The 100 k pull-down keeps the bus on while the Teensy starts; pin high = off. Reset pads are 3.3 V logic, active low.</p>
 <h2>Parts</h2><table class="parts">
 <tr><th>Part</th><th>Qty</th><th>Role · address</th></tr>
 <tr><td>Teensy 4.1 (with microSD card, exFAT)</td><td>1</td><td>logger: reads the IMUs at 120 Hz, writes TRIALnnn.CSV, streams to Serial2</td></tr>
@@ -466,5 +890,8 @@ Firmware: <code>firmware/teensy_imu_wifi</code>, <code>firmware/esp32_wifi_bridg
 <tr><td>Seeed XIAO ESP32-S3 (+ U.FL antenna)</td><td>1</td><td>WiFi bridge: Teensy Serial2 ⇄ TCP 3333</td></tr>
 <tr><td>Jumper wires</td><td>4</td><td>Teensy 8 → D7, Teensy 7 ← D6, VIN → 5V, GND → GND</td></tr>
 <tr><td>USB power bank (5 V, ≥ 1 A, no auto-off at low load)</td><td>1</td><td>powers the Teensy over USB; the XIAO takes 5 V from VIN</td></tr>
+<tr><td>AO3401A P-MOSFET (SOT-23, on a SOT-23 adapter)</td><td>2</td><td>bus power switches A / B: S = Teensy 3V3, D = the lead's red wire, G = pin 22 / 23</td></tr>
+<tr><td>Resistors 1 kΩ / 100 kΩ</td><td>2 + 2</td><td>1 k in series with each gate, 100 k gate → GND (on by default)</td></tr>
+<tr><td>Thin wires (e.g. 30 AWG)</td><td>10</td><td>BNO085 RST × 6 (pins 2 3 4 5 6 9), mux RST × 2 (20 21), gates × 2 (22 23)</td></tr>
 </table>
 </main></body></html>

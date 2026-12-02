@@ -1,12 +1,13 @@
 """One recording on the PC: data/<date>/<subject>/<subject>_<task>_trialNN/
 
   imu.csv         every frame that arrived over the link: frame, t_us (board clock), pc_time_s, per IMU ok, fresh,
-                  w, x, y, z, then per IMU age_us (same columns as the SD file, plus pc_time_s)
+                  w, x, y, z, then per IMU age_us (same columns as the SD file, plus pc_time_s); jig recordings
+                  (extras) then per IMU ax, ay, az [m/s^2], gx, gy, gz [rad/s], acc_new, gyr_new
   events.csv      start / stop / markers / link drops with PC time, frame and board time
   session.json    what, who, when, board / bridge information, IMU names
   summary.json    frames, missing frames (with ranges), duration, SD file name, gap filling result
   sd_TRIALnnn.CSV the Teensy's SD copy, when fetched; imu_filled.csv = imu.csv with its gaps filled from it
-  session_info.json, participant.json, spine_cal.json   copied in at the start
+  session_info.json, participant.json, jig_alignment.json, spine_cal.json   copied in at the start
 """
 import csv
 import glob
@@ -57,8 +58,43 @@ def read_json(path):
         return None
 
 
+# ---------------- orientation relative to the jig alignment ----------------
+# <IMU>_jw/_jx/_jy/_jz = conj(q_jig) * q, with q_jig that IMU's mean quaternion while all IMUs sat in the jig with the
+# same orientation (jig_alignment.json, step 5a). Every IMU then reads identity in the jig pose, so all of them share
+# one frame: the jig's. Valid while no IMU restarted after the alignment (game rotation vector: a restart sets a
+# new heading); session.json "jig_zero" says whether that held when the recording started.
+def _qmul(a, b):
+    aw, ax, ay, az = a
+    bw, bx, by, bz = b
+    return (aw * bw - ax * bx - ay * by - az * bz, aw * bx + ax * bw + ay * bz - az * by,
+            aw * by - ax * bz + ay * bw + az * bx, aw * bz + ax * by - ay * bx + az * bw)
+
+
+def jig_refs(alignment, names):
+    """{imu: conj(q_mean)} from a jig_alignment.json dict, for the IMUs it has."""
+    out = {}
+    for n in names:
+        q = ((alignment or {}).get("imus") or {}).get(n, {}).get("q_mean")
+        if q and len(q) == 4:
+            s = sum(v * v for v in q) ** 0.5 or 1.0
+            out[n] = (q[0] / s, -q[1] / s, -q[2] / s, -q[3] / s)
+    return out
+
+
+def jig_zeroed(ref, q):
+    """conj(q_jig) * q as 4 strings (w >= 0), or 4 empty strings."""
+    if ref is None or q is None:
+        return ["", "", "", ""]
+    try:
+        z = _qmul(ref, [float(v) for v in q])
+    except (TypeError, ValueError):
+        return ["", "", "", ""]
+    s = (-1.0 if z[0] < 0 else 1.0) / ((sum(v * v for v in z) ** 0.5) or 1.0)
+    return [f"{v * s:.5f}" for v in z]
+
+
 class Recording:
-    def __init__(self, root, meta, names):
+    def __init__(self, root, meta, names, extras=False):
         self.root = root
         sub = subject_dir(root, meta.get("date"), meta.get("subject"))
         os.makedirs(sub, exist_ok=True)
@@ -71,14 +107,18 @@ class Recording:
                 break
             trial += 1
         os.makedirs(self.dir)
-        self.name, self.names = name, list(names)
+        self.name, self.names, self.extras = name, list(names), bool(extras)
         self.rel = os.path.relpath(self.dir, root).replace(os.sep, "/")
         self.meta = dict(meta, date=date_id(meta.get("date")), subject=subj, task=task, trial=trial, name=name,
                          imus=self.names, created=time.strftime("%Y-%m-%d %H:%M:%S"))
-        for k in ("session_info", "participant"):
+        for k in ("session_info", "participant", "jig_alignment"):
             src = os.path.join(sub, k + ".json")
             if os.path.isfile(src):
                 shutil.copy2(src, os.path.join(self.dir, k + ".json"))
+        self.jig = read_json(os.path.join(self.dir, "jig_alignment.json"))
+        self.jig_ref = jig_refs(self.jig, self.names)
+        self.meta["jig_zero"] = ({"columns": "<IMU>_jw,_jx,_jy,_jz = conj(q_jig) * q", "alignment_when": self.jig.get("when"),
+                                  "imus": sorted(self.jig_ref)} if self.jig_ref else None)
         write_json(os.path.join(self.dir, "session.json"), self.meta)
         self.f = open(os.path.join(self.dir, "imu.csv"), "w", newline="", buffering=1 << 16)
         self.w = csv.writer(self.f)
@@ -86,6 +126,12 @@ class Recording:
         for n in self.names:
             head += [f"{n}_ok", f"{n}_fresh", f"{n}_w", f"{n}_x", f"{n}_y", f"{n}_z"]
         head += [f"{n}_age_us" for n in self.names]
+        if self.extras:
+            for n in self.names:
+                head += [f"{n}_ax", f"{n}_ay", f"{n}_az", f"{n}_gx", f"{n}_gy", f"{n}_gz", f"{n}_acc_new", f"{n}_gyr_new"]
+        if self.jig_ref:                             # orientation relative to the jig alignment (always last)
+            for n in self.names:
+                head += [f"{n}_jw", f"{n}_jx", f"{n}_jy", f"{n}_jz"]
         self.w.writerow(head)
         self.ef = open(os.path.join(self.dir, "events.csv"), "w", newline="", encoding="utf-8")
         self.ew = csv.writer(self.ef)
@@ -106,7 +152,7 @@ class Recording:
         self.t0 = time.time()
         self.event("start", f"SD file {self.sd_file or 'none'}")
 
-    def frame(self, f, t_us, pc):
+    def frame(self, f, t_us, pc, x=None):
         num = f["frame"]
         if self.last_frame is not None and num > self.last_frame + 1:
             gap = num - self.last_frame - 1
@@ -122,6 +168,17 @@ class Recording:
             q = f["q"][k]
             row += [f["ok"][k], f["fresh"][k], f"{q[0]:.5f}", f"{q[1]:.5f}", f"{q[2]:.5f}", f"{q[3]:.5f}"]
         row += f["age_us"][:len(self.names)]
+        if self.extras:
+            for k in range(len(self.names)):
+                if x and k < len(x["acc"]):
+                    a, g = x["acc"][k], x["gyr"][k]
+                    row += [f"{a[0]:.4f}", f"{a[1]:.4f}", f"{a[2]:.4f}", f"{g[0]:.5f}", f"{g[1]:.5f}", f"{g[2]:.5f}",
+                            x["acc_new"][k], x["gyr_new"][k]]
+                else:
+                    row += ["", "", "", "", "", "", 0, 0]
+        if self.jig_ref:
+            for k, n in enumerate(self.names):
+                row += jig_zeroed(self.jig_ref.get(n), f["q"][k] if f["ok"][k] else None)
         self.w.writerow(row)
         self.frames += 1
         if pc - self.flush_t > 1.0:
@@ -189,6 +246,11 @@ def fill_from_sd(folder):
                     pass
     last = max(list(live) + list(sd_rows) or [-1])
     from_sd = still = 0
+    # frames from the SD copy get the jig-relative columns too (computed here; the SD file has only the raw q)
+    jig_cols = [h for h in head if h.endswith(("_jw", "_jx", "_jy", "_jz"))]
+    names = [h[:-3] for h in head if h.endswith("_jw")]
+    refs = jig_refs(read_json(os.path.join(folder, "jig_alignment.json")), names) if jig_cols else {}
+    base = len(head) - len(jig_cols)
     with open(os.path.join(folder, "imu_filled.csv"), "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(head + ["src"])
@@ -197,7 +259,14 @@ def fill_from_sd(folder):
                 w.writerow(live[k] + ["link"])
             elif k in sd_rows:
                 r = sd_rows[k]
-                w.writerow([r[1], r[2], ""] + r[3:] + ["sd"])
+                row = [r[1], r[2], ""] + r[3:]
+                if jig_cols:
+                    row = (row + [""] * base)[:base]
+                    for i, n in enumerate(names):                # SD columns: per IMU ok, fresh, w, x, y, z
+                        o = 3 + 6 * i
+                        ok = len(r) > o + 5 and r[o] == "1"
+                        row += jig_zeroed(refs.get(n), r[o + 2:o + 6] if ok else None)
+                w.writerow(row + ["sd"])
                 from_sd += 1
             else:
                 still += 1

@@ -1,36 +1,72 @@
-// IMU Wireless main page: 1 Connect · 2 Session · 3 Participant · 4 Calibration (spine page) · 5 Record.
-// Live data come from /api/stream (one connection shared by all tabs, stream.js): rows
-// [t_us, "F", frame, then per IMU ok, fresh, w, x, y, z]; "s" = server status, "log" = new log lines.
+// IMU Wireless main page, laid out like the IMU DAQ GUI (host/static/index.html + workflow.js):
+//   1 Connect & check · 2 Sensor calibration (six-face jig, per board) · 3 Session · 4 Participant ·
+//   5 Calibration (per participant: a jig alignment, b still hold, c forward bend) · 6 Task recording · 7 Review (own page).
+// Live data: /api/stream (one connection shared by all tabs, stream.js). Rows: [t_us, "F", frame, then per IMU
+// ok, fresh, w, x, y, z]; while the board streams accelerometer + gyroscope (jig recordings) each row then has per IMU
+// ax ay az [m/s^2] gx gy gz [rad/s]. "s" = server status, "log" = new log lines.
 (function () {
+  "use strict";
   const $ = (id) => document.getElementById(id);
   const D = 180 / Math.PI;
-  const H = 10;                                   // plot window, s
-  let S = null;                                   // last status
-  let names = [];
-  const live = {};                                // name -> {q, t[], r[], p[], y[], ok, canvas...}
-  const zero = {};                                // name -> zero quaternion (display only)
+  const LS = {
+    get(k, d) { try { const v = localStorage.getItem("wl." + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+    set(k, v) { try { localStorage.setItem("wl." + k, JSON.stringify(v)); } catch { /* private mode */ } },
+  };
+  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+  let S = null;                                   // last server status
+  let names = [];                                 // IMU names (board order)
+  const VIEWS = ["connect", "sensorcal", "session", "participant", "cal", "record"];
+  let ROUTE = "connect";
 
-  // ---------------- small helpers ----------------
+  // ---------------- quaternions ----------------
   const qmul = (a, b) => [a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3], a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
     a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1], a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0]];
   const qconj = (q) => [q[0], -q[1], -q[2], -q[3]];
-  function rpy(q) {                               // ZYX: roll about x, pitch about y, yaw about z (deg)
+  const qnorm = (q) => { const n = Math.hypot(...q) || 1; return q.map((v) => v / n); };
+  const qpos = (q) => (q[0] < 0 ? q.map((v) => -v) : q);
+  function qmean(list) {                          // sign-aligned average, fine for clustered samples
+    const r = list[0], acc = [0, 0, 0, 0];
+    for (const q of list) { const s = q[0] * r[0] + q[1] * r[1] + q[2] * r[2] + q[3] * r[3] < 0 ? -1 : 1; for (let i = 0; i < 4; i++) acc[i] += s * q[i]; }
+    return qpos(qnorm(acc));
+  }
+  function rotvec(q) {                            // rotation vector (axis * angle, rad)
+    q = qpos(q);
+    const s = Math.hypot(q[1], q[2], q[3]);
+    if (s < 1e-9) return [0, 0, 0];
+    const th = 2 * Math.atan2(s, q[0]);
+    return [q[1] / s * th, q[2] / s * th, q[3] / s * th];
+  }
+  function qFromAxes(X, Y, Z) {                   // rotation whose matrix columns are X, Y, Z
+    const m00 = X[0], m10 = X[1], m20 = X[2], m01 = Y[0], m11 = Y[1], m21 = Y[2], m02 = Z[0], m12 = Z[1], m22 = Z[2];
+    const tr = m00 + m11 + m22;
+    let w, x, y, z;
+    if (tr > 0) { const s = Math.sqrt(tr + 1) * 2; w = s / 4; x = (m21 - m12) / s; y = (m02 - m20) / s; z = (m10 - m01) / s; }
+    else if (m00 > m11 && m00 > m22) { const s = Math.sqrt(1 + m00 - m11 - m22) * 2; w = (m21 - m12) / s; x = s / 4; y = (m01 + m10) / s; z = (m02 + m20) / s; }
+    else if (m11 > m22) { const s = Math.sqrt(1 + m11 - m00 - m22) * 2; w = (m02 - m20) / s; x = (m01 + m10) / s; y = s / 4; z = (m12 + m21) / s; }
+    else { const s = Math.sqrt(1 + m22 - m00 - m11) * 2; w = (m10 - m01) / s; x = (m02 + m20) / s; y = (m12 + m21) / s; z = s / 4; }
+    return qnorm([w, x, y, z]);
+  }
+  function rpy(q) {                               // ZYX: roll x, pitch y, yaw z (deg)
     const [w, x, y, z] = q;
     return [Math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y)) * D,
       Math.asin(Math.max(-1, Math.min(1, 2 * (w * y - z * x)))) * D,
       Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)) * D];
   }
-  function rot(q, v) {                            // rotate vector v by q
-    const p = qmul(qmul(q, [0, v[0], v[1], v[2]]), qconj(q));
-    return [p[1], p[2], p[3]];
-  }
-  const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
-  const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
-  const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } };
-  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-  function toast(text, cls = "") {
-    const t = document.createElement("div"); t.className = "toast " + cls; t.textContent = text;
-    $("toasts").appendChild(t); setTimeout(() => t.remove(), 4500);
+  const rot = (q, v) => { const p = qmul(qmul(q, [0, v[0], v[1], v[2]]), qconj(q)); return [p[1], p[2], p[3]]; };
+  const upInSensor = (q) => rot(qconj(q), [0, 0, 1]);        // world "up" in sensor axes
+  const angDeg = (a, b) => Math.acos(Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]))) * D;
+
+  // ---------------- toasts (IMU DAQ style) ----------------
+  function toast(text, bad) {
+    if (bad === "ok") bad = false;
+    const el = document.createElement("div");
+    el.className = "tst" + (bad ? " bad" : "");
+    el.innerHTML = `<span class="ti">${bad ? "!" : "✓"}</span><span class="tm"></span><span></span><button class="tx">×</button>`;
+    el.querySelector(".tm").textContent = text;
+    el.querySelector(".tx").onclick = () => el.remove();
+    $("toasts").appendChild(el);
+    setTimeout(() => el.remove(), bad ? 8000 : 4000);
   }
   async function api(path, body) {
     const r = await fetch(path, body === undefined ? { cache: "no-store" } :
@@ -39,91 +75,258 @@
     if (j.ok === false) throw new Error(j.error || "failed");
     return j;
   }
-  const tryApi = (p, b) => api(p, b).catch((e) => { toast(e.message, "bad"); return null; });
+  const tryApi = (p, b) => api(p, b).catch((e) => { toast(e.message, true); return null; });
 
-  // ---------------- views ----------------
-  const VIEWS = ["connect", "session", "participant", "cal", "record"];
-  function showView() {
-    let v = location.hash.slice(1);
-    if (!VIEWS.includes(v)) v = S && S.link && S.link.connected ? "record" : "connect";
-    for (const k of VIEWS) $("v-" + k).classList.toggle("hidden", k !== v);
-    for (const a of document.querySelectorAll("#flow a[data-v]")) a.classList.toggle("cur", a.dataset.v === v);
-    for (const f of document.querySelectorAll(`#v-${v} iframe[data-src]`)) if (!f.src) f.src = f.dataset.src;   // load on first view
-    if (v === "connect") pollBoards();
-    if (v === "record") { refreshTrial(); refreshRecordings(); sizeCanvases(); }
-    document.body.dataset.view = v;
+  // ---------------- routes, slots, folds ----------------
+  function route() {
+    let r = location.hash.slice(1);
+    if (r.startsWith("cal-")) r = "cal";
+    if (!VIEWS.includes(r)) r = S && S.link && S.link.connected ? "record" : "connect";
+    ROUTE = r;
+    document.body.dataset.route = r;
+    for (const v of document.querySelectorAll(".view")) v.classList.toggle("on", v.dataset.view === r);
+    const view = document.querySelector(`.view[data-view="${r}"]`);
+    // move the live sections into this page's slots (each one goes to the first slot of its kind)
+    const parts = { tiles: $("statusRow"), imu: $("foldImu"), log: $("foldLog") };
+    for (const [k, el] of Object.entries(parts)) {
+      const slot = view.querySelector(`.slot[data-slot="${k}"]`);
+      (slot || $("parking")).appendChild(el);
+    }
+    for (const f of view.querySelectorAll("iframe[data-src]")) if (!f.src) f.src = f.dataset.src;
+    if (window.FlowNav) { FlowNav.current = r; FlowNav.redraw && FlowNav.redraw(); }
+    if (r === "connect") pollBoards();
+    if (r === "record") refreshTrial();
+    if (r === "cal") jigRefOptions();
+    spineApply();
+    sizeCanvases();
+    window.scrollTo(0, 0);
   }
-  window.addEventListener("hashchange", showView);
+  window.addEventListener("hashchange", route);
+  for (const f of document.querySelectorAll(".fold")) {
+    const h = f.querySelector(".foldhead");
+    const key = "fold." + f.dataset.fold;
+    f.classList.toggle("open", LS.get(key, true));
+    h.addEventListener("click", (e) => {
+      if (e.target.closest(".foldtools")) return;
+      f.classList.toggle("open"); LS.set(key, f.classList.contains("open")); sizeCanvases();
+    });
+    h.addEventListener("keydown", (e) => { if (e.key === "Enter") h.click(); });
+  }
+  for (const t of document.querySelectorAll(".stile[data-go]")) t.onclick = () => {
+    const g = t.dataset.go;
+    if (VIEWS.includes(g)) location.hash = g;
+    else { const el = $(g); if (el) { el.classList.add("open"); el.scrollIntoView({ behavior: "smooth", block: "start" }); } }
+  };
+  const markFlow = (k, on) => window.FlowNav && FlowNav.mark(k, on);
+  window.FlowMark = (k, on) => markFlow(k, on);
 
-  // ---------------- date / subject (shared by all steps) ----------------
-  const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };   // local date
-  $("date").value = load("wl.date", today());
-  $("subject").value = load("wl.subject", "sub01");
-  $("task").value = load("wl.task", "flexion");
-  const who = () => ({ date: $("date").value, subject: $("subject").value.trim() || "sub01" });
+  // ---------------- date / subject / task ----------------
+  const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+  $("date").value = LS.get("date", today());
+  $("subject").value = LS.get("subject", "sub01");
+  const who = () => ({ date: $("date").value || today(), subject: ($("subject").value || "").trim() || "sub01" });
+  const dateId = (d) => d.replace(/-/g, "").slice(2);
+  let TASKS = [];
+  function taskKey() { return $("taskSel").value || "task"; }
   function updateWho() {
     const w = who();
-    $("who").textContent = `${w.date} · ${w.subject}`;
-    $("recWho").textContent = `${w.date} · ${w.subject}`;
-    save("wl.date", w.date); save("wl.subject", w.subject); save("wl.task", $("task").value);
-    const d = w.date.replace(/-/g, "").slice(2);
-    $("outPath").textContent = `data/${d}/${w.subject}/${w.subject}_${$("task").value || "task"}_trial${String($("trial").value).padStart(2, "0")}/`;
+    LS.set("date", w.date); LS.set("subject", w.subject);
+    $("siFolder").textContent = `data/${dateId(w.date)}/${w.subject}/`;
+    $("piWho").textContent = `${w.date} · ${w.subject}`;
+    if (document.activeElement !== $("pi_subject")) $("pi_subject").value = w.subject;
+    const tr = String($("trial").value || 1).padStart(2, "0");
+    $("takePath").textContent = S && S.rec ? `data/${S.rec.rel}/` : `data/${dateId(w.date)}/${w.subject}/${w.subject}_${taskKey()}_trial${tr}/`;
+    $("tpTakeName").textContent = S && S.rec ? S.rec.name : `${w.subject}_${taskKey()}_trial${tr}`;
+    const t = TASKS.find((x) => x.key === taskKey());
+    $("taskInfo").textContent = t ? `${t.method}${t.start ? " · start: " + t.start : ""}` : "";
   }
-  for (const id of ["date", "subject"]) $(id).addEventListener("change", () => { updateWho(); loadInfo(); refreshTrial(); refreshRecordings(); });
-  $("task").addEventListener("change", () => { updateWho(); refreshTrial(); });
+  for (const id of ["date", "subject"]) $(id).addEventListener("change", () => { updateWho(); loadInfo(); refreshTrial(); loadFiles(); });
+  $("taskSel").addEventListener("change", () => { LS.set("task", $("taskSel").value); updateWho(); refreshTrial(); });
   $("trial").addEventListener("input", updateWho);
+  $("tpTake").onclick = () => { location.hash = "record"; setTimeout(() => $("trial").focus(), 50); };
+  async function loadTasks() {
+    try { TASKS = await (await fetch("/static/tasks.json", { cache: "no-store" })).json(); } catch { TASKS = []; }
+    $("taskSel").innerHTML = TASKS.map((t) => `<option value="${esc(t.key)}">${esc(t.name)}</option>`).join("") +
+      `<option value="static">Static (quiet standing)</option>`;
+    const want = LS.get("task", TASKS[0] && TASKS[0].key);
+    if ([...$("taskSel").options].some((o) => o.value === want)) $("taskSel").value = want;
+    updateWho();
+  }
+  async function refreshTrial() {
+    if (S && S.rec) return;
+    const w = who();
+    const j = await api(`/api/next_trial?date=${encodeURIComponent(w.date)}&subject=${encodeURIComponent(w.subject)}&task=${encodeURIComponent(taskKey())}`).catch(() => null);
+    if (j) { $("trial").value = j.trial; updateWho(); }
+  }
 
-  // ---------------- session / participant ----------------
-  const SESS = { start: "s_start", location: "s_location", protocol: "s_protocol", irb: "s_irb", team: "s_team", notes: "s_notes" };
-  const PART = { age: "p_age", sex: "p_sex", height_cm: "p_height", weight_kg: "p_weight", dominant: "p_side", group: "p_group",
-    pain_0_10: "p_pain", history: "p_history" };
-  function fill(map, data) {
-    for (const [k, id] of Object.entries(map)) $(id).value = data && data[k] != null ? data[k] : "";
+  // ---------------- 3 · session / 4 · participant ----------------
+  const SESS = { start: "si_start", end: "si_end", protocol: "si_protocol", irb: "si_irb", location: "si_location", room: "si_room",
+    weather: "si_wcond", out_temp_c: "si_wtemp", out_rh: "si_whum", in_temp_c: "si_itemp", in_rh: "si_ihum", surface: "si_surface", notes: "si_notes" };
+  const PART = { name: "pi_name", age: "pi_age", sex: "pi_sex", height_cm: "heightCm", weight_kg: "pi_weight", bmi: "pi_bmi", waist_cm: "pi_waist",
+    hand: "pi_hand", leg: "pi_leg", group: "pi_group", activity: "pi_activity", low_back_pain: "pi_lbp", pain_nrs: "pi_nrs", history: "pi_history" };
+  const PART_CK = { consent: "pi_consent", eligible: "pi_eligible", clothing: "pi_clothing" };
+  const fill = (map, d) => {
+    for (const [k, id] of Object.entries(map)) {
+      const el = $(id), v = d && d[k] != null ? String(d[k]) : "";
+      // selects: match the option case-insensitively (older files and Excel edits may say "male" for "Male")
+      const opt = el.tagName === "SELECT" && [...el.options].find((o) => o.value.toLowerCase() === v.toLowerCase());
+      el.value = opt ? opt.value : v;
+    }
+  };
+  const read = (map) => Object.fromEntries(Object.entries(map).map(([k, id]) => [k, $(id).value]));
+  function teamRow(p = {}) {
+    const r = document.createElement("div");
+    r.className = "teamrow";
+    r.innerHTML = `<input placeholder="Name" class="tn"><input placeholder="Role" list="siRoles" class="tr"><input placeholder="Contact (optional)" class="tc">` +
+      `<button class="btn small ghost" type="button" title="Remove">✕</button>`;
+    r.querySelector(".tn").value = p.name || ""; r.querySelector(".tr").value = p.role || ""; r.querySelector(".tc").value = p.contact || "";
+    r.querySelector("button").onclick = () => r.remove();
+    $("siTeam").appendChild(r);
   }
-  function read(map) { return Object.fromEntries(Object.entries(map).map(([k, id]) => [k, $(id).value])); }
-  function bmi() {
-    const h = +$("p_height").value / 100, w = +$("p_weight").value;
-    $("p_bmi").value = h > 0 && w > 0 ? (w / (h * h)).toFixed(1) : "";
-  }
-  $("p_height").addEventListener("input", bmi); $("p_weight").addEventListener("input", bmi);
+  const team = () => [...$("siTeam").querySelectorAll(".teamrow")].map((r) => ({
+    name: r.querySelector(".tn").value.trim(), role: r.querySelector(".tr").value.trim(), contact: r.querySelector(".tc").value.trim() })).filter((p) => p.name || p.role);
+  $("btnAddPerson").onclick = () => teamRow();
+  for (const b of document.querySelectorAll("[data-now]")) b.onclick = () => { $(b.dataset.now).value = new Date().toTimeString().slice(0, 5); };
+  function bmi() { const h = +$("heightCm").value / 100, w = +$("pi_weight").value; $("pi_bmi").value = h > 0 && w > 0 ? (w / (h * h)).toFixed(1) : ""; }
+  $("heightCm").addEventListener("input", bmi); $("pi_weight").addEventListener("input", bmi);
   async function loadInfo() {
     const w = who();
     const j = await api(`/api/info?date=${encodeURIComponent(w.date)}&subject=${encodeURIComponent(w.subject)}`).catch(() => null);
     if (!j) return;
-    const si = j.session_info || (j.last_session_info ? { ...j.last_session_info, start: "", notes: "" } : null);
+    const si = j.session_info || (j.last_session_info ? { ...j.last_session_info, start: "", end: "", notes: "" } : null);
     fill(SESS, si);
-    fill(PART, j.participant);
-    $("p_consent").checked = !!(j.participant && j.participant.consent);
+    $("siTeam").innerHTML = "";
+    for (const p of (si && si.team) || []) teamRow(p);
+    if (!$("siTeam").children.length) teamRow();
+    if (!PP) await loadParticipants();
+    const reg = !j.participant && ppRow(w.subject);           // returning participant, new session day: start from the sheet
+    const pd = j.participant || (reg && !reg.unregistered ? reg : null);
+    fill(PART, pd);
+    for (const [k, id] of Object.entries(PART_CK)) $(id).checked = !!(pd && pd[k]);
+    $("notes").value = (j.participant && j.participant.trial_notes) || "";
     bmi();
-    $("sessSaved").textContent = j.session_info ? "saved " + j.session_info.saved : j.last_session_info ? "pre-filled from the last session" : "not saved yet";
-    $("partSaved").textContent = j.participant ? "saved " + j.participant.saved : "not saved yet";
+    $("siState").textContent = j.session_info ? "Saved " + j.session_info.saved : j.last_session_info ? "Pre-filled from the last session (not saved yet)." : "Not saved yet.";
+    $("subjHint").textContent = j.participant ? `Saved ${j.participant.saved} · participant.json + participants.xlsx` :
+      pd ? `Pre-filled from participants.xlsx (last session ${pd.last_session || "?"}): check and save for this session.` :
+      "Saved in the subject folder as participant.json and in participants.xlsx.";
+    renderParticipants();
     markFlow("session", !!j.session_info); markFlow("participant", !!j.participant);
+    JIG = j.jig_alignment || null;
+    if (j.jig_alignment) renderJig(j.jig_alignment); else { $("jigRes").innerHTML = ""; jigPill(null); }
+    if (typeof loadSpineCal === "function") loadSpineCal();         // that participant's spine calibration
+    markFlow("cal-jig", !!j.jig_alignment);
+    renderJigCal(j.jig_calibration);
+    return pd;
   }
-  $("saveSession").onclick = async () => {
+  $("btnSessSave").onclick = async () => {
     const w = who();
-    if (await tryApi("/api/info", { ...w, kind: "session_info", data: { ...read(SESS), date: w.date, subject: w.subject } })) { toast("Session saved", "ok"); loadInfo(); }
+    if (await tryApi("/api/info", { ...w, kind: "session_info", data: { ...read(SESS), team: team(), date: w.date, subject: w.subject } })) { toast("Session saved"); loadInfo(); }
   };
-  $("saveParticipant").onclick = async () => {
+  // Subject ID in step 4: the same value as step 3's field (it names the folder). Changing it to an ID with no saved
+  // information keeps what was typed in the form (a new participant), otherwise loads that participant.
+  const cleanId = (s) => (s || "").trim().replace(/[^A-Za-z0-9_-]+/g, "");
+  $("pi_subject").addEventListener("input", () => {
+    const el = $("pi_subject"), c = cleanId(el.value);
+    if (c !== el.value) { const p = el.selectionStart - (el.value.length - c.length); el.value = c; el.setSelectionRange(p, p); }
+    $("piIdHint").textContent = c ? `Folder: data/${dateId(who().date)}/${c}/` : "Subject ID is needed: it names the recordings' folder.";
+  });
+  async function applySubjectField() {
+    const id = cleanId($("pi_subject").value);
+    if (!id) { $("pi_subject").value = who().subject; return false; }
+    if (id === who().subject) return true;
+    if (S && S.rec) { toast("Stop the recording first", true); $("pi_subject").value = who().subject; return false; }
+    const typed = { ...read(PART), ...Object.fromEntries(Object.entries(PART_CK).map(([k, el]) => [k, $(el).checked])), notes: $("notes").value };
+    $("subject").value = id;
+    updateWho();
+    const pd = await loadInfo();
+    refreshTrial(); loadFiles();
+    const any = Object.entries(typed).some(([k, v]) => k !== "bmi" && v !== "" && v !== false);
+    if (!pd && any) {                               // new ID, nothing saved for it: keep the typed form
+      fill(PART, typed);
+      for (const [k, el] of Object.entries(PART_CK)) $(el).checked = typed[k];
+      $("notes").value = typed.notes; bmi();
+      $("subjHint").textContent = `New Subject ID ${id}: press Save participant to keep this information.`;
+    }
+    $("piIdHint").textContent = `Folder: data/${dateId(who().date)}/${id}/`;
+    return true;
+  }
+  $("pi_subject").addEventListener("change", applySubjectField);
+  $("pi_subject").addEventListener("keydown", (e) => { if (e.key === "Enter") $("pi_subject").blur(); });
+
+  $("btnSubjApply").onclick = async () => {
+    if (cleanId($("pi_subject").value) !== who().subject && !(await applySubjectField())) return;
     const w = who();
-    const data = { ...read(PART), bmi: $("p_bmi").value, consent: $("p_consent").checked, subject: w.subject };
-    if (await tryApi("/api/info", { ...w, kind: "participant", data })) {
-      toast("Participant saved", "ok"); loadInfo();
-      if (+data.height_cm >= 100) pushHeight(+data.height_cm);
+    const data = { ...read(PART), ...Object.fromEntries(Object.entries(PART_CK).map(([k, id]) => [k, $(id).checked])), trial_notes: $("notes").value, subject: w.subject };
+    const j = await tryApi("/api/info", { ...w, kind: "participant", data });
+    if (j) {
+      if (j.warning) toast(`participant.json saved, but ${j.warning}`, true); else toast("Participant saved · participants.xlsx updated");
+      await loadParticipants(); loadInfo();
+      if (+data.height_cm >= 100) saveSpineCal({ height_cm: +data.height_cm });
     }
   };
-  async function pushHeight(cm) {                // the spine model's height = the participant's
-    const j = await api("/api/spine_cal").catch(() => null);
-    const cal = (j && j.cal) || {};
-    if (cal.height_cm === cm) return;
-    await tryApi("/api/spine_cal", { ...cal, height_cm: cm });
-  }
-  window.FlowMark = (k, on) => markFlow(k, on);
-  function markFlow(k, on) {
-    const a = document.querySelector(`#flow a[data-v="${k}"]`); if (a) a.classList.toggle("done", !!on);
-  }
 
-  // ---------------- connect ----------------
-  $("addr").value = load("wl.addr", "192.168.4.1");
+  // ---------------- 4 · all participants (data/participants.xlsx) ----------------
+  let PP = null, ppOpen = null;
+  const ppRow = (id) => PP && PP.items.find((p) => p.subject === id);
+  async function loadParticipants() {
+    const j = await api("/api/participants").catch(() => null);
+    if (!j) return;
+    PP = j;
+    renderParticipants();
+  }
+  function setSubject(id) {
+    if (S && S.rec) { toast("Stop the recording first", true); return; }
+    $("subject").value = id;
+    $("subject").dispatchEvent(new Event("change"));       // folder, form, trial number, file list follow
+  }
+  function renderParticipants() {
+    if (!PP) return;
+    const cur = who().subject, q = $("ppSearch").value.trim().toLowerCase();
+    const list = PP.items.filter((p) => !q || [p.subject, p.name, p.group, p.sex, p.age, p.tasks.join(" ")].join(" ").toLowerCase().includes(q));
+    $("ppCount").textContent = String(PP.items.filter((p) => !p.unregistered).length);
+    $("ppCount").className = "pill" + (PP.items.length ? " ok" : "");
+    if (PP.error) { $("ppList").innerHTML = `<p class="cap warn">${esc(PP.error)}</p>`; return; }
+    if (!list.length) { $("ppList").innerHTML = `<div class="empty">${PP.items.length ? "No match." : "No participants yet: fill the form below and press Save participant."}</div>`; return; }
+    const num = (v, d = 0) => (v === "" || v == null || isNaN(+v) ? "—" : (+v).toFixed(d));
+    const rows = list.map((p) => {
+      const on = p.subject === cur, open = p.subject === ppOpen;
+      const recs = open ? `<tr class="pp-recs"><td colspan="10">${p.recent.length ? p.recent.map((r) =>
+        `<a class="pp-rec" href="/review?rel=${encodeURIComponent(r.rel)}" title="Open in Data review">` +
+        `<span class="mono">${esc(r.date)}</span> ${esc(taskName(r.task))} · trial ${String(r.trial).padStart(2, "0")}</a>`).join("") :
+        '<span class="hint">No recordings yet.</span>'}</td></tr>` : "";
+      return `<tr class="pp-row${on ? " on" : ""}" data-id="${esc(p.subject)}">` +
+        `<td><b>${esc(p.subject)}</b>${on ? ' <span class="pill ok">selected</span>' : ""}${p.unregistered ? ' <span class="pill warn" title="Has recordings but no participant information">no info</span>' : ""}</td>` +
+        `<td class="pp-name">${esc(p.name || "")}</td><td>${num(p.age)}</td><td>${esc(p.sex || "—")}</td><td>${num(p.height_cm, 1)}</td><td>${num(p.weight_kg, 1)}</td>` +
+        `<td>${esc(p.group || "—")}</td><td class="mono">${esc(p.last_seen || "—")}</td>` +
+        `<td><button class="btn small ghost pp-tg" type="button" title="Show the recordings">${p.recordings} ${open ? "▴" : "▾"}</button></td>` +
+        `<td>${on ? "" : '<button class="btn small pp-sel" type="button">Select</button>'}</td></tr>` + recs;
+    }).join("");
+    $("ppList").innerHTML = `<table class="pp-table"><thead><tr><th>Subject ID</th><th>Name</th><th>Age</th><th>Sex</th><th>Height cm</th><th>Weight kg</th>` +
+      `<th>Group</th><th>Last session</th><th>Recordings</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
+    for (const tr of $("ppList").querySelectorAll(".pp-row")) {
+      const id = tr.dataset.id;
+      tr.querySelector(".pp-tg").onclick = (e) => { e.stopPropagation(); ppOpen = ppOpen === id ? null : id; renderParticipants(); };
+      const sel = tr.querySelector(".pp-sel");
+      if (sel) sel.onclick = (e) => { e.stopPropagation(); setSubject(id); toast(`${id} selected: recordings go to data/${dateId(who().date)}/${id}/`); };
+      tr.ondblclick = () => setSubject(id);
+    }
+    $("ppFoot").textContent = `Select a participant to record them: it sets the Subject ID (step 3) and fills the form below. ` +
+      `Next free ID: ${PP.next_id} · ${PP.file}`;
+  }
+  const taskName = (k) => (k === "jigcal" ? "Six-face jig calibration" : k === "static" ? "Static (quiet standing)" : (TASKS.find((t) => t.key === k) || {}).name || k);
+  $("ppSearch").addEventListener("input", renderParticipants);
+  $("btnPpRefresh").onclick = loadParticipants;
+  $("btnPpExcel").onclick = () => tryApi("/api/open_participants", {});
+  $("btnPpNew").onclick = async () => {
+    await loadParticipants();
+    if (!PP) return;
+    setSubject(PP.next_id);
+    toast(`New participant ${PP.next_id}: fill the form and press Save participant`);
+    setTimeout(() => $("pi_name").focus(), 300);
+  };
+
+  // ---------------- 1 · connect ----------------
+  $("addr").value = LS.get("addr", "192.168.4.1");
   async function pollBoards() {
     const j = await api("/api/boards").catch(() => null);
     if (!j) return;
@@ -144,306 +347,886 @@
       : `<option value="">no serial port</option>`;
     if (was && [...sel.options].some((o) => o.value === was)) sel.value = was;
   }
-  setInterval(() => { if (document.body.dataset.view === "connect") pollBoards(); }, 2000);
+  setInterval(() => { if (ROUTE === "connect") pollBoards(); }, 2000);
   async function connect(kind, addr) {
-    if (kind === "wifi") { $("addr").value = addr; save("wl.addr", addr); }
+    if (kind === "wifi") { $("addr").value = addr; LS.set("addr", addr); }
     if (await tryApi("/api/connect", { kind, addr })) toast(`Connecting to ${addr}…`);
   }
   $("connWifi").onclick = () => connect("wifi", $("addr").value.trim());
   $("addr").addEventListener("keydown", (e) => { if (e.key === "Enter") $("connWifi").click(); });
   $("connUsb").onclick = () => connect("usb", $("usbPort").value);
   $("disconnect").onclick = () => tryApi("/api/disconnect", {});
-  $("cmdRestart").onclick = () => tryApi("/api/command", { cmd: "r" }).then((j) => j && toast("Restarting the IMUs (a few seconds)…"));
   $("cmdStatus").onclick = () => tryApi("/api/command", { cmd: "s" });
   $("optFill").onchange = () => tryApi("/api/settings", { auto_fill: $("optFill").checked });
   $("optAuto").onchange = () => tryApi("/api/settings", { auto_connect: $("optAuto").checked });
+  $("optExtras").onchange = () => tryApi("/api/settings", { record_extras: $("optExtras").checked });
+  // ---------------- hardware reset (firmware 2.1: #L #M #P #T, bridge 'Z') ----------------
+  async function hwReset(what, target, label) {
+    if (what === "all" && !confirm("Reset all devices?\n\nFrees both I2C buses, then power-cycles both buses: both muxes and all IMUs " +
+      "start again (about 2 s without data). Every IMU's heading restarts, so capture the jig alignment again afterwards.\n" +
+      "The Teensy and the WiFi bridge keep running.")) return;
+    let j = await tryApi("/api/reset", { what, target });
+    if (j && j.need_force) {
+      if (!confirm(`${j.msg}.\n\n${label} anyway?`)) return;
+      j = await tryApi("/api/reset", { what, target, force: true });
+    }
+    if (j && j.ok) toast(`${label}: sent`);
+  }
+  window.hwReset = hwReset;
+  $("rstAuto").onchange = () => tryApi("/api/reset", { what: "auto", on: $("rstAuto").checked });
+  for (const id of ["rstTable", "rstMenuTable"]) $(id).addEventListener("click", (e) => {
+    const b = e.target.closest("[data-rst]"); if (!b || b.disabled) return;
+    hwReset(b.dataset.rst, b.dataset.tgt || "", b.dataset.label);
+  });
+  // top-bar "Hardware reset" menu: the same buttons as the card in step 1, reachable from every step
+  function rstMenu(open) {
+    $("rstMenu").classList.toggle("hidden", !open);
+    $("btnRst").setAttribute("aria-expanded", open ? "true" : "false");
+  }
+  $("btnRst").onclick = (e) => { e.stopPropagation(); rstMenu($("rstMenu").classList.contains("hidden")); };
+  $("rstMenuMore").onclick = () => rstMenu(false);
+  document.addEventListener("click", (e) => { if (!e.target.closest(".rstnav")) rstMenu(false); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") rstMenu(false); });
+  const RST_EV = { pulse: "reset", soft: "soft reset", off: "power off", on: "power on", reboot: "reboot", refused: "refused",
+    recovered: "recovered", stuck: "still stuck" };
+  function renderReset() {
+    const W = (S.conn && S.conn.wires) || {}, conn = S.link && S.link.connected, wifi = S.link && S.link.kind === "wifi";
+    const fw = W.imu_rst != null, okOf = (n) => (S.pods.find((p) => p.name === n) || {}).ok;
+    const btn = (what, tgt, text, label, wired, bad) =>
+      `<button class="btn small ghost${bad ? " bad" : ""}" data-rst="${what}" data-tgt="${tgt}" data-label="${esc(label)}"` +
+      `${conn && wired ? "" : " disabled"} title="${esc(wired ? label : label + ": not wired in the firmware")}">${esc(text)}</button>`;
+    const names = S.pods.length ? S.pods.map((p) => p.name) : ["T1", "T7", "T12", "L3", "L5", "S2"];
+    const ir = W.imu_rst || "", mr = W.mux_rst || "", bp = W.bus_pwr || "";
+    const busDown = (b) => conn && names.filter((n, i) => (i < 3) === (b === "A")).every((n) => !okOf(n));
+    const anyDown = conn && names.some((n) => !okOf(n));
+    const both = (w) => w.includes("1");                         // a "both buses" button needs the wire on at least one
+    const rows = [
+      ["All devices", btn("all", "", "↻ Reset all devices", "Reset all devices", fw, anyDown) +
+        `<span class="nw" title="Frees both I2C buses, then power-cycles both buses (muxes + all IMUs restart). The Teensy and the WiFi bridge keep running.">` +
+        `buses + muxes + IMUs · not Teensy / bridge</span>`],
+      ["IMU", names.map((n, i) => btn("imu", n, n, `Reset ${n}`, true, conn && !okOf(n))).join("") +
+        btn("imu", "all", "All IMUs", "Reset all IMUs", true, false) +
+        `<span class="nw">${fw ? (ir.includes("0") ? `RST wire: ${names.filter((n, i) => ir[i] === "1").join(" ") || "none"} (others soft)` : "RST wires: all") : ""}</span>`],
+      ["I2C bus", ["A", "B"].map((b) => btn("bus", b, `Recover bus ${b}`, `Recover I2C bus ${b} (up to 9 SCL clocks, then START + STOP)`, fw, busDown(b))).join("") +
+        btn("bus", "all", "Both buses", "Recover both I2C buses", fw, false) +
+        `<span class="nw">frees a chip holding SDA low · no wires</span>`],
+      ["Mux", ["A", "B"].map((b, k) => btn("mux", b, `Mux ${b}`, `Reset Mux ${b}`, mr[k] === "1", busDown(b))).join("") +
+        btn("mux", "all", "Both muxes", "Reset both muxes", both(mr), false)],
+      ["Bus power", ["A", "B"].map((b, k) => btn("pwr", b, `Power-cycle bus ${b}`, `Power-cycle bus ${b}`, bp[k] === "1", busDown(b))).join("") +
+        btn("pwr", "all", "Both buses", "Power-cycle both buses", both(bp), false) +
+        `<span class="nw">mux + 3 IMUs, 0.3 s off</span>`],
+      ["Teensy", btn("teensy", "", "Reboot Teensy", "Reboot the Teensy", fw, false)],
+      ["WiFi bridge", btn("bridge", "", "Restart bridge", "Restart the WiFi bridge", wifi, false) + (wifi ? "" : `<span class="nw">WiFi only</span>`)],
+    ];
+    const h = rows.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${v}</td></tr>`).join("");
+    for (const id of ["rstTable", "rstMenuTable"]) if ($(id).dataset.h !== h) { $(id).dataset.h = h; $(id).innerHTML = h; }
+    const down = conn && names.filter((n) => !okOf(n));       // top-bar button: red when an IMU is not running
+    $("btnRst").classList.toggle("bad", !!(down && down.length));
+    $("btnRst").title = down && down.length ? `Hardware reset · not running: ${down.join(" ")}` :
+      "Hardware reset: IMUs, I2C buses, muxes, bus power, Teensy, bridge (from any step)";
+    $("rstAuto").checked = W.auto === "1"; $("rstAuto").disabled = !conn || !fw;
+    const pill = $("rstPill");
+    if (!conn) { pill.textContent = "—"; pill.className = "pill"; }
+    else if (!fw) { pill.textContent = "NEEDS FIRMWARE 2.1"; pill.className = "pill warn"; }
+    else {
+      const n = [...ir].filter((c) => c === "1").length + [...mr].filter((c) => c === "1").length + [...bp].filter((c) => c === "1").length;
+      pill.textContent = `${n} RESET WIRES · AUTO ${W.auto === "1" ? "ON" : "OFF"}`; pill.className = "pill " + (n ? "good" : "warn");
+    }
+    $("rstMenuPill").textContent = pill.textContent; $("rstMenuPill").className = pill.className;
+    const ev = ((S.conn && S.conn.resets) || []).slice().reverse();
+    const lh = ev.length ? ev.map((e) => {
+      const tm = new Date(e.t * 1000).toTimeString().slice(0, 8);
+      const what = { imu: e.target, mux: `Mux ${e.target}`, pwr: `bus ${e.target}`, bus: `I2C bus ${e.target}`, teensy: "Teensy", auto: "automatic resets" }[e.what] || e.what;
+      const tail = (e.event === "refused" ? ` (${e.why})` : e.what === "bus" ? ` (${(e.why || "").replace("clocks:", "").replace(",", " clocks, ")})` : "") +
+        (e.by === "auto" || e.by === "boot" ? ` · ${e.by}` : "");
+      return `<li class="${e.event === "refused" || e.by === "auto" ? "warn" : ""}"><span class="t">${tm}</span>${esc(what)} ${esc(e.what === "auto" ? e.event : RST_EV[e.event] || e.event)}${esc(tail)}</li>`;
+    }).join("") : `<li class="t">none since connecting</li>`;
+    if ($("rstLog").dataset.h !== lh) { $("rstLog").dataset.h = lh; $("rstLog").innerHTML = lh; }
+  }
 
-  function renderLink() {
+  function renderLinkTables() {
     const l = S.link || {}, b = S.board || {}, br = S.bridge, inf = S.info || {};
     const rows = [
       ["link", l.connected ? `${l.kind === "wifi" ? "WiFi" : "USB"} ${l.addr}` : (l.want ? `retrying ${l.want[1]}` : "not connected")],
-      ["", l.note && !l.connected ? l.note : ""],
-      ["frames", `${S.rate_hz.toFixed(1)} Hz at the PC`],
+      ["frames", `${S.rate_hz.toFixed(1)} Hz at the PC (board ${S.expected_hz} Hz)`],
       ["link quality", `${l.drops} drop(s) · ${l.bad_packets} bad packet(s) · ${(l.rx_bytes / 1e6).toFixed(1)} MB`],
     ];
     if (br) rows.push(["bridge", `${br.name} · ${br.mode === "ap" ? "own network" : br.mode === "sim" ? "simulator" : br.ssid} · ${br.ip}`],
-      ["WiFi signal", br.mode === "sta" || br.mode === "sim" ? `${br.rssi} dBm (ch ${br.ch})` : `own network (ch ${br.ch})`],
-      ["bridge errors", `${br.bad} bad from Teensy · ${br.drops} dropped to PC`]);
-    if (inf.fw) rows.push(["firmware", `${inf.fw} ${inf.ver} · ${inf.npods} IMUs · ${Math.round(1e6 / (+inf.frame_us || 10000))} Hz`]);
-    if (b.sd) rows.push(["SD card", b.sd === "ok" ? `OK · ${b.free_mb} MB free · ${b.file}` : b.sd === "off" ? "not built in" : "MISSING (only the PC copy is saved)"]);
-    if (b.i2c_err) rows.push(["Teensy", `I2C errors ${b.i2c_err} · missed frames ${b.missed} · link drops ${b.link_drop} · up ${b.up_s} s`]);
-    if (S.board_age_s > 3) rows.push(["", `no status from the Teensy for ${S.board_age_s} s`]);
-    $("linkTable").innerHTML = rows.filter((r) => r[1]).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join("");
+      ["WiFi signal", +br.rssi ? `${br.rssi} dBm (ch ${br.ch})` : `own network (ch ${br.ch})`]);
+    if (inf.fw) rows.push(["firmware", `${inf.fw} ${inf.ver} · ${inf.npods} IMUs · accel/gyro ${S.extras ? "on" : "off"}`]);
+    if (b.sd) rows.push(["SD card", b.sd === "ok" ? `OK · ${b.free_mb} MB free · ${b.file}` : b.sd === "off" ? "not built in" : "MISSING"]);
+    if (b.i2c_err) rows.push(["Teensy", `I2C errors ${b.i2c_err} · missed frames ${b.missed} · up ${b.up_s} s`]);
+    $("linkTable").innerHTML = rows.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join("");
     $("linkNote").textContent = l.error && !l.connected ? l.error : "";
     $("linkNote").title = $("linkNote").textContent;
-    $("optFill").checked = !!S.settings.auto_fill; $("optAuto").checked = !!S.settings.auto_connect;
-    $("podTable").innerHTML = `<tr><th>IMU</th><th>where</th><th>addr</th><th>Hz</th><th>fresh</th><th></th></tr>` +
+    $("optFill").checked = !!S.settings.auto_fill; $("optAuto").checked = !!S.settings.auto_connect; { const known = "record_extras" in S.settings;   // missing: the server still runs older code (restart it)
+      $("optExtras").checked = known && !!S.settings.record_extras; $("optExtras").disabled = !known;
+      $("optExtras").parentElement.title = known ? "" : "The server runs older code that does not know this option: close the IMU Wireless server window and open IMU Record again."; }
+    const E = S.expected_hz || 100;
+    $("podTable").innerHTML = `<thead><tr><th>IMU</th><th>where</th><th>addr</th><th>Hz</th><th>fresh</th><th></th></tr></thead><tbody>` +
       (S.pods.length ? S.pods.map((p) => {
-        const good = p.ok && (p.hz == null || p.hz > 0.9 * (S.expected_hz || 100));
+        const good = p.ok && (p.hz == null || p.hz > 0.9 * E);
         return `<tr><td><b>${esc(p.name)}</b></td><td>${esc(p.where ? "mux " + p.where[0] + " ch" + p.where.slice(1) : "")}</td><td>${p.addr ? "0x" + esc(p.addr) : ""}</td>
         <td>${p.hz != null ? p.hz.toFixed(1) : "—"}</td><td>${p.fresh_pct != null ? p.fresh_pct.toFixed(0) + " %" : "—"}</td>
-        <td><span class="pill ${good ? "good" : p.ok ? "warn" : "bad"}">${good ? "OK" : p.ok ? "slow" : "NO DATA"}</span></td></tr>`;
-      }).join("") : `<tr><td colspan="6" class="empty">No board.</td></tr>`);
+        <td><span class="st ${good ? "good" : p.ok ? "warn" : "bad"}">${good ? "OK" : p.ok ? "SLOW" : "NO DATA"}</span></td></tr>`;
+      }).join("") : `<tr><td colspan="6">No board.</td></tr>`) + "</tbody>";
   }
 
-  // ---------------- log ----------------
-  function addLog(items) {
-    const el = $("log"), atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
-    for (const it of items) {
-      if (it.text.startsWith("@stat") || it.text.startsWith("# columns")) continue;
-      const d = document.createElement("div");
-      d.className = `ll ${it.level} ${it.src}`;
-      d.textContent = `${new Date(it.t * 1000).toLocaleTimeString()}  ${it.text}`;
-      el.appendChild(d);
-      if (it.level === "warn" && it.src !== "board") toast(it.text, "warn");
+  // ---------------- status tiles, top bar, banners ----------------
+  function tile(id, cls, big, small) {
+    const t = $(id);
+    t.className = "stile " + cls;
+    t.querySelector("b").textContent = big;
+    t.querySelector(".sd").textContent = small;
+  }
+  function renderStatus() {
+    const l = S.link || {}, conn = !!l.connected, br = S.bridge, b = S.board || {}, E = S.expected_hz || 100;
+    $("connDot").className = "dot " + (conn ? (S.rate_hz > 0.9 * E ? "on" : "wait") : l.want ? "wait" : "");
+    $("connText").textContent = conn ? S.port : l.want ? `Reconnecting to ${l.want[1]}…` : "No board";
+    $("connChip").title = $("connText").textContent;
+    const r = br ? +br.rssi : 0;
+    $("rssiChip").classList.toggle("hidden", !(conn && r));
+    if (r) { $("rssiChip").textContent = `WiFi ${r} dBm`; $("rssiChip").className = "chip mono " + (r > -65 ? "good" : r > -78 ? "warn" : "bad"); }
+    $("rateChip").textContent = `${S.rate_hz.toFixed(0)} Hz`;
+    $("rateChip").className = "chip mono " + (!conn ? "" : S.rate_hz > 0.9 * E ? "good" : S.rate_hz > 0.5 * E ? "warn" : "bad");
+    if (!conn) tile("stWifi", l.want ? "bad" : "", l.want ? "No link" : "Not connected", l.want ? `retrying ${l.want[1]}` : "step 1 · Connect");
+    else if (l.kind === "usb") tile("stWifi", "ok", "USB", l.addr);
+    else tile("stWifi", r && r <= -75 ? "warn" : "ok", r ? `${r} dBm` : "OK", br ? `${br.name} · ${br.mode === "ap" ? "own network" : br.ssid}` : l.addr);
+    const C = S.conn || {}, pongOk = C.pong_age_s != null && C.pong_age_s < 5;
+    if (!conn) tile("stLink", "", "—", "Teensy ↔ XIAO");
+    else if (S.rate_hz < 1) tile("stLink", "bad", "No frames", "check Teensy power and TX2 → D7");
+    else if (l.kind === "wifi" && !pongOk && (C.ping_unanswered || 0) >= 2) tile("stLink", "bad", "No commands", "XIAO D6 → Teensy RX2");
+    else tile("stLink", S.rate_hz > 0.9 * E ? "ok live" : "warn", `${S.rate_hz.toFixed(0)} Hz`, `${(S.info && S.info.fw) || "board"} · frame ${b.frame || "—"}`);
+    const okN = S.pods.filter((p) => p.ok).length, bad = S.pods.filter((p) => !p.ok).map((p) => p.name);
+    if (!conn || !S.pods.length) tile("stImu", "", "—", "no data");
+    else tile("stImu", okN === S.pods.length ? "ok" : okN ? "warn" : "bad", `${okN} / ${S.pods.length} OK`, bad.length ? "no data: " + bad.join(" ") : "all streaming");
+    if (!conn || !b.sd) tile("stSd", "", "—", "Teensy SD card");
+    else if (b.sd === "ok") tile("stSd", +b.ovr ? "warn" : "ok", S.rec ? "Recording" : "Ready", S.rec ? (S.rec.sd_file || b.file) : `${b.free_mb} MB free`);
+    else tile("stSd", "bad", "No card", "PC copy only");
+    const bn = [];
+    if (S.stop_pending) bn.push(["warn", "Stop was pressed while the link was down: the board is told to stop as soon as it is back."]);
+    if (!S.rec && b.rec === "1" && conn) bn.push(["warn", "The board is recording without this GUI (left from before).", "Stop board"]);
+    if (S.rec && !conn) bn.push(["bad", "Link lost — the Teensy keeps recording to its SD card. Reconnecting…"]);
+    const st = S.spine_cal_stale || [];                 // IMUs restarted after the participant's spine calibration
+    if (st.join() !== CAL_STALE.join()) { CAL_STALE = st; renderCal(); }
+    // Only read the new calibration here. Re-selecting this page's participant on every revision made two open GUI pages
+    // on different participants take turns forever (each select is a new revision), so the calibration flickered.
+    if (S.spine_cal_rev != null && calRev !== S.spine_cal_rev) { calRev = S.spine_cal_rev; if (calRev > 1) readSpineCal(); }
+    if (st.length) bn.push(["warn", `${st.join(", ")} restarted after the spine calibration: its heading changed. ` +
+      "Redo step 5 (jig alignment, then still hold and forward bend) before recording."]);
+    const html = bn.map(([c, t, x]) => `<div class="banner ${c}">${esc(t)}${x ? `<button class="btn small" data-b="${esc(x)}">${esc(x)}</button>` : ""}</div>`).join("");
+    if ($("banners").dataset.h !== html) {
+      $("banners").innerHTML = html; $("banners").dataset.h = html;
+      for (const x of $("banners").querySelectorAll("[data-b]")) x.onclick = () => tryApi("/api/stop", {});
     }
-    while (el.children.length > 500) el.firstChild.remove();
-    if (atEnd) el.scrollTop = el.scrollHeight;
+    renderLinkTables();
+    renderReset();
+    renderTransport();
+    renderPods();
+    renderJigRec(); renderCalRec();
+    if (window.connRender) window.connRender(S, { api, toast });
   }
-  $("logBoard").onchange = () => $("log").classList.toggle("noboard", !$("logBoard").checked);
 
-  // ---------------- record ----------------
-  let lastToggle = 0;
-  async function refreshTrial() {
-    if (S && S.rec) return;
-    const w = who();
-    const j = await api(`/api/next_trial?date=${encodeURIComponent(w.date)}&subject=${encodeURIComponent(w.subject)}&task=${encodeURIComponent($("task").value)}`).catch(() => null);
-    if (j) { $("trial").value = j.trial; updateWho(); }
+  // ---------------- transport bar ----------------
+  let lastToggle = 0, recT0 = null;
+  const fmtTc = (s) => { const ms = Math.floor(s * 1000) % 1000, t = Math.floor(s); return [Math.floor(t / 3600), Math.floor(t / 60) % 60, t % 60].map((v) => String(v).padStart(2, "0")).join(":") + "." + String(ms).padStart(3, "0"); };
+  function renderTransport() {
+    const r = S.rec, conn = S.link && S.link.connected, st = S.state;
+    const rec = !!r, busy = ["starting", "stopping", "connecting"].includes(st);
+    $("transport").classList.toggle("rec", rec);
+    document.body.classList.toggle("recording", rec || st === "starting" || st === "stopping");
+    $("tpMode").className = "tp-mode " + (rec ? "rec" : busy ? "busy" : conn ? "idle" : "");
+    $("tpMode").querySelector("b").textContent = rec ? "REC" : st === "starting" ? "STARTING" : st === "stopping" ? "SAVING" : conn ? "LIVE" : "OFFLINE";
+    const jig = rec && r.name.includes("_jigcal_");
+    $("tpRec").classList.toggle("on", rec);
+    $("tpRec").disabled = (!conn && !rec) || busy || jig;
+    $("tpRec").title = jig ? "A six-face jig recording runs: stop it in step 2" : "Start / stop recording (Space)";
+    $("tpMark").disabled = !rec;
+    if (rec && recT0 == null) recT0 = performance.now() - r.elapsed * 1000;
+    if (!rec) recT0 = null;
+    $("tpFrames").textContent = String(rec ? r.frames : 0).padStart(6, "0");
+    $("tpMissing").textContent = rec ? r.missing : "—";
+    $("tpMarkers").textContent = rec ? r.markers : "—";
+    $("tpData").textContent = conn ? `${S.rate_hz.toFixed(0)} Hz` + (rec && r.sd_file ? ` · ${r.sd_file}` : "") : "—";
+    for (const id of ["taskSel", "trial", "date", "subject"]) $(id).disabled = rec;
+    const bd = S.board || {};
+    $("stSdLine").textContent = bd.sd === "ok" ? `SD card: ${rec ? "recording " + (r.sd_file || bd.file) : "ready"} · ${bd.free_mb} MB free${+bd.ovr ? ` · ${bd.ovr} overruns` : ""} · missing frames are filled from it after Stop`
+      : bd.sd ? "SD card: none — only the PC copy is saved" : "";
+    updateWho();
   }
+  (function tick() {                              // the time code runs smoothly between status updates
+    $("tpTc").textContent = recT0 != null ? fmtTc((performance.now() - recT0) / 1000) : "00:00:00.000";
+    requestAnimationFrame(tick);
+  })();
   async function toggleRec() {
     const now = Date.now();
     if (now - lastToggle < 1000) return;          // a second press within 1 s is ignored
     lastToggle = now;
-    $("recBtn").disabled = true;
     if (S && S.rec) {
+      if (S.rec.name.includes("_jigcal_")) { toast("A six-face jig recording runs: stop it in step 2", true); return; }
       const j = await tryApi("/api/stop", {});
-      if (j && j.summary) {
-        const s = j.summary;
-        toast(`Saved ${s.name}: ${s.frames} frames, ${s.missing} missing`, s.missing ? "warn" : "ok");
-      }
-      refreshTrial(); refreshRecordings();
+      if (j && j.summary) { const s = j.summary; toast(`Saved ${s.name}: ${s.frames} frames, ${s.missing} missing`, s.missing && !S.settings.auto_fill); }
+      refreshTrial(); loadFiles();
     } else if (S && S.board && S.board.rec === "1") {
       await tryApi("/api/stop", {});
     } else {
       const w = who();
-      const j = await tryApi("/api/start", { ...w, task: $("task").value.trim() || "task", trial: +$("trial").value, note: $("markText").value });
-      if (j) toast(`Recording ${j.name}`, "ok");
+      const t = TASKS.find((x) => x.key === taskKey());
+      const j = await tryApi("/api/start", { ...w, task: taskKey(), task_name: t ? t.name : taskKey(), trial: +$("trial").value || 1, note: $("notes").value });
+      if (j) { toast(`Recording ${j.name}`); loadFiles(); }
     }
-    $("recBtn").disabled = false;
   }
-  $("recBtn").onclick = toggleRec;
+  $("tpRec").onclick = toggleRec;
   async function marker() {
     if (!S || !S.rec) return;
-    const j = await tryApi("/api/marker", { text: $("markText").value });
+    const j = await tryApi("/api/marker", { text: "marker" });
     if (j) toast(`Marker ${j.n}`);
   }
-  $("markBtn").onclick = marker;
-  function renderRec() {
-    const r = S.rec, b = $("recBtn");
-    const stray = !r && S.board && S.board.rec === "1";
-    b.disabled = !(S.link && S.link.connected) && !r;
-    b.className = "btn big " + (r || stray ? "stop" : "start");
-    b.innerHTML = r ? (S.state === "stopping" ? "Stopping…" : "Stop <kbd class='k'>Space</kbd>")
-      : stray ? "Stop board recording" : S.state === "starting" ? "Starting…" : "Start <kbd class='k'>Space</kbd>";
-    $("markBtn").disabled = !r;
-    for (const id of ["task", "trial", "date", "subject"]) $(id).disabled = !!r;
-    if (r) {
-      $("stTime").textContent = r.elapsed.toFixed(1) + " s";
-      $("stFrames").textContent = r.frames;
-      $("stMissing").textContent = r.missing;
-      $("stMissing").className = "sv mono" + (r.missing ? " warnc" : "");
-      $("stMarkers").textContent = r.markers;
-      $("outPath").textContent = "data/" + r.rel + "/";
-    }
-    const bd = S.board || {};
-    $("stSd").textContent = bd.sd === "ok" ? `SD: ${r ? "recording " + (r.sd_file || bd.file) : "ready"} · ${bd.free_mb} MB free${+bd.ovr ? ` · ${bd.ovr} overruns` : ""}`
-      : bd.sd ? "SD: no card — only the PC copy is saved" : "SD: —";
-  }
-  $("recAll").onchange = refreshRecordings;
-  async function refreshRecordings() {
-    const j = await api("/api/recordings").catch(() => null);
-    if (!j) return;
-    const w = who(), d = w.date.replace(/-/g, "").slice(2);
-    const items = $("recAll").checked ? j.items : j.items.filter((r) => r.date === d && r.subject === w.subject);
-    const dump = S && S.dump;
-    $("recList").innerHTML = items.length ? items.slice(0, 60).map((r) => {
-      const filled = r.filled ? (r.filled.still_missing ? `${r.filled.from_sd} filled, ${r.filled.still_missing} still missing` : `gaps filled from SD`) : "";
-      const busy = dump && dump.rel === r.rel;
-      const canFetch = r.sd_file && !r.has_sd;
-      return `<div class="rrow"><div class="rn"><b>${esc(r.name)}</b>
-          <span class="hint">${$("recAll").checked ? esc(r.date + " " + r.subject) + " · " : ""}${r.duration_s != null ? r.duration_s.toFixed(1) + " s" : ""} · ${r.frames} frames</span></div>
-        <div class="rt">${r.missing ? `<span class="pill ${filled && !r.filled.still_missing ? "good" : "warn"}">${r.missing} missing${filled ? " · " + filled : ""}</span>` : `<span class="pill good">complete</span>`}
-          ${r.sd_file ? `<span class="pill">${esc(r.sd_file)}${r.has_sd ? " ✓" : ""}</span>` : `<span class="pill">no SD</span>`}</div>
-        <div class="ra">
-          ${busy ? `<span class="hint">fetching ${Math.round(100 * dump.got / (dump.size || 1))} %</span>` : canFetch ? `<button class="btn small" data-fetch="${esc(r.rel)}" title="Download the SD copy over the link">Fetch SD</button>` : ""}
-          <button class="btn small ghost" data-open="${esc(r.rel)}" title="Open the folder">Folder</button>
-          <a class="btn small ghost" href="/review#${encodeURIComponent(r.rel)}">Review</a></div></div>`;
-    }).join("") : `<div class="empty">No recordings for ${esc(w.date)} · ${esc(w.subject)} yet.</div>`;
-    for (const x of $("recList").querySelectorAll("[data-fetch]")) x.onclick = () => tryApi("/api/fetch_sd", { rel: x.dataset.fetch }).then(() => setTimeout(refreshRecordings, 300));
-    for (const x of $("recList").querySelectorAll("[data-open]")) x.onclick = () => tryApi("/api/open", { rel: x.dataset.open });
-  }
+  $("tpMark").onclick = marker;
 
-  // ---------------- live IMU tiles: 3D board + roll / pitch / yaw ----------------
-  function buildGrid() {
-    const g = $("imuGrid");
-    g.innerHTML = names.map((n) => `<div class="imu" id="imu-${n}"><div class="imuhead"><b>${esc(n)}</b><span class="mono angtxt" id="ang-${n}">—</span><span class="pill" id="st-${n}">—</span></div>
-      <div class="imubody"><canvas class="board"></canvas><canvas class="plot"></canvas></div></div>`).join("") ||
-      `<div class="empty">Connect a board to see its IMUs.</div>`;
+  // ---------------- IMU section: one card per IMU (state, angles, 3D board, plot) ----------------
+  let WIN = LS.get("win", 10), PLOT = LS.get("plot", "ang");
+  const live = {};                                // name -> {q, t[], a[] (rpy deg), acc[], gyr[] (deg/s), el, cube, plot}
+  const zero = {};
+  for (const b of $("winSeg").querySelectorAll("button")) {
+    b.classList.toggle("on", +b.dataset.w === WIN);
+    b.onclick = () => { WIN = +b.dataset.w; LS.set("win", WIN); for (const x of $("winSeg").querySelectorAll("button")) x.classList.toggle("on", x === b); };
+  }
+  for (const b of $("plotSeg").querySelectorAll("button")) {
+    b.classList.toggle("on", b.dataset.p === PLOT);
+    b.onclick = () => { PLOT = b.dataset.p; LS.set("plot", PLOT); for (const x of $("plotSeg").querySelectorAll("button")) x.classList.toggle("on", x === b); };
+  }
+  function buildPods() {
+    const box = $("pods");
+    box.innerHTML = "";
     for (const n of names) {
-      const el = $("imu-" + n);
-      live[n] = { q: null, t: [], a: [], ok: 0, board: el.querySelector(".board"), plot: el.querySelector(".plot") };
+      const el = $("podTpl").content.firstElementChild.cloneNode(true);
+      el.querySelector(".podname").textContent = n;
+      box.appendChild(el);
+      live[n] = { q: null, t: [], a: [], acc: [], gyr: [], el, cube: el.querySelector(".cube"), plot: el.querySelector(".plot") };
     }
+    if (!names.length) box.innerHTML = `<div class="empty">Connect a board to see its IMUs.</div>`;
     sizeCanvases();
   }
   function sizeCanvases() {
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     for (const n of names) {
       const L = live[n]; if (!L) continue;
-      for (const c of [L.board, L.plot]) {
+      for (const c of [L.cube, L.plot]) {
         const w = c.clientWidth, h = c.clientHeight;
         if (w && h && (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr))) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
       }
     }
   }
   window.addEventListener("resize", sizeCanvases);
-  function zeroAll() { for (const n of names) if (live[n] && live[n].q) zero[n] = live[n].q.slice(); toast("Display zeroed (recorded data unchanged)"); }
-  $("zeroBtn").onclick = zeroAll;
+  function zeroAll() { for (const n of names) if (live[n] && live[n].q) zero[n] = live[n].q.slice(); toast("IMU display zeroed (recorded data unchanged)"); }
+  $("btnZero").onclick = zeroAll;
+  $("btnUnzero").onclick = () => { for (const k of Object.keys(zero)) delete zero[k]; toast("IMU display reset"); };
   const disp = (n, q) => (zero[n] ? qmul(qconj(zero[n]), q) : q);
-
+  function renderPods() {
+    const E = S.expected_hz || 100, diag = (S.conn && S.conn.pod_diag) || {};
+    $("sumImu").textContent = S.pods.length ? `${S.pods.filter((p) => p.ok).length}/${S.pods.length} OK · ${S.rate_hz.toFixed(0)} Hz` : "";
+    for (const p of S.pods) {
+      const L = live[p.name]; if (!L) continue;
+      const good = p.ok && (p.hz == null || p.hz > 0.9 * E);
+      L.el.querySelector(".light").className = "light " + (good ? "ok" : p.ok ? "warn" : "bad");
+      L.el.querySelector(".addr").textContent = p.where ? `mux ${p.where[0]} ch${p.where.slice(1)} · 0x${p.addr || "4A"}` : "";
+      const ps = L.el.querySelector(".podstate");
+      ps.textContent = good ? (p.hz != null ? `${p.hz.toFixed(0)} Hz` : "OK") : p.ok ? "SLOW" : ((diag[p.name] && diag[p.name].state) || "no data").toUpperCase();
+      ps.className = "pill podstate " + (good ? "ok" : p.ok ? "warn" : "bad");
+      L.el.querySelector(".fresh").textContent = p.fresh_pct != null ? p.fresh_pct.toFixed(0) + "%" : "—";
+      L.el.classList.toggle("dim", !p.ok);
+    }
+  }
   function onRows(rows) {
     for (const r of rows) {
-      const t = r[0] / 1e6;
-      for (let k = 0; k < names.length; k++) {
+      const t = r[0] / 1e6, n = names.length, ext = r.length >= 3 + 12 * n;
+      for (let k = 0; k < n; k++) {
         const L = live[names[k]]; if (!L) continue;
-        const o = 3 + 6 * k; if (r.length < o + 6) continue;
-        L.ok = r[o];
-        if (!r[o]) continue;
+        const o = 3 + 6 * k; if (r.length < o + 6 || !r[o]) continue;
         L.q = [r[o + 2], r[o + 3], r[o + 4], r[o + 5]];
         L.t.push(t); L.a.push(rpy(disp(names[k], L.q)));
+        if (ext) { const e = 3 + 6 * n + 6 * k; L.acc.push(r.slice(e, e + 3)); L.gyr.push(r.slice(e + 3, e + 6).map((v) => v * D)); }
+        else { L.acc.push(null); L.gyr.push(null); }
       }
+      jigFrame(r, t, ext);
+      if (jigCap) for (const nm of Object.keys(jigCap.samples)) if (live[nm].q) jigCap.samples[nm].push(live[nm].q.slice());   // every frame, like the old FRAME_HOOK
+      onCalSample();
     }
     for (const n of names) {
       const L = live[n]; if (!L || !L.t.length) continue;
-      const cut = L.t[L.t.length - 1] - H;
-      let i = 0; while (i < L.t.length && (L.t[i] < cut || L.t[i] > L.t[L.t.length - 1])) i++;
-      if (i) { L.t.splice(0, i); L.a.splice(0, i); }
+      const cut = L.t[L.t.length - 1] - 30;
+      let i = 0; while (i < L.t.length && L.t[i] < cut) i++;
+      if (i) { L.t.splice(0, i); L.a.splice(0, i); L.acc.splice(0, i); L.gyr.splice(0, i); }
     }
   }
-
-  const BOX = (() => {                           // board 3.0 x 2.0 x 0.4, corners and faces
+  const BOX = (() => {
     const X = 1.5, Y = 1.0, Z = 0.2, v = [];
     for (const x of [-X, X]) for (const y of [-Y, Y]) for (const z of [-Z, Z]) v.push([x, y, z]);
-    const f = [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]];
-    return { v, f, n: [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]] };
+    return { v, f: [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]], n: [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]] };
   })();
-  function project(p, s, cx, cy) {               // view from the front-left, a little above; world Z up
-    const a = -0.6, e = 0.45;
-    const x1 = p[0] * Math.cos(a) - p[1] * Math.sin(a), y1 = p[0] * Math.sin(a) + p[1] * Math.cos(a);
+  function project(p, s, cx, cy) {
+    const a = -0.6, e = 0.45, x1 = p[0] * Math.cos(a) - p[1] * Math.sin(a), y1 = p[0] * Math.sin(a) + p[1] * Math.cos(a);
     return [cx + x1 * s, cy - (p[2] * Math.cos(e) - y1 * Math.sin(e)) * s, y1 * Math.cos(e) + p[2] * Math.sin(e)];
   }
-  function drawBoard(c, q, ok) {
+  function drawCube(c, q) {
     const g = c.getContext("2d"), w = c.width, h = c.height;
     g.clearRect(0, 0, w, h);
-    const s = Math.min(w, h) * 0.24, cx = w / 2, cy = h / 2;
-    if (!q) { g.fillStyle = css("--text-3"); g.font = `${12 * (w / c.clientWidth || 1)}px system-ui`; g.textAlign = "center"; g.fillText(ok ? "…" : "no data", cx, cy); return; }
+    if (!q) return;
+    const s = Math.min(w, h) * 0.24, cx = w / 2, cy = h / 2, k = w / (c.clientWidth || w);
     const P = BOX.v.map((v) => project(rot(q, v), s, cx, cy));
-    const faces = BOX.f.map((f, i) => ({ f, z: f.reduce((a, k) => a + P[k][2], 0) / 4, n: rot(q, BOX.n[i]), top: i === 5 }));
+    const faces = BOX.f.map((f, i) => ({ f, z: f.reduce((a, j) => a + P[j][2], 0) / 4, n: rot(q, BOX.n[i]), top: i === 5 }));
     faces.sort((a, b) => a.z - b.z);
-    const base = css("--accent");
     for (const F of faces) {
       const light = Math.max(0.25, 0.55 + 0.45 * (F.n[2] * 0.8 + F.n[0] * 0.2));
-      g.beginPath(); F.f.forEach((k, i) => (i ? g.lineTo(P[k][0], P[k][1]) : g.moveTo(P[k][0], P[k][1]))); g.closePath();
-      g.globalAlpha = 0.25 + 0.6 * light; g.fillStyle = F.top ? base : css("--text-3"); g.fill();
+      g.beginPath(); F.f.forEach((j, i) => (i ? g.lineTo(P[j][0], P[j][1]) : g.moveTo(P[j][0], P[j][1]))); g.closePath();
+      g.globalAlpha = 0.25 + 0.6 * light; g.fillStyle = F.top ? css("--accent") : css("--text-3"); g.fill();
       g.globalAlpha = 1; g.strokeStyle = css("--border-strong"); g.lineWidth = 1; g.stroke();
     }
     const o = project([0, 0, 0], s, cx, cy);
     [["--roll", [2.2, 0, 0]], ["--pitch", [0, 1.7, 0]], ["--yaw", [0, 0, 1.3]]].forEach(([col, v]) => {
       const p = project(rot(q, v), s, cx, cy);
-      g.strokeStyle = css(col); g.lineWidth = 2 * (w / (c.clientWidth || w)); g.beginPath(); g.moveTo(o[0], o[1]); g.lineTo(p[0], p[1]); g.stroke();
+      g.strokeStyle = css(col); g.lineWidth = 2 * k; g.beginPath(); g.moveTo(o[0], o[1]); g.lineTo(p[0], p[1]); g.stroke();
     });
   }
   function drawPlot(c, L) {
-    const g = c.getContext("2d"), w = c.width, h = c.height;
+    const g = c.getContext("2d"), w = c.width, h = c.height, k = w / (c.clientWidth || w);
     g.clearRect(0, 0, w, h);
-    const k = w / (c.clientWidth || w);
-    g.strokeStyle = css("--border"); g.lineWidth = 1;
-    g.beginPath(); g.moveTo(0, h / 2); g.lineTo(w, h / 2); g.stroke();
-    if (L.t.length < 2) return;
-    let m = 30; for (const a of L.a) for (const v of a) m = Math.max(m, Math.abs(v));
-    m = Math.min(180, Math.ceil(m / 30) * 30);
-    const t1 = L.t[L.t.length - 1], t0 = t1 - H, step = Math.max(1, Math.floor(L.t.length / w * 1.5));
+    g.strokeStyle = css("--border"); g.lineWidth = 1; g.beginPath(); g.moveTo(0, h / 2); g.lineTo(w, h / 2); g.stroke();
+    const src = PLOT === "acc" ? L.acc : PLOT === "gyr" ? L.gyr : L.a;
+    g.fillStyle = css("--text-3"); g.font = `${10 * k}px ui-monospace, Consolas, monospace`;
+    if (L.t.length < 2 || (PLOT !== "ang" && !src.some(Boolean))) {
+      if (PLOT !== "ang") { g.textAlign = "center"; g.fillText("accelerometer / gyroscope stream only during the six-face recording", w / 2, h / 2 - 6 * k); }
+      return;
+    }
+    const t1 = L.t[L.t.length - 1], t0 = t1 - WIN;
+    let i0 = 0; while (i0 < L.t.length && L.t[i0] < t0) i0++;
+    let m = PLOT === "acc" ? 12 : 30;
+    for (let i = i0; i < src.length; i++) if (src[i]) for (const v of src[i]) m = Math.max(m, Math.abs(v));
+    m = PLOT === "ang" ? Math.min(180, Math.ceil(m / 30) * 30) : Math.ceil(m);
+    const step = Math.max(1, Math.floor((L.t.length - i0) / w * 1.5));
     ["--roll", "--pitch", "--yaw"].forEach((col, j) => {
       g.strokeStyle = css(col); g.lineWidth = 1.5 * k; g.beginPath();
-      let prev = null;
-      for (let i = 0; i < L.t.length; i += step) {
-        const x = (L.t[i] - t0) / H * w, y = h / 2 - L.a[i][j] / m * (h / 2 - 2);
-        if (prev !== null && Math.abs(L.a[i][j] - prev) > 180) g.moveTo(x, y); else if (i) g.lineTo(x, y); else g.moveTo(x, y);
-        prev = L.a[i][j];
+      let prev = null, pen = false;
+      for (let i = i0; i < L.t.length; i += step) {
+        const v = src[i] && src[i][j];
+        if (v == null) { pen = false; continue; }
+        const x = (L.t[i] - t0) / WIN * w, y = h / 2 - v / m * (h / 2 - 2);
+        if (pen && !(PLOT === "ang" && Math.abs(v - prev) > 180)) g.lineTo(x, y); else g.moveTo(x, y);
+        pen = true; prev = v;
       }
       g.stroke();
     });
-    g.fillStyle = css("--text-3"); g.font = `${10 * k}px ui-monospace, Consolas, monospace`; g.textAlign = "left";
-    g.fillText(`±${m}°`, 3 * k, 11 * k);
+    g.textAlign = "left";
+    g.fillText(`±${m}${PLOT === "acc" ? " m/s²" : PLOT === "gyr" ? " °/s" : "°"} · ${WIN} s`, 4 * k, 12 * k);
   }
   let frameNo = 0;
   function render() {
     frameNo++;
-    if (document.body.dataset.view === "record" && frameNo % 2 === 0) {
+    const shown = $("foldImu").classList.contains("open") && $("foldImu").closest(".view.on");
+    if (shown && frameNo % 2 === 0) {
       for (const n of names) {
         const L = live[n]; if (!L) continue;
-        const q = L.q ? disp(n, L.q) : null;
-        drawBoard(L.board, q, L.ok);
+        drawCube(L.cube, L.q ? disp(n, L.q) : null);
         drawPlot(L.plot, L);
-        const a = L.a[L.a.length - 1];
-        $("ang-" + n).textContent = a ? a.map((v) => (v >= 0 ? " " : "") + v.toFixed(0).padStart(4)).join(" ") : "—";
+        const a = L.a[L.a.length - 1], m = L.el.querySelectorAll(".metric b");
+        if (a) {
+          m[0].textContent = a[0].toFixed(1) + "°"; m[1].textContent = a[1].toFixed(1) + "°"; m[2].textContent = a[2].toFixed(1) + "°";
+          // pitch near ±90° (board standing upright): roll and yaw are not defined there and jump; grey them out
+          const g = Math.abs(a[1]) > 80;
+          for (const k of [0, 2]) {
+            const mt = m[k].parentElement;
+            if (mt.classList.contains("gimbal") !== g) {
+              mt.classList.toggle("gimbal", g);
+              mt.title = g ? "Pitch is near ±90° (board upright): roll and yaw are not defined there and can jump. The quaternion and the 3D view are fine." : "";
+            }
+          }
+        }
       }
     }
     requestAnimationFrame(render);
   }
   requestAnimationFrame(render);
 
-  // ---------------- status ----------------
-  function renderStatus() {
-    const l = S.link || {};
-    const conn = l.connected, rec = !!S.rec;
-    const E = S.expected_hz || 100;                    // the board's frame rate (from @info)
-    $("connDot").className = "dot " + (conn ? (S.rate_hz > 0.9 * E ? "on" : "wait") : l.want ? "wait" : "");
-    $("connText").textContent = conn ? S.port : l.want ? `Reconnecting to ${l.want[1]}…` : "No board";
-    const br = S.bridge;
-    $("rssiChip").classList.toggle("hidden", !(conn && br && br.rssi && +br.rssi !== 0));
-    if (br && +br.rssi) {
-      const r = +br.rssi;
-      $("rssiChip").textContent = `WiFi ${r} dBm`;
-      $("rssiChip").className = "chip mono " + (r > -65 ? "good" : r > -78 ? "warn" : "bad");
+  // ---------------- event log ----------------
+  for (const b of $("logSeg").querySelectorAll("button")) b.onclick = () => {
+    for (const x of $("logSeg").querySelectorAll("button")) x.classList.toggle("on", x === b);
+    $("log").classList.toggle("onlywarn", b.dataset.l === "warn");
+  };
+  let warnN = 0;
+  function addLog(items) {
+    const el = $("log"), atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
+    for (const it of items) {
+      if (it.text.startsWith("@stat") || it.text.startsWith("# columns") || it.text.startsWith("@pong")) continue;
+      const d = document.createElement("div");                // IMU DAQ log row: time · source · message
+      d.className = "e" + (it.level === "error" ? " error" : it.level === "warn" ? " warn" : "");
+      d.innerHTML = `<span class="t">${new Date(it.t * 1000).toLocaleTimeString()}</span><span class="s"></span><span class="m"></span>`;
+      d.querySelector(".s").textContent = it.src || "";
+      d.querySelector(".m").textContent = it.text;
+      el.appendChild(d);
+      if (it.level === "warn" || it.level === "error") warnN++;
     }
-    $("rateChip").textContent = `${S.rate_hz.toFixed(0)} Hz`;
-    $("rateChip").className = "chip mono " + (!conn ? "" : S.rate_hz > 0.9 * E ? "good" : S.rate_hz > 0.5 * E ? "warn" : "bad");
-    const st = $("stateBadge");
-    st.textContent = rec ? "REC" : (S.state || "—").toUpperCase();
-    st.className = "badge " + (rec ? "rec" : S.state === "idle" ? "idle" : ["connecting", "starting", "stopping"].includes(S.state) ? "busy" : "");
-    // banners
-    const bn = [];
-    if (S.stop_pending) bn.push(["warn", "Stop was pressed while the link was down: the board is told to stop as soon as it is back."]);
-    if (!rec && S.board && S.board.rec === "1" && conn) bn.push(["warn", "The board is recording without this GUI (left from before).", "Stop board"]);
-    if (rec && !conn) bn.push(["bad", "Link lost — the Teensy keeps recording to its SD card. Reconnecting…"]);
-    if (conn && S.board && S.board.sd === "missing") bn.push(["warn", "No SD card in the Teensy: recordings exist only as the WiFi copy."]);
-    const bad = S.pods.filter((p) => !p.ok).map((p) => p.name);
-    if (conn && bad.length && S.pods.length) bn.push(["warn", `No data from ${bad.join(", ")}.`, "Restart IMUs"]);
-    const html = bn.map(([c, t, b]) => `<div class="banner ${c}">${esc(t)}${b ? `<button class="btn small" data-b="${esc(b)}">${esc(b)}</button>` : ""}</div>`).join("");
-    if ($("banners").dataset.h !== html) {
-      $("banners").innerHTML = html; $("banners").dataset.h = html;
-      for (const x of $("banners").querySelectorAll("[data-b]")) x.onclick = () => (x.dataset.b === "Stop board" ? tryApi("/api/stop", {}) : $("cmdRestart").click());
-    }
-    for (const n of names) {
-      const p = S.pods.find((x) => x.name === n), el = $("st-" + n); if (!el || !p) continue;
-      el.textContent = p.ok ? (p.hz != null ? p.hz.toFixed(0) + " Hz" : "OK") : "NO DATA";
-      el.className = "pill " + (p.ok ? (p.hz == null || p.hz > 0.9 * (S.expected_hz || 100) ? "good" : "warn") : "bad");
-    }
-    renderLink();
-    renderRec();
-    if (window.connRender) window.connRender(S, { api, toast });
+    while (el.children.length > 600) el.firstChild.remove();
+    if (atEnd) el.scrollTop = el.scrollHeight;
+    $("sumLog").textContent = warnN ? `${warnN} warning(s)` : "";
   }
 
+  // ---------------- saved recordings (right panel) ----------------
+  let FILES = [], openRel = LS.get("openRel", null);
+  async function loadFiles() {
+    const j = await api("/api/sessions").catch(() => null);
+    if (!j) return;
+    FILES = j.sessions || [];
+    renderFiles();
+  }
+  $("btnRefreshFiles").onclick = loadFiles;
+  $("btnOpenData").onclick = () => tryApi("/api/open", {});
+  $("filesSearch").addEventListener("input", renderFiles);
+  const fmtB = (b) => (b > 1e6 ? (b / 1e6).toFixed(1) + " MB" : (b / 1e3).toFixed(0) + " kB");
+  const DESC = { "imu.csv": "frames received over the link", "imu_filled.csv": "imu.csv with gaps filled from the SD copy",
+    "events.csv": "start, stop, markers, link drops", "summary.json": "frames, missing frames, SD file", "session.json": "what, who, when",
+    "spine_cal.json": "static calibration at the time", "jig_alignment.json": "jig alignment of the subject", "jig_calibration.json": "six-face result",
+    "jig_calibration.csv": "six-face result (table)", "session_info.json": "session information", "participant.json": "participant information" };
+  function renderFiles() {
+    const q = $("filesSearch").value.trim().toLowerCase();
+    const list = FILES.filter((s) => !q || `${s.rel} ${s.subject} ${s.task} ${s.notes}`.toLowerCase().includes(q));
+    $("filesCount").textContent = FILES.length ? String(list.length) : "";
+    const dump = S && S.dump, box = $("sessions");
+    box.innerHTML = list.length ? "" : `<div class="empty">${FILES.length ? "No match." : "No recordings yet."}</div>`;
+    let grp = "";
+    for (const s of list.slice(0, 120)) {
+      const g = `${s.date} · ${s.subject}`;
+      if (g !== grp) { grp = g; const h = document.createElement("div"); h.className = "sessgroup"; h.textContent = g; box.appendChild(h); }
+      const el = document.createElement("div");
+      el.className = "sess2" + (s.rel === openRel ? " open" : "");
+      const tk = TASKS.find((x) => x.key === s.task);
+      const title = s.task === "jigcal" ? "Six-face jig calibration" : tk ? tk.name : s.task;
+      const tag = s.missing ? (s.filled ? `<span class="pill ok tag">SD filled</span>` : `<span class="pill warn tag">${s.missing} missing</span>`) : `<span class="pill ok tag">complete</span>`;
+      const fetching = dump && dump.rel === s.rel;
+      const hasFilled = s.files.some((x) => x.name === "imu_filled.csv");
+      el.innerHTML = `<div class="sh"><span class="who">${esc(title)} · trial ${String(s.trial_n).padStart(2, "0")}</span>${tag}` +
+        `<span class="meta">${esc((s.started || "").slice(11, 16))} · ${s.duration_s ?? 0} s · ${(s.frames ?? 0).toLocaleString()} frames · ${fmtB(s.bytes)}</span></div>` +
+        `<div class="fl">${s.files.map((f) => `<div class="f${f.name === (hasFilled ? "imu_filled.csv" : "imu.csv") ? " main" : ""}">` +
+          `<span class="nm">${esc(f.name)}</span><span class="sz">${fmtB(f.bytes)}</span><span class="ds">${esc(DESC[f.name] || (f.name.startsWith("sd_") ? "the Teensy's SD copy" : ""))}</span></div>`).join("")}` +
+        `<div class="acts">${fetching ? `<span class="hint">fetching SD ${Math.round(100 * dump.got / (dump.size || 1))} %</span>` :
+          s.sd_file && !s.files.some((f) => f.name.startsWith("sd_")) ? `<button class="btn small" data-fetch="1">Fetch SD copy</button>` : ""}` +
+        `<button class="btn small ghost" data-open="1">Open folder</button><a class="btn small ghost" href="/review">Review</a></div></div>`;
+      el.querySelector(".sh").onclick = () => { openRel = el.classList.toggle("open") ? s.rel : null; LS.set("openRel", openRel); };
+      const fb = el.querySelector("[data-fetch]"); if (fb) fb.onclick = () => tryApi("/api/fetch_sd", { rel: s.rel }).then(() => setTimeout(loadFiles, 300));
+      el.querySelector("[data-open]").onclick = () => tryApi("/api/open", { rel: s.rel });
+      box.appendChild(el);
+    }
+    $("filesFoot").textContent = S ? `data folder: ${S.data_dir}` : "";
+  }
+
+  // ---------------- 5a · jig alignment (per participant) ----------------
+  let jigCap = null, jigSecs = LS.get("jigSecs", 5);
+  for (const b of $("jigSecs").querySelectorAll("button")) {
+    b.classList.toggle("on", +b.dataset.s === jigSecs);
+    b.onclick = () => { jigSecs = +b.dataset.s; LS.set("jigSecs", jigSecs); for (const x of $("jigSecs").querySelectorAll("button")) x.classList.toggle("on", x === b); };
+  }
+  function jigRefOptions() {
+    const sel = $("jigRef"), key = names.join(",");
+    if (sel.dataset.key === key) return;
+    const want = sel.value || LS.get("jigRef", "");
+    sel.dataset.key = key;
+    sel.innerHTML = names.map((n) => `<option>${esc(n)}</option>`).join("");
+    if (names.includes(want)) sel.value = want;
+  }
+  $("jigRef").onchange = () => LS.set("jigRef", $("jigRef").value);
+  $("btnJigCap").onclick = () => {
+    if (jigCap) return;
+    const ok = names.filter((n) => S && S.pods.find((p) => p.name === n && p.ok));
+    if (!ok.length) { toast("No live IMU data", true); return; }
+    jigCap = { t0: performance.now(), secs: jigSecs, samples: Object.fromEntries(ok.map((n) => [n, []])) };
+    $("jigProg").classList.remove("hidden"); $("btnJigCap").disabled = true;
+    const tick = () => {
+      if (!jigCap) return;
+      const f = (performance.now() - jigCap.t0) / 1000 / jigCap.secs;
+      $("jigBar").style.width = `${Math.min(100, f * 100).toFixed(0)}%`;
+      $("jigLeft").textContent = `Keep the jig still… ${Math.max(0, jigCap.secs * (1 - f)).toFixed(1)} s`;
+      if (f >= 1) finishJig(); else setTimeout(tick, 100);
+    };
+    tick();
+  };
+  async function finishJig() {
+    const c = jigCap; jigCap = null;
+    $("jigProg").classList.add("hidden"); $("btnJigCap").disabled = false;
+    const ns = Object.keys(c.samples).filter((n) => c.samples[n].length >= 10);
+    if (!ns.length) { toast("No IMU samples during the capture", true); return; }
+    const ref = ns.includes($("jigRef").value) ? $("jigRef").value : ns[0];
+    const out = { when: new Date().toISOString(), seconds: c.secs, reference: ref, quat_mode: "game",
+      note: "q_mean = average quaternion (w, x, y, z) of each IMU while all sit in the jig with the same orientation. " +
+        "q_world_offset = q_imu * conj(q_ref): rotation from the reference IMU's world frame to this IMU's; heading_to_ref_deg is its yaw.", imus: {} };
+    const qr = qmean(c.samples[ref]);
+    for (const n of ns) {
+      const qs = c.samples[n], q = qmean(qs);
+      const dev = Math.max(...qs.map((x) => { const d = qmul(qconj(q), x); return 2 * Math.acos(Math.min(1, Math.abs(d[0]))) * D; }));
+      const off = qpos(qnorm(qmul(q, qconj(qr)))), rel = qmul(qconj(qr), q), e = rpy(q);
+      out.imus[n] = { samples: qs.length, q_mean: q.map((v) => +v.toFixed(6)), roll_deg: +e[0].toFixed(2), pitch_deg: +e[1].toFixed(2), yaw_deg: +e[2].toFixed(2),
+        still_max_deg: +dev.toFixed(2), gyro_rms_dps: null, angle_to_ref_deg: +(2 * Math.acos(Math.min(1, Math.abs(rel[0]))) * D).toFixed(2),
+        tilt_to_ref_deg: +angDeg(upInSensor(q), upInSensor(qr)).toFixed(2), heading_to_ref_deg: +rpy(off)[2].toFixed(2), q_world_offset: off.map((v) => +v.toFixed(6)) };
+    }
+    out.ok = ns.every((n) => out.imus[n].still_max_deg < 1.5 && out.imus[n].tilt_to_ref_deg < 3);
+    renderJig(out);
+    const w = who();
+    if (await tryApi("/api/info", { ...w, kind: "jig_alignment", data: out })) {
+      JIG = out;                                    // the next still hold uses this alignment
+      toast(`Jig alignment saved (${ns.length} IMUs) · data/${dateId(w.date)}/${w.subject}/jig_alignment.json`, !out.ok);
+      markFlow("cal-jig", true);
+    }
+  }
+  function jigPill(o) {
+    const p = $("jigPill");
+    p.textContent = !o ? "NOT DONE" : o.ok ? "OK " + new Date(o.when).toTimeString().slice(0, 5) : "CHECK";
+    p.className = "pill " + (!o ? "" : o.ok ? "ok" : "warn");
+  }
+  function renderJig(o) {
+    jigPill(o);
+    const lvl = (v, ok, warn) => (v == null ? "" : v < ok ? "good" : v < warn ? "warn" : "bad");
+    const rows = Object.entries(o.imus || {}).map(([n, r]) => `<tr><td><b>${esc(n)}</b>${n === o.reference ? ' <span class="hint">ref</span>' : ""}</td>` +
+      `<td class="mono">${r.q_mean.map((v) => v.toFixed(4)).join(", ")}</td>` +
+      `<td class="mono">${r.roll_deg.toFixed(1)} / ${r.pitch_deg.toFixed(1)} / ${r.yaw_deg.toFixed(1)}</td>` +
+      `<td class="mono ${lvl(r.tilt_to_ref_deg, 2, 5)}">${r.tilt_to_ref_deg.toFixed(2)}°</td>` +
+      `<td class="mono">${r.heading_to_ref_deg.toFixed(1)}°</td>` +
+      `<td class="mono ${lvl(r.still_max_deg, 0.5, 1.5)}">${r.still_max_deg.toFixed(2)}°</td></tr>`).join("");
+    $("jigRes").innerHTML = `<table><thead><tr><th>IMU</th><th>q mean (w, x, y, z)</th><th>roll / pitch / yaw</th>` +
+      `<th title="Angle between the two IMUs' gravity directions: should be ~0 in the jig">tilt vs ref</th>` +
+      `<th title="Heading offset of this IMU's world frame (game RV: set at IMU start)">heading vs ref</th>` +
+      `<th title="Largest deviation from the mean during the capture">moved</th></tr></thead><tbody>${rows}</tbody></table>` +
+      `<p class="cap">${new Date(o.when).toLocaleString()} · game rotation vector · ${o.seconds} s` +
+      (o.ok ? "" : ' · <span class="warn">tilt ≥ 3° or the jig moved: check the boards sit flat, capture again</span>') + "</p>";
+  }
+
+  // ---------------- 5b / 5c · still hold and forward bend (same maths as the Spine view) ----------------
+  // cal = {q0: {imu: quaternion}, B: body axes quaternion, map: {segment: imu}, when, height_cm}; the server keeps it
+  let CAL = null, capture = null, calSecs = LS.get("calSecs", 5);
+  for (const b of $("calSecs").querySelectorAll("button")) {
+    b.classList.toggle("on", +b.dataset.s === calSecs);
+    b.onclick = () => { calSecs = +b.dataset.s; LS.set("calSecs", calSecs); for (const x of $("calSecs").querySelectorAll("button")) x.classList.toggle("on", x === b); };
+  }
+  // The calibration belongs to the participant (data/<date>/<subject>/spine_cal.json): tell the server whose it is.
+  // Jig alignment (5a) puts every IMU into the reference IMU's world frame: q_aligned = conj(offset) * q.
+  let JIG = null, CAL_STALE = [], calRev = null;
+  window.addEventListener("hashchange", () => { if (location.hash === "#cal") loadCalSources(); });
+  const alignQ = (al, n, q) => (al && al[n] ? qmul(qconj(al[n]), q) : q);
+  async function loadSpineCal() {
+    const w = who();
+    const j = await api("/api/spine_cal/select", { date: w.date, subject: w.subject }).catch(() => null);
+    if (!j) return;
+    CAL = j.cal || {}; CAL_STALE = j.stale || [];
+    renderCal(); loadCalSources();
+  }
+  async function readSpineCal() {                   // the active calibration, without changing whose it is
+    const j = await api("/api/spine_cal").catch(() => null);
+    if (!j) return;
+    CAL = j.cal || {}; CAL_STALE = j.stale || [];
+    renderCal();
+  }
+  async function saveSpineCal(patch) {
+    const base = (await api("/api/spine_cal").catch(() => ({ cal: {} }))).cal || {};
+    const j = await tryApi("/api/spine_cal", { ...base, ...patch });
+    if (j) {
+      CAL = j.cal; renderCal();
+      if (fr.contentWindow && fr.dataset.on === "1") fr.contentWindow.postMessage({ type: "spinecal", cal: CAL }, location.origin);
+    }
+  }
+  function calMap() {                              // segment -> IMU: the saved one, else IMUs named after their segment
+    const out = {};
+    for (const n of names) out[n] = n;
+    for (const [seg, imu] of Object.entries((CAL && CAL.map) || {})) if (imu && names.includes(imu)) out[seg] = imu;
+    return out;
+  }
+  function renderCal() {
+    const c = CAL || {}, stale = CAL_STALE.length > 0;
+    const still = !!(c.q0 && Object.keys(c.q0).length) && !stale, bend = still && !!c.B;
+    const src = c.source || {}, short = (rel) => (rel || "").split("/").pop().replace(/^.*?_(\w+_trial\d+)$/, "$1");
+    $("calPill").textContent = stale ? "REDO" : still ? "OK " + (src.still ? short(src.still) : c.when ? new Date(c.when).toTimeString().slice(0, 5) : "") : "NOT DONE";
+    $("calPill").className = "pill " + (stale ? "bad" : still ? "ok" : "");
+    $("bendPill").textContent = stale ? "REDO" : bend ? "OK" + (src.bend ? " " + short(src.bend) : "") : still ? "TO DO" : "NOT DONE";
+    $("bendPill").className = "pill " + (stale ? "bad" : bend ? "ok" : still ? "warn" : "");
+    $("btnBend").disabled = !still || !!capture; $("btnBendRec").disabled = !still || !$("calSrcBend").value;
+    $("calStale").classList.toggle("hidden", !stale);
+    if (stale) $("calStale").innerHTML = `<b>${esc(CAL_STALE.join(", "))} restarted after this calibration</b>: its heading changed, so ` +
+      `the spine view is wrong. Capture the jig alignment again (5a), then redo the still hold and forward bend.`;
+    $("calAlign").textContent = !c.q0 ? "" : c.align ? `Headings aligned with the jig alignment of ${c.align_when ? new Date(c.align_when).toLocaleTimeString() : "?"}.`
+      : "No jig alignment was used: the IMUs' headings are not aligned (do 5a first, then the still hold).";
+    $("calAlign").className = "cap " + (c.q0 && !c.align ? "warn" : "");
+    markFlow("cal-still", still); markFlow("cal-bend", bend);
+    const h = $("spineHint");
+    h.textContent = stale ? "recalibrate: IMU restarted" : bend ? "calibrated" : still ? "forward bend missing" : "not calibrated";
+    h.className = "hint " + (bend ? "" : "warn");
+  }
+  // 5b / 5c from saved recordings (the default): the participant's Static and flexion trials
+  async function loadCalSources() {
+    const j = await api("/api/spine_cal/sources").catch(() => null);
+    if (!j) return;
+    for (const [kind, id] of [["still", "calSrcStill"], ["bend", "calSrcBend"]]) {
+      const sel = $(id), keep = sel.value;
+      sel.innerHTML = j[kind].length ? j[kind].map((r) => `<option value="${esc(r.rel)}">${esc(r.name)} · ${esc(r.when)}</option>`).join("")
+        : `<option value="">${kind === "still" ? "no Static (quiet standing) trial yet: press Record" : "no Upper Body Flexion trial yet: press Record"}</option>`;
+      if ([...sel.options].some((o) => o.value === keep)) sel.value = keep;
+    }
+    $("btnCalRec").disabled = !$("calSrcStill").value;
+    renderCal();
+  }
+  async function calFromRec(kind) {
+    const rel = $(kind === "still" ? "calSrcStill" : "calSrcBend").value;
+    if (!rel) return;
+    const out = $(kind === "still" ? "calRes" : "bendRes");
+    out.innerHTML = '<span class="hint">Computing…</span>';
+    const j = await tryApi("/api/spine_cal/from_recording", { kind, rel });
+    if (!j) { out.innerHTML = ""; return; }
+    CAL = j.cal; CAL_STALE = j.stale || []; renderCal();
+    if (fr.contentWindow && fr.dataset.on === "1") fr.contentWindow.postMessage({ type: "spinecal", cal: CAL }, location.origin);
+    const r = j.result;
+    out.innerHTML = kind === "still"
+      ? `<span class="good">Neutral from ${esc(rel.split("/").pop())} (${Object.keys(r.q0).length} IMUs, stillest 3 s at ${r.window_s[0]}–${r.window_s[1]} s, moved ${r.moved_deg}°).</span>`
+      : `<span class="${r.twist_deg > 25 ? "warn" : "good"}">Body axes from ${esc(rel.split("/").pop())} · peak bend ${r.peak_deg.toFixed(0)}°` +
+        (r.twist_deg > 25 ? ` · ${r.twist_deg.toFixed(0)}° of twist in the bend: use a straighter trial if angles look mixed` : "") + "</span>";
+    if (kind === "still") $("bendRes").innerHTML = "";
+  }
+  // 5b / 5c recorded right here: a Static or Upper Body Flexion trial of this participant (same files as step 6),
+  // then selected and used as soon as it stops
+  const CALREC = { still: { btn: "btnCalRecNew", task: "static", name: "Static (quiet standing)", sel: "calSrcStill" },
+    bend: { btn: "btnBendRecNew", task: "flexion", name: "Upper Body Flexion", sel: "calSrcBend" } };
+  const calRecKind = () => S && S.rec ? Object.keys(CALREC).find((k) => S.rec.name.includes(`_${CALREC[k].task}_trial`)) : null;
+  async function calRecord(kind) {
+    const c = CALREC[kind];
+    if (calRecKind() === kind) {                              // stop, then use the new trial
+      const j = await tryApi("/api/stop", {});
+      const rel = j && j.summary && j.summary.rel;
+      if (!rel) return;
+      toast(`Saved ${j.summary.name || rel.split("/").pop()}: ${j.summary.frames} frames`);
+      loadFiles(); await loadCalSources();
+      const sel = $(c.sel);
+      if ([...sel.options].some((o) => o.value === rel)) { sel.value = rel; await calFromRec(kind); }
+      return;
+    }
+    if (S && S.rec) { toast(`Stop the running recording (${S.rec.name}) first`, true); return; }
+    if (!(S && S.link && S.link.connected) || S.state !== "idle") { toast("No board connected (step 1)", true); return; }
+    const w = who();
+    const tr = await api(`/api/next_trial?date=${encodeURIComponent(w.date)}&subject=${encodeURIComponent(w.subject)}&task=${c.task}`).catch(() => ({ trial: 1 }));
+    const j = await tryApi("/api/start", { ...w, task: c.task, task_name: c.name, trial: tr.trial });
+    if (j) toast(kind === "still" ? `Recording ${j.name}: stand still, then Stop` : `Recording ${j.name}: bend forward slowly and come back up, then Stop`);
+  }
+  function renderCalRec() {
+    const run = calRecKind();
+    for (const [k, c] of Object.entries(CALREC)) {
+      const b = $(c.btn), mine = run === k;
+      b.textContent = mine ? `■ Stop · ${S.rec.elapsed.toFixed(0)} s` : "● Record";
+      b.classList.toggle("stop", mine);
+      b.disabled = !mine && (!!(S && S.rec) || !(S && S.link && S.link.connected) || S.state !== "idle");
+    }
+  }
+  $("btnCalRecNew").onclick = () => calRecord("still");
+  $("btnBendRecNew").onclick = () => calRecord("bend");
+  $("btnCalRec").onclick = () => calFromRec("still");
+  $("btnBendRec").onclick = () => calFromRec("bend");
+  $("calSrcStill").onchange = () => { $("btnCalRec").disabled = !$("calSrcStill").value; };
+  $("calSrcBend").onchange = renderCal;
+  function startCapture(kind, secs) {
+    if (capture) return;
+    if (kind === "bend" && !(CAL && CAL.q0)) { toast("Do the still hold first", true); return; }
+    const ns = names.filter((n) => live[n] && live[n].q && S.pods.find((p) => p.name === n && p.ok));
+    if (ns.length < 2) { toast("Fewer than 2 IMUs send data: check step 1", true); return; }
+    // still hold: align with the current jig alignment (saved with it); bend: with the one the still hold used
+    const al = kind === "still" ? (JIG && JIG.imus ? Object.fromEntries(Object.entries(JIG.imus).map(([n, v]) => [n, v.q_world_offset])) : null) : CAL.align;
+    capture = { kind, t0: performance.now(), secs, al, samples: Object.fromEntries(ns.map((n) => [n, []])) };
+    $(kind === "still" ? "btnCal" : "btnBend").disabled = true;
+    $(kind === "still" ? "calProg" : "bendProg").classList.remove("hidden");
+  }
+  function onCalSample() {
+    if (!capture) return;
+    for (const n of Object.keys(capture.samples)) if (live[n].q) capture.samples[n].push(alignQ(capture.al, n, live[n].q.slice()));
+    const f = (performance.now() - capture.t0) / 1000 / capture.secs;
+    const still = capture.kind === "still";
+    $(still ? "calBar" : "bendBar").style.width = `${Math.min(100, f * 100).toFixed(0)}%`;
+    $(still ? "calLeft" : "bendLeft").textContent = (still ? "Hold still… " : "Bend forward slowly and come back up… ") + Math.max(0, capture.secs * (1 - f)).toFixed(1) + " s";
+    if (f < 1) return;
+    const c = capture; capture = null;
+    $(still ? "calProg" : "bendProg").classList.add("hidden");
+    $("btnCal").disabled = false; $("btnBend").disabled = !(CAL && CAL.q0);
+    if (still) finishStill(c); else finishBend(c);
+  }
+  function finishStill(c) {
+    const q0 = {}, spread = {};
+    for (const [n, list] of Object.entries(c.samples)) {
+      if (list.length < 20) { $("calRes").innerHTML = `<span class="warn">Too few samples from ${esc(n)}; try again.</span>`; return; }
+      q0[n] = qmean(list);
+      spread[n] = Math.max(...list.map((q) => Math.hypot(...rotvec(qmul(q, qconj(q0[n])))) * D));
+    }
+    const worst = Math.max(...Object.values(spread));
+    const rows = Object.entries(spread).map(([n, v]) => `<span class="${v > 3 ? "warn" : "good"}">${esc(n)} ${v.toFixed(1)}°</span>`).join(" · ");
+    if (worst > 3) { $("calRes").innerHTML = `<span class="warn">Moved ${worst.toFixed(1)}° during the hold. Stand still and repeat.</span><br>${rows}`; return; }
+    saveSpineCal({ q0, map: calMap(), when: new Date().toISOString(), B: null, align: c.al || null,
+      align_when: c.al && JIG ? JIG.when : null, source: { still: "live" } });
+    $("calRes").innerHTML = `<span class="good">Neutral captured (${Object.keys(q0).length} IMUs, largest movement ${worst.toFixed(1)}°). Now the forward bend.</span><br>${rows}`;
+    $("bendRes").innerHTML = "";
+  }
+  function finishBend(c) {
+    // world-frame rotation vectors of all segments; their horizontal direction at large angles is the flexion axis
+    let ax = [0, 0, 0], maxDeg = 0;
+    for (const [n, list] of Object.entries(c.samples)) {
+      if (!CAL.q0[n]) continue;
+      for (const q of list) {
+        const r = rotvec(qmul(q, qconj(CAL.q0[n]))), deg = Math.hypot(...r) * D;
+        maxDeg = Math.max(maxDeg, deg);
+        if (deg < 10) continue;
+        ax = ax.map((v, i) => v + r[i]);
+      }
+    }
+    const h = Math.hypot(ax[0], ax[1]);
+    if (maxDeg < 15 || h < 1e-6) { $("bendRes").innerHTML = `<span class="warn">Only ${maxDeg.toFixed(0)}° of bending seen. Bend further (40° or more) and repeat.</span>`; return; }
+    const tilt = Math.atan2(Math.abs(ax[2]), h) * D;
+    const X = [ax[0] / h, ax[1] / h, 0], Z = [0, 0, 1];
+    const Y = [Z[1] * X[2] - Z[2] * X[1], Z[2] * X[0] - Z[0] * X[2], Z[0] * X[1] - Z[1] * X[0]];
+    saveSpineCal({ B: qFromAxes(X, Y, Z), source: { ...((CAL && CAL.source) || {}), bend: "live" } });
+    $("bendRes").innerHTML = `<span class="${tilt > 25 ? "warn" : "good"}">Body axes set · peak bend ${maxDeg.toFixed(0)}°` +
+      (tilt > 25 ? ` · the bend included ${tilt.toFixed(0)}° of twist: repeat it straighter if angles look mixed` : "") + "</span>";
+  }
+  $("btnCal").onclick = () => startCapture("still", calSecs);
+  $("btnBend").onclick = () => startCapture("bend", 6);
+
+  // ---------------- 2 · six-face jig calibration (per board) ----------------
+  const AXES = ["+x", "-x", "+y", "-y", "+z", "-z"];
+  let faceHold = {}, faceWin = [], jigRef = null;
+  function nearestAxis(v) {
+    const n = Math.hypot(...v) || 1, u = v.map((x) => x / n);
+    let best = 0;
+    for (let i = 1; i < 3; i++) if (Math.abs(u[i]) > Math.abs(u[best])) best = i;
+    return [(u[best] > 0 ? "+" : "-") + "xyz"[best], Math.acos(Math.min(1, Math.abs(u[best]))) * D];
+  }
+  function jigRunning() { return !!(S && S.rec && S.rec.name.includes("_jigcal_")); }
+  function jigFrame(r, t, ext) {
+    if (!ext || !jigRunning()) return;
+    const n = names.length, k = names.indexOf(jigRef && names.includes(jigRef) ? jigRef : names[0]);
+    if (k < 0) return;
+    const e = 3 + 6 * n + 6 * k, acc = r.slice(e, e + 3), gyr = r.slice(e + 3, e + 6);
+    faceWin.push([t, Math.hypot(...acc), Math.hypot(...gyr)]);
+    while (faceWin.length && t - faceWin[0][0] > 0.5) faceWin.shift();
+    const still = faceWin.length > 20 && Math.max(...faceWin.map((x) => x[2])) < 0.03 &&
+      (Math.max(...faceWin.map((x) => x[1])) - Math.min(...faceWin.map((x) => x[1]))) < 0.3;
+    const [ax, tilt] = nearestAxis(acc);
+    const f = faceHold[ax] || (faceHold[ax] = { secs: 0, last: null });
+    if (still && tilt < 20 && f.last != null && t - f.last < 0.1) f.secs += t - f.last;
+    f.last = t;
+    faceHold.cur = ax; faceHold.still = still;
+  }
+  function renderJigFaces() {
+    const cur = faceHold.cur, done = AXES.filter((a) => faceHold[a] && faceHold[a].secs >= 15).length;
+    $("jigFaces").innerHTML = `<table><thead><tr><th>face up</th><th>held still</th><th></th></tr></thead><tbody>` +
+      AXES.map((a) => {
+        const f = faceHold[a], s = f ? f.secs : 0;
+        return `<tr><td class="mono"><b>${a}</b>${a === cur ? (faceHold.still ? ' <span class="good">· now, still</span>' : ' <span class="warn">· now, moving</span>') : ""}</td>` +
+          `<td class="mono ${s >= 15 ? "good" : s > 0 ? "warn" : ""}">${s.toFixed(0)} s</td><td>${s >= 15 ? '<span class="st good">✓</span>' : ""}</td></tr>`;
+      }).join("") + `</tbody></table><p class="cap">Face = the axis of ${esc(jigRef || names[0] || "the first IMU")} that points up. ` +
+      `<span class="${done === 6 ? "good" : ""}">${done} of 6 faces done${done === 6 ? ": stop and analyse" : ""}.</span></p>`;
+  }
+  function renderJigRec() {
+    const run = jigRunning(), r = S.rec;
+    $("btnJigRec").textContent = run ? "■ Stop six-face trial" : "● Record six-face trial";
+    $("btnJigRec").classList.toggle("stop", run);
+    $("btnJigRec").disabled = (!run && (S.state !== "idle" || !(S.link && S.link.connected))) || (!!r && !run);
+    $("btnJigAnalyze").disabled = !!r;
+    $("jigRecInfo").textContent = run ? `recording ${r.name} · ${r.elapsed.toFixed(0)} s · hold each face still ≥ 15 s, then turn the jig` :
+      S.extras ? "accelerometer + gyroscope streaming" : "";
+    const up = S.board && +S.board.up_s;
+    $("warmup").textContent = up ? `· board on for ${Math.floor(up / 60)} min${up >= 600 ? " ✓" : ""}` : "";
+    if (run || Object.keys(faceHold).length) renderJigFaces();
+    else if (!$("jigFaces").innerHTML) $("jigFaces").innerHTML = '<p class="cap">Starts with the recording.</p>';
+  }
+  $("btnJigRec").onclick = async () => {
+    if (jigRunning()) {
+      const j = await tryApi("/api/stop", {});
+      if (j && j.summary) { toast(`Saved ${j.summary.name}: ${j.summary.frames} frames. Analysing…`); loadFiles(); setTimeout(analyseJig, 600); }
+      return;
+    }
+    const w = who();
+    faceHold = {}; faceWin = []; jigRef = names.find((n) => S.pods.find((p) => p.name === n && p.ok)) || names[0];
+    const tr = await api(`/api/next_trial?date=${encodeURIComponent(w.date)}&subject=${encodeURIComponent(w.subject)}&task=jigcal`).catch(() => ({ trial: 1 }));
+    const j = await tryApi("/api/start", { ...w, task: "jigcal", task_name: "Six-face jig calibration", trial: tr.trial, extras: true });
+    if (j) toast(`Recording ${j.name}: hold each of the 6 faces still ≥ 15 s`);
+  };
+  async function analyseJig() {
+    const w = who();
+    $("jigCalRes").innerHTML = '<p class="cap">Analysing…</p>';
+    const j = await tryApi("/api/jigcal", { date: w.date, subject: w.subject });
+    if (!j) { $("jigCalRes").innerHTML = '<p class="cap">No result.</p>'; return; }
+    renderJigCal(j);
+  }
+  $("btnJigAnalyze").onclick = analyseJig;
+  function renderJigCal(j) {
+    const o = j && j.result;
+    $("jigCalPill").textContent = !o ? "NOT DONE" : o.ok ? "OK" : "CHECK";
+    $("jigCalPill").className = "pill " + (!o ? "" : o.ok ? "ok" : "warn");
+    markFlow("sensorcal", !!(o && o.ok));
+    if (!o) {
+      $("jigCalRes").innerHTML = j && j.rel ? `<p class="cap">Latest jig recording ${esc(j.rel)} is not analysed yet: press Analyse latest.</p>` : '<p class="cap">No analysis yet.</p>';
+      return;
+    }
+    const f3 = (a, d = 3) => (a ? a.map((v) => (+v).toFixed(d)).join(", ") : "—");
+    const rows = Object.entries(o.imus || {}).map(([n, r]) => {
+      const a = r.accel, g = r.gyro || {};
+      const mt = (o.mounting || {})[n], turned = mt && mt.startsWith("turned");
+      return `<tr><td><b>${esc(n)}</b>${n === o.reference ? ' <span class="hint">ref</span>' : turned ? ` <span class="hint" title="${esc(mt)}">↻ ${esc(mt.replace(/^turned (\d+) deg about (\w).*/, "$1° $2"))}</span>` : ""}</td>` +
+        `<td class="mono">${f3(g.bias_dps)}</td><td class="mono">${a ? f3(a.bias_ms2) : "—"}</td>` +
+        `<td class="mono">${a ? f3(a.scale_error_pct, 2) : "—"}</td><td class="mono">${a ? (+a.misalignment_deg).toFixed(2) + "°" : "—"}</td>` +
+        `<td class="mono">${a ? (+a.residual_rms_ms2).toFixed(4) : "—"}</td></tr>`;
+    }).join("");
+    const pairs = Object.entries(o.pairs || {}).map(([k, v]) => `${esc(k)} ${(+v.angle_deg).toFixed(2)}°`).join(" · ");
+    const age = o.when ? Math.round((Date.now() - new Date(o.when.replace(" ", "T"))) / 86400000) : null;
+    $("jigCalRes").innerHTML = (j.other ? `<p class="cap">Newest result for these boards, from <span class="mono">${esc(j.rel.split("/").slice(0, 2).join("/"))}</span>` +
+      `${age != null ? ` · ${age === 0 ? "today" : age + " day" + (age > 1 ? "s" : "") + " ago"}` : ""}: no need to repeat it per participant.` +
+      `${age > 7 ? ' <span class="warn">Over a week old: record it again.</span>' : ""}</p>` : "") +
+      `<table><thead><tr><th>IMU</th><th>gyro bias °/s</th><th>acc bias m/s²</th><th>scale err %</th><th>axis misalign.</th><th>fit resid.</th></tr></thead>` +
+      `<tbody>${rows}</tbody></table><p class="cap"><span class="${o.ok ? "good" : "warn"}">${o.ok ? "✓ complete" : "! " + esc((o.problems || []).join("; "))}</span>` +
+      ` · faces ${esc((o.poses_found || []).join(" "))}${pairs ? " · sensor-to-sensor: " + pairs : ""} · <span class="mono">${esc(j.rel)}/jig_calibration.json</span> · ${esc(o.when || "")}</p>` +
+      ((o.recordings || []).length > 1 ? `<p class="cap">Faces combined from ${o.recordings.length} recordings of this jig session (last hour): ` +
+        Object.entries(o.faces_from || {}).map(([f, r]) => `<span class="mono">${esc(f)}</span> ${esc(r.replace(/^.*_jigcal_/, ""))}`).join(" · ") +
+        ". Missing faces can be added with another short recording.</p>" : "");
+  }
+
+  // ---------------- spine panel (left, wide screens, Task recording only) ----------------
+  const mq = matchMedia("(min-width: 1500px)"), fr = $("spineFrame");
+  function spineApply() {
+    const want = mq.matches && ROUTE === "record";
+    if (want && fr.dataset.on !== "1") { fr.dataset.on = "1"; fr.src = "/spine?embed=1"; }
+    else if (!want && fr.dataset.on === "1") { fr.dataset.on = "0"; fr.src = "about:blank"; }
+  }
+  mq.addEventListener("change", spineApply);
+  const opt = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } };
+  const put = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } };
+  const send = (o) => { if (fr.dataset.on === "1" && fr.contentWindow) fr.contentWindow.postMessage({ type: "spineopt", ...o }, location.origin); };
+  function syncTools() {
+    const view = opt("spineView", "iso");
+    for (const b of $("spView").querySelectorAll("button")) b.classList.toggle("on", b.dataset.v === view);
+    $("spRibs").checked = opt("showRibs", true); $("spTrail").checked = opt("showTrail", false);
+  }
+  syncTools();
+  for (const b of $("spView").querySelectorAll("button")) b.onclick = () => { put("spineView", b.dataset.v); syncTools(); send({ view: b.dataset.v }); };
+  $("spRibs").onchange = () => { put("showRibs", $("spRibs").checked); send({ ribs: $("spRibs").checked }); };
+  $("spTrail").onchange = () => { put("showTrail", $("spTrail").checked); send({ trail: $("spTrail").checked }); };
+  fr.addEventListener("load", () => send({ view: opt("spineView", "iso") }));
+
+  // ---------------- keys ----------------
+  document.addEventListener("keydown", (e) => {
+    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+    if (e.key === "Escape") { document.activeElement.blur(); $("keysHelp").classList.add("hidden"); return; }
+    if (typing || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (e.code === "Space" && ROUTE === "record") { e.preventDefault(); if (!e.repeat) toggleRec(); }
+    else if (e.key === "m" || e.key === "M") marker();
+    else if (e.key === "z" || e.key === "Z") zeroAll();
+    else if ((e.key === "c" || e.key === "C") && ROUTE === "cal") $("btnCal").click();
+    else if ((e.key === "b" || e.key === "B") && ROUTE === "cal") $("btnBend").click();
+    else if (e.key === "1") $("foldImu").querySelector(".foldhead").click();
+    else if (e.key === "2") $("foldLog").querySelector(".foldhead").click();
+    else if (e.key === "?") $("keysHelp").classList.toggle("hidden");
+  });
+  $("btnKeys").onclick = () => $("keysHelp").classList.toggle("hidden");
+  $("keysHelp").onclick = (e) => { if (e.target === $("keysHelp")) $("keysHelp").classList.add("hidden"); };
+
+  // ---------------- stream ----------------
   let lastDump = null, wasRec = false, lastListT = 0;
   function connectStream() {
     const es = openStream();
@@ -453,14 +1236,14 @@
         const first = !S;
         S = m.s;
         const pods = S.pods.map((p) => p.name);
-        if (pods.join() !== names.join()) { names = pods; buildGrid(); }
+        if (pods.join() !== names.join()) { names = pods; buildPods(); jigRefOptions(); }
+        if (first) route();
         renderStatus();
-        if (first) showView();
         const dj = JSON.stringify(S.last_dump);
-        if (dj !== lastDump) { if (lastDump !== null) refreshRecordings(); lastDump = dj; }
-        if (wasRec && !S.rec) { refreshTrial(); refreshRecordings(); }
+        if (dj !== lastDump) { if (lastDump !== null) loadFiles(); lastDump = dj; }
+        if (wasRec !== !!S.rec) { refreshTrial(); loadFiles(); }
         wasRec = !!S.rec;
-        if (S.dump && document.body.dataset.view === "record" && Date.now() - lastListT > 1500) { lastListT = Date.now(); refreshRecordings(); }
+        if (S.dump && Date.now() - lastListT > 1500) { lastListT = Date.now(); renderFiles(); }
       }
       if (m.f && m.f.length) onRows(m.f);
       if (m.log) addLog(m.log);
@@ -468,22 +1251,11 @@
     es.onerror = () => { $("connDot").className = "dot"; $("connText").textContent = "Server offline (start.bat)"; };
   }
 
-  // ---------------- keys ----------------
-  document.addEventListener("keydown", (e) => {
-    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
-    if (e.key === "Escape") { document.activeElement.blur(); $("keys").classList.add("hidden"); return; }
-    if (typing || e.ctrlKey || e.altKey || e.metaKey) return;
-    if (e.code === "Space") { e.preventDefault(); if (!e.repeat) toggleRec(); }
-    else if (e.key === "m" || e.key === "M") marker();
-    else if (e.key === "z" || e.key === "Z") zeroAll();
-    else if (e.key === "?") $("keys").classList.toggle("hidden");
-    else if (/^[1-5]$/.test(e.key)) location.hash = VIEWS[+e.key - 1];
-  });
-  $("helpBtn").onclick = () => $("keys").classList.toggle("hidden");
-  $("keys").onclick = (e) => { if (e.target === $("keys")) $("keys").classList.add("hidden"); };
-
-  updateWho();
+  FlowNav.mount($("flowNav"), "connect");
+  loadTasks();
   loadInfo();
-  buildGrid();
+  loadSpineCal();
+  loadFiles();
+  buildPods();
   connectStream();
 })();

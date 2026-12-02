@@ -84,8 +84,14 @@ function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch 
 function mapping() { return Object.fromEntries(SENSOR_SEGS.map((s) => [s, $("map" + s) ? $("map" + s).value : ""])); }
 function mappedNames(m = mapping()) { return SENSOR_SEGS.map((s) => m[s]).filter(Boolean); }
 
+// Jig alignment: q_aligned = conj(offset) * q puts every IMU into the reference IMU's world frame (the game rotation
+// vector's heading differs per IMU). cal.align holds the offsets the still hold was taken with; jigAlign the
+// participant's current jig alignment (used by a new live still hold).
+let jigAlign = null, jigWhen = null, stale = [];
+const alignQ = (al, n, q) => (al && al[n] ? qmul(qconj(al[n]), q) : q);
+
 function segment(name) {                     // body-frame rotation from standing, or null
-  const q = live[name];
+  const q = live[name] && alignQ(cal.align, name, live[name]);
   if (!q || !cal.q0 || !cal.q0[name]) return null;
   const g = qmul(q, qconj(cal.q0[name]));    // world-frame rotation since neutral
   const B = cal.B || [1, 0, 0, 0];
@@ -102,7 +108,8 @@ function startCapture(kind, secs) {
   if (missing.length) { setMsg(`No data from ${missing.join(", ")} yet. Check the connection (step 1 · Connect).`, "warn"); return; }
   if (new Set(names).size !== names.length) { setMsg("Each position needs a different sensor.", "warn"); return; }
   if (kind === "flex" && !cal.q0) { setMsg("Capture neutral first.", "warn"); return; }
-  capture = { kind, until: performance.now() + secs * 1000, secs, map: m, samples: Object.fromEntries(names.map((n) => [n, []])) };
+  const al = kind === "neutral" ? jigAlign : cal.align;
+  capture = { kind, until: performance.now() + secs * 1000, secs, map: m, al, samples: Object.fromEntries(names.map((n) => [n, []])) };
   setMsg(kind === "neutral" ? "Hold still…" : "Bend forward slowly and come back up…", "busy");
 }
 
@@ -110,7 +117,7 @@ window.addEventListener("beforeunload", (e) => { if (capture) { e.preventDefault
 
 function onCaptureSample() {
   if (!capture) return;
-  for (const n of Object.keys(capture.samples)) if (live[n]) capture.samples[n].push(live[n].slice());
+  for (const n of Object.keys(capture.samples)) if (live[n]) capture.samples[n].push(alignQ(capture.al, n, live[n].slice()));
   const left = (capture.until - performance.now()) / 1000;
   if (left > 0) { setMsg((capture.kind === "neutral" ? "Hold still… " : "Bend forward and back… ") + left.toFixed(1) + " s", "busy"); return; }
   const c = capture; capture = null;
@@ -127,6 +134,7 @@ function finishNeutral(c) {
   }
   if (Math.max(...spread) > 3) { setMsg(`Subject moved (${Math.max(...spread).toFixed(1)}° during capture). Stand still and repeat.`, "warn"); return; }
   cal.q0 = q0; cal.map = c.map; cal.when = new Date().toISOString();
+  cal.align = c.al || null; cal.align_when = c.al && jigWhen ? jigWhen : null; cal.source = { still: "live" };
   // Keep the previous axis only if it belongs to the same sensors; otherwise fall back to world X.
   if (!cal.B) cal.B = null;
   persist();
@@ -175,7 +183,14 @@ function adoptCal(c) {
 async function syncCal() {
   try {
     const j = await (await fetch("/api/spine_cal", { cache: "no-store" })).json();
-    if (j.ok) { spineRev = j.rev; if (j.cal) adoptCal(j.cal); }
+    if (j.ok) {
+      spineRev = j.rev;
+      const ji = j.jig_alignment && j.jig_alignment.imus;
+      jigAlign = ji ? Object.fromEntries(Object.entries(ji).map(([n, v]) => [n, v.q_world_offset])) : null;
+      jigWhen = j.jig_alignment ? j.jig_alignment.when : null;
+      stale = j.stale || [];
+      adoptCal(j.cal || {});                 // another participant may have no calibration yet
+    }
   } catch { /* server offline: keep the local copy */ }
 }
 
@@ -186,15 +201,17 @@ function neutralOk() {
   const names = mappedNames();
   return names.length >= 2 ? names.every((n) => cal.q0[n]) : Object.keys(cal.q0).length >= 2;
 }
-function isCalibrated() { return neutralOk() && !!cal.B; }
+function isCalibrated() { return neutralOk() && !!cal.B && !stale.length; }
 
 function updateGate() {
-  const still = neutralOk(), bend = still && !!cal.B, ok = still && bend;
+  const still = neutralOk() && !stale.length, bend = still && !!cal.B, ok = still && bend;
   document.documentElement.classList.toggle("uncal", !ok);
   $("calGate").classList.toggle("hidden", ok);
   if (ok) return;
-  $("calGateTitle").textContent = still ? "Forward bend not done" : "Static calibration not done";
-  $("calGateText").textContent = still
+  $("calGateTitle").textContent = stale.length ? `${stale.join(", ")} restarted: recalibrate` : still ? "Forward bend not done" : "Static calibration not done";
+  $("calGateText").textContent = stale.length
+    ? "An IMU restarted after the calibration, so its heading changed and the model would be wrong. Redo the jig alignment, then the still hold and forward bend."
+    : still
     ? "The neutral posture is set, but the body's left–right axis is missing: flexion, side bend and rotation would be mixed."
     : "The spine model is shown once the participant's neutral posture and body axes are known.";
   $("cgStill").className = still ? "done" : "todo";
@@ -290,6 +307,8 @@ function connect() {
     const m = JSON.parse(ev.data);
     if (m.s) {
       if (m.s.spine_cal_rev != null && spineRev != null && m.s.spine_cal_rev !== spineRev) { spineRev = m.s.spine_cal_rev; syncCal(); }
+      const st = m.s.spine_cal_stale || [];
+      if (st.join() !== stale.join()) { stale = st; updateCalUi(); }
       status = m.s;
       const pods = status.hello && status.hello.pods ? status.hello.pods.split(",").map((s) => s.split(":")[0]) : [];
       if (pods.join() !== podNames.join()) {

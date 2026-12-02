@@ -3,10 +3,23 @@
 uint32_t Bno085::reportUs = 9000;
 uint32_t Bno085::gapUs = 200;
 uint32_t Bno085::lostUs = 300000;
+bool Bno085::extras = false;
 void (*Bno085::onState)(Bno085&) = nullptr;
 
 static const uint8_t ADDRS[2] = {0x4A, 0x4B};     // Adafruit BNO085 default first, then the DI-bridged / SparkFun address
 static const uint8_t SH2_GRV = 0x08;              // game rotation vector (accelerometer + gyroscope, no magnetometer)
+static const uint8_t SH2_ACC = 0x01;              // accelerometer (calibrated, with gravity), Q8 m/s^2
+static const uint8_t SH2_GYR = 0x02;              // gyroscope (calibrated), Q9 rad/s
+// length of each input report, by report id, so a packet with several kinds can be walked
+static uint8_t reportLen(uint8_t id) {
+  switch (id) {
+    case 0x01: case 0x02: case 0x03: case 0x04: case 0x06: return 10;
+    case 0x05: case 0x09: return 14;
+    case 0x07: case 0x0F: return 16;
+    case 0x08: return 12;
+    default: return 0;
+  }
+}
 static const uint16_t READ_MAX = 128;             // per I2C read (Teensy Wire buffer is 136)
 static const uint32_t BOOT_WAIT_US = 150000;      // after a reset the BNO085 does not answer for ~100 ms
 static const uint32_t BOOT_TIMEOUT_US = 1500000;
@@ -31,6 +44,7 @@ void Bno085::fail(const char* why, uint32_t now, uint32_t waitUs) {
   failedIn = names[phase];
   phase = RETRY; pending = 0; duds = 0;
   nextUs = now + waitUs;
+  if (rstPin >= 0 && strcmp(why, "nomux")) pulseFirst = true;   // RST wired: the next try starts with a hard reset
   bus->mux.invalidate();
   setReason(why, wasRunning);
 }
@@ -117,7 +131,15 @@ bool Bno085::parse(uint32_t now) {
   for (int i = 4; i < pktLen;) {
     uint8_t id = pkt[i];
     if (id == 0xFB || id == 0xFA) { i += 5; continue; }        // base timestamp / timestamp rebase
-    if (id == SH2_GRV && i + 12 <= pktLen) {
+    uint8_t rl = reportLen(id);
+    if (!rl || i + rl > pktLen) break;
+    if (id == SH2_ACC || id == SH2_GYR) {
+      int16_t* d = id == SH2_ACC ? acc : gyr;
+      for (int k = 0; k < 3; k++) d[k] = (int16_t)(pkt[i + 4 + 2 * k] | pkt[i + 5 + 2 * k] << 8);
+      (id == SH2_ACC ? accNew : gyrNew) = true;
+      i += rl; continue;
+    }
+    if (id == SH2_GRV) {
       int16_t qi = (int16_t)(pkt[i + 4] | pkt[i + 5] << 8), qj = (int16_t)(pkt[i + 6] | pkt[i + 7] << 8);
       int16_t qk = (int16_t)(pkt[i + 8] | pkt[i + 9] << 8), qr = (int16_t)(pkt[i + 10] | pkt[i + 11] << 8);
       const float s = 1.0f / 16384.0f;                         // Q14
@@ -126,7 +148,7 @@ bool Bno085::parse(uint32_t now) {
       reports++; reportsWin++;                                 // every report (a packet can hold several)
       got = true; i += 12; continue;
     }
-    break;                                                     // only GRV is enabled; anything else ends the walk
+    i += rl;                                                   // another report kind: skip it
   }
   if (got) {
     lastRepUs = now; fresh = true;
@@ -135,20 +157,33 @@ bool Bno085::parse(uint32_t now) {
   return got;
 }
 
+// Set Feature number cfgStep: 0 game rotation vector, 1 accelerometer, 2 gyroscope (interval 0 = off unless extras)
+bool Bno085::sendFeature(uint32_t now) {
+  static const uint8_t ids[3] = {SH2_GRV, SH2_ACC, SH2_GYR};
+  uint32_t iv = cfgStep == 0 || extras ? reportUs : 0;
+  uint8_t p[17] = {0xFD, ids[cfgStep], 0, 0, 0,                // Set Feature: report id, flags, change sensitivity
+                   (uint8_t)iv, (uint8_t)(iv >> 8), (uint8_t)(iv >> 16), (uint8_t)(iv >> 24),   // report interval, us
+                   0, 0, 0, 0,                                 // batch interval
+                   0, 0, 0, 0};                                // sensor-specific
+  if (!writePacket(2, p, sizeof p)) { ioError(now); return false; }
+  cfgStep++;
+  return true;
+}
+
 // a poll found nothing waiting
 void Bno085::noData(uint32_t now) {
   emptyPolls++;
   switch (phase) {
     case BOOT:
       if ((resetSeen && now - quietUs > 20000) || (gotAny && now - quietUs > 80000)) {
-        phase = CONFIG; tries = 0; nextUs = now;               // start-up messages done
+        phase = CONFIG; tries = 0; cfgStep = 0; nextUs = now;  // start-up messages done
       } else if (now - phaseUs > BOOT_TIMEOUT_US) {
         fail("nostart", now, RETRY_US);              // answered the reset, never finished starting
       } else nextUs = now + 5000;
       break;
     case WAIT:
       if (now - phaseUs > WAIT_TIMEOUT_US) {
-        if (++tries < 3) { phase = CONFIG; nextUs = now; }
+        if (++tries < 3) { phase = CONFIG; cfgStep = 0; nextUs = now; }
         else fail("nostart", now, RETRY_US);
       } else nextUs = now + 1000;
       break;
@@ -166,6 +201,13 @@ bool Bno085::step(uint32_t now) {
   switch (phase) {
     case RETRY:
     case START: {
+      if (pulseFirst && rstPin >= 0) {                         // hard reset first: also frees an IMU that no longer
+        pulseFirst = false; pulses++;                          // answers on I2C at all
+        digitalWrite(rstPin, LOW); delayMicroseconds(50); digitalWrite(rstPin, HIGH);
+        justPulsed = true; phase = START;
+        nextUs = now + BOOT_WAIT_US;
+        return false;
+      }
       phase = START;
       starts++;
       bus->speed(bus->bootHz);
@@ -178,13 +220,12 @@ bool Bno085::step(uint32_t now) {
         while (w->available()) w->read();
         if (ack) { addr = a; break; }
       }
-      if (!addr) { fail("noimu", now, RETRY_US); return true; }
+      if (!addr) { justPulsed = false; fail("noimu", now, RETRY_US); return true; }
       resets++;
-      if (rstPin >= 0) {                                       // hard reset: RST low >= 10 ns
-        digitalWrite(rstPin, LOW); delayMicroseconds(20); digitalWrite(rstPin, HIGH);
-      } else {
-        uint8_t cmd = 1;                                       // channel 1 (executable), command 1 = reset
-        if (!writePacket(1, &cmd, 1)) { fail("noimu", now, RETRY_US); return true; }
+      justPulsed = false;
+      {                                                        // always a soft reset too: then start-up works the same
+        uint8_t cmd = 1;                                       // whether or not the RST wire is really connected
+        if (!writePacket(1, &cmd, 1)) { fail("noimu", now, RETRY_US); return true; }   // (channel 1, command 1 = reset)
       }
       memset(seq, 0, sizeof seq);
       bootPkts = 0; sawReset = false; sawFeature = false; lastChan = 0xFF; lastLen = 0;
@@ -196,12 +237,8 @@ bool Bno085::step(uint32_t now) {
     case CONFIG: {
       bus->speed(bus->bootHz);
       if (!bus->mux.select(ch)) { ioError(now); return true; }
-      uint32_t iv = reportUs;
-      uint8_t p[17] = {0xFD, SH2_GRV, 0, 0, 0,                 // Set Feature: report id, flags, change sensitivity
-                       (uint8_t)iv, (uint8_t)(iv >> 8), (uint8_t)(iv >> 16), (uint8_t)(iv >> 24),   // report interval, us
-                       0, 0, 0, 0,                             // batch interval
-                       0, 0, 0, 0};                            // sensor-specific
-      if (!writePacket(2, p, sizeof p)) { ioError(now); return true; }
+      if (!sendFeature(now)) return true;
+      if (cfgStep < 3) { nextUs = now + 2000; return true; }   // the next Set Feature after a short pause
       phase = WAIT; phaseUs = now; nextUs = now + 2000;
       return true;
     }
@@ -211,6 +248,12 @@ bool Bno085::step(uint32_t now) {
     case RUN: {
       bus->speed(phase == RUN ? bus->runHz : bus->bootHz);
       if (!bus->mux.select(ch)) { ioError(now); return true; }
+      if (!pending && phase == RUN && cfgPending) {             // extras switched on / off while running
+        if (!sendFeature(now)) return true;
+        cfgPending = cfgStep < 3;
+        nextUs = now + 2000;
+        return true;
+      }
       if (!pending) {
         if (phase == RUN && intPin >= 0 && digitalRead(intPin) == HIGH) {   // INT high = nothing waiting
           if (now - lastRepUs > lostUs) fail("lost", now, 50000); else nextUs = now + 200;
