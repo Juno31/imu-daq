@@ -29,7 +29,7 @@
 .rv-info .cap:empty { display: none; }
 
 .rv-transport { position: sticky; top: 56px; z-index: 5; display: flex; align-items: center; gap: 12px; padding: 10px 14px; flex-wrap: wrap; }
-.rv-play { width: 38px; height: 38px; border-radius: 50%; border: 0; background: var(--accent); color: #fff; font-size: 14px; cursor: pointer; flex: none; }
+.rv-play { width: 38px; height: 38px; border-radius: 50%; border: 0; background: var(--accent); color: var(--on-accent); font-size: 14px; cursor: pointer; flex: none; }
 .rv-play.on { background: var(--text-2); }
 .rv-time { font-size: 20px; font-weight: 600; min-width: 9ch; text-align: right; }
 .rv-overview { position: relative; flex: 1; min-width: 200px; height: 34px; border-radius: 8px; background: var(--surface-2);

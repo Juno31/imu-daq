@@ -11,10 +11,10 @@
 .fstep:hover { background: var(--surface); color: var(--text); }
 .fstep .fn { display: inline-grid; place-items: center; width: 19px; height: 19px; border-radius: 5px; font: 700 10.5px var(--mono);
   background: var(--surface); border: 1px solid var(--border-strong); color: var(--text-3); }
-.fstep.done .fn { background: var(--ok); border-color: var(--ok); color: #fff; }
-.fstep.cur { background: var(--accent); color: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .18); }
-.fstep.cur .fn { background: rgba(255, 255, 255, .2); border-color: rgba(255, 255, 255, .35); color: #fff; }
-.fstep.cur.done .fn { background: #fff; color: var(--accent); border-color: #fff; }
+.fstep.done .fn { background: var(--ok); border-color: var(--ok); color: var(--on-accent); }
+.fstep.cur { background: var(--accent); color: var(--on-accent); box-shadow: 0 1px 3px rgba(0, 0, 0, .18); }
+.fstep.cur .fn { background: rgba(255, 255, 255, .2); border-color: rgba(255, 255, 255, .35); color: var(--on-accent); }
+.fstep.cur.done .fn { background: #fff; color: var(--accent); border-color: var(--on-accent); }
 .fstep .fp { font: 600 10.5px var(--mono); color: var(--text-3); }
 .fstep.cur .fp { color: rgba(255, 255, 255, .8); }
 .fsep { color: var(--border-strong); font-style: normal; font-size: 12px; padding: 0 1px; }
@@ -33,7 +33,7 @@
 .viewnext { display: flex; justify-content: space-between; gap: 10px; padding-top: 4px; }
 .viewnext .btn:only-child { margin-left: auto; }
 .viewnext a.btn { text-decoration: none; }
-a.btn:not(.ghost) { background: var(--accent); color: #fff; border-color: transparent; }
+a.btn:not(.ghost) { background: var(--accent); color: var(--on-accent); border-color: transparent; }
 a.btn:not(.ghost):hover { background: color-mix(in srgb, var(--accent) 88%, #000); }
 
 /* equipment sub-tabs */
@@ -82,7 +82,7 @@ input[readonly] { background: transparent; border-style: dashed; color: var(--te
 .restable .warn, .cap .warn, a.warn { color: var(--warn); }
 .restable .bad, .cap .bad { color: var(--bad); }
 .restable .cap { margin-top: 8px; }
-.btn.stop { background: var(--bad); color: #fff; border-color: transparent; }
+.btn.stop { background: var(--bad); color: var(--on-accent); border-color: transparent; }
 
 /* the status tiles and live sections inside equipment pages */
 .sub .statusrow, .view .statusrow { margin: 0; }
