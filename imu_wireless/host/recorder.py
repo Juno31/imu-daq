@@ -1,11 +1,14 @@
 """One recording on the PC: data/<date>/<subject>/<subject>_<task>_trialNN/
 
   imu.csv         every frame that arrived over the link: frame, t_us (board clock), pc_time_s, per IMU ok, fresh,
-                  w, x, y, z, then per IMU age_us (same columns as the SD file, plus pc_time_s); jig recordings
-                  (extras) then per IMU ax, ay, az [m/s^2], gx, gy, gz [rad/s], acc_new, gyr_new
+                  w, x, y, z, then per IMU age_us (same columns as the SD file, plus pc_time_s); with extras on
+                  (every recording by default, and jig recordings) then per IMU ax, ay, az [m/s^2], gx, gy, gz [rad/s],
+                  acc_new, gyr_new. Accelerometer / gyroscope come at 50 Hz (firmware EXTRAS_US) in 100 Hz frames: each
+                  frame holds the newest sample, acc_new / gyr_new = 1 on the frame where a new one arrived
   events.csv      start / stop / markers / link drops with PC time, frame and board time
   session.json    what, who, when, board / bridge information, IMU names
-  summary.json    frames, missing frames (with ranges), duration, SD file name, gap filling result
+  summary.json    frames, missing frames (with ranges), duration, SD file name, gap filling result, and per IMU the
+                  rate of new quaternions / accelerometer / gyroscope samples that arrived (rates_hz)
   sd_TRIALnnn.CSV the Teensy's SD copy, when fetched; imu_filled.csv = imu.csv with its gaps filled from it
   session_info.json, participant.json, jig_alignment.json, spine_cal.json   copied in at the start
 """
@@ -137,6 +140,7 @@ class Recording:
         self.ew = csv.writer(self.ef)
         self.ew.writerow(["pc_time_s", "frame", "t_us", "kind", "text"])
         self.frames = self.missing = self.markers = 0
+        self.counts = {n: [0, 0, 0] for n in self.names}   # new quaternions, accelerometer, gyroscope samples per IMU
         self.gaps = []                               # [first missing frame, count]
         self.last_frame = self.last_t = None
         self.first_t = None
@@ -168,10 +172,14 @@ class Recording:
             q = f["q"][k]
             row += [f["ok"][k], f["fresh"][k], f"{q[0]:.5f}", f"{q[1]:.5f}", f"{q[2]:.5f}", f"{q[3]:.5f}"]
         row += f["age_us"][:len(self.names)]
+        for k, n in enumerate(self.names):
+            self.counts[n][0] += 1 if f["fresh"][k] and f["ok"][k] else 0
         if self.extras:
             for k in range(len(self.names)):
                 if x and k < len(x["acc"]):
                     a, g = x["acc"][k], x["gyr"][k]
+                    self.counts[self.names[k]][1] += x["acc_new"][k]
+                    self.counts[self.names[k]][2] += x["gyr_new"][k]
                     row += [f"{a[0]:.4f}", f"{a[1]:.4f}", f"{a[2]:.4f}", f"{g[0]:.5f}", f"{g[1]:.5f}", f"{g[2]:.5f}",
                             x["acc_new"][k], x["gyr_new"][k]]
                 else:
@@ -197,11 +205,16 @@ class Recording:
     def summary(self, extra=None):
         dur = (self.last_t - self.first_t) / 1e6 if self.first_t is not None and self.last_t is not None else 0.0
         total = (self.last_frame + 1) if self.last_frame is not None else 0
+        nf = self.frames + self.missing                  # frames spanned; each one stands for dur / (nf - 1) s
+        span = dur * nf / (nf - 1) if nf > 1 else 0.0
         s = {"name": self.name, "frames": self.frames, "missing": self.missing, "expected": total,
              "missing_pct": round(100.0 * self.missing / total, 3) if total else 0.0,
              "gaps": self.gaps[:200], "duration_s": round(dur, 3),
              "rate_hz": round((self.frames + self.missing - 1) / dur, 2) if dur > 0 else 0.0,
              "markers": self.markers, "sd_file": self.sd_file, "imus": self.names,
+             "rates_hz": {n: {k: round(c / span, 1) if span > 0 else 0.0
+                              for k, c in zip(("quat", "acc", "gyr") if self.extras else ("quat",), cnt)}
+                          for n, cnt in self.counts.items()},
              "stopped": time.strftime("%Y-%m-%d %H:%M:%S")}
         if extra:
             s.update(extra)

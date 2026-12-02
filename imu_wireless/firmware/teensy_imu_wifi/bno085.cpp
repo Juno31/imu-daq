@@ -4,6 +4,7 @@ uint32_t Bno085::reportUs = 9000;
 uint32_t Bno085::gapUs = 200;
 uint32_t Bno085::lostUs = 300000;
 bool Bno085::extras = false;
+uint32_t Bno085::extrasUs = 20000;
 void (*Bno085::onState)(Bno085&) = nullptr;
 
 static const uint8_t ADDRS[2] = {0x4A, 0x4B};     // Adafruit BNO085 default first, then the DI-bridged / SparkFun address
@@ -157,10 +158,12 @@ bool Bno085::parse(uint32_t now) {
   return got;
 }
 
-// Set Feature number cfgStep: 0 game rotation vector, 1 accelerometer, 2 gyroscope (interval 0 = off unless extras)
+// Set Feature number cfgStep: 0 game rotation vector (reportUs), 1 accelerometer, 2 gyroscope (extrasUs while extras
+// are on, else interval 0 = off). Accelerometer + gyroscope at the quaternion rate tripled the reports to read and cut
+// the quaternions to ~64 Hz with six IMUs (recordings of 2026-12-02); at 50 Hz there are half as many extra ones.
 bool Bno085::sendFeature(uint32_t now) {
   static const uint8_t ids[3] = {SH2_GRV, SH2_ACC, SH2_GYR};
-  uint32_t iv = cfgStep == 0 || extras ? reportUs : 0;
+  uint32_t iv = cfgStep == 0 ? reportUs : extras ? extrasUs : 0;
   uint8_t p[17] = {0xFD, ids[cfgStep], 0, 0, 0,                // Set Feature: report id, flags, change sensitivity
                    (uint8_t)iv, (uint8_t)(iv >> 8), (uint8_t)(iv >> 16), (uint8_t)(iv >> 24),   // report interval, us
                    0, 0, 0, 0,                                 // batch interval
@@ -187,10 +190,14 @@ void Bno085::noData(uint32_t now) {
         else fail("nostart", now, RETRY_US);
       } else nextUs = now + 1000;
       break;
-    case RUN:
-      if (now - lastRepUs > lostUs) fail("lost", now, 50000);
-      else nextUs = now + 600;                                 // the report is due any moment
+    case RUN: {
+      if (now - lastRepUs > lostUs) { fail("lost", now, 50000); break; }
+      // after an accelerometer / gyroscope packet the next quaternion is still not due before 60 % of reportUs:
+      // wait for that instead of polling every 600 us (each empty poll is a header read on a blocking bus)
+      uint32_t due = lastRepUs + reportUs * 6 / 10;
+      nextUs = (int32_t)(due - now) > 0 ? due : now + 600;   // else the report is due any moment
       break;
+    }
     default: nextUs = now + 1000;
   }
 }

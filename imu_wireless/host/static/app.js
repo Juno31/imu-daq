@@ -2,7 +2,7 @@
 //   1 Connect & check · 2 Sensor calibration (six-face jig, per board) · 3 Session · 4 Participant ·
 //   5 Calibration (per participant: a jig alignment, b still hold, c forward bend) · 6 Task recording · 7 Review (own page).
 // Live data: /api/stream (one connection shared by all tabs, stream.js). Rows: [t_us, "F", frame, then per IMU
-// ok, fresh, w, x, y, z]; while the board streams accelerometer + gyroscope (jig recordings) each row then has per IMU
+// ok, fresh, w, x, y, z]; while the board streams accelerometer + gyroscope (recordings) each row then has per IMU
 // ax ay az [m/s^2] gx gy gz [rad/s]. "s" = server status, "log" = new log lines.
 (function () {
   "use strict";
@@ -696,7 +696,7 @@
     const src = PLOT === "acc" ? L.acc : PLOT === "gyr" ? L.gyr : L.a;
     g.fillStyle = css("--text-3"); g.font = `${10 * k}px ui-monospace, Consolas, monospace`;
     if (L.t.length < 2 || (PLOT !== "ang" && !src.some(Boolean))) {
-      if (PLOT !== "ang") { g.textAlign = "center"; g.fillText("accelerometer / gyroscope stream only during the six-face recording", w / 2, h / 2 - 6 * k); }
+      if (PLOT !== "ang") { g.textAlign = "center"; g.fillText("accelerometer / gyroscope (50 Hz) stream only while recording", w / 2, h / 2 - 6 * k); }
       return;
     }
     const t1 = L.t[L.t.length - 1], t0 = t1 - WIN;

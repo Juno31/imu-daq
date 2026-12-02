@@ -124,7 +124,7 @@
         <h3>Options</h3>
         <label class="ck"><input type="checkbox" id="optFill"> After a recording with missing frames, fetch the SD copy and fill the gaps</label>
         <label class="ck"><input type="checkbox" id="optAuto"> Reconnect to the last WiFi board when the server starts</label>
-        <label class="ck" title="Adds ax ay az (m/s&#178;) and gx gy gz (rad/s) per IMU to imu.csv and the SD copy. Jig trials always record them. More I2C traffic: watch NEW DATA."><input type="checkbox" id="optExtras"> Record accelerometer + gyroscope in every trial (not only jig trials)</label>
+        <label class="ck" title="Adds ax ay az (m/s&#178;) and gx gy gz (rad/s) per IMU to imu.csv and the SD copy. Jig trials always record them. 50 Hz with firmware 2.2; summary.json rates_hz shows the rates each IMU reached."><input type="checkbox" id="optExtras"> Record accelerometer + gyroscope in every trial (not only jig trials)</label>
       </section>
       <section class="card stepcard cx-card">
         <h2>Connection check · live pin-out <span class="pill" id="connPill">—</span><span class="spacer"></span>

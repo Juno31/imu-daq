@@ -39,7 +39,7 @@ Pin-level drawing: [hardware/wiring.html](hardware/wiring.html) (regenerate with
 ## Firmware (once per board, Arduino IDE 2)
 
 **Teensy 4.1:** board *Teensy 4.1*, USB Type *Serial* (Teensy package tested 1.62.0). No library to install.
-Upload `firmware/teensy_imu_wifi/teensy_imu_wifi.ino` (version 2.1, written for the Adafruit PCA9546A + BNO085).
+Upload `firmware/teensy_imu_wifi/teensy_imu_wifi.ino` (version 2.2, written for the Adafruit PCA9546A + BNO085).
 
 How the Teensy firmware runs the IMUs (`bno085.cpp`, `pca9546a.h`):
 - **One state machine per IMU:** switch the mux channel (the mux register is read back to check it switched), find
@@ -52,6 +52,9 @@ How the Teensy firmware runs the IMUs (`bno085.cpp`, `pca9546a.h`):
 - **I2C speeds:** start-up traffic at 100 kHz (safe on longer cables), streaming at 400 kHz. Teensy's `Wire`
   allows the BNO085's long clock stretching.
 - **Rate:** frames at 100 Hz, a native BNO085 rate (set `FRAME_PERIOD_US 8333` for 120 Hz).
+- **Accelerometer + gyroscope (extras):** while the PC switches them on (every recording by default, always for jig
+  trials) at `EXTRAS_US` = 20000 µs, **50 Hz**. At the quaternion rate (firmware 2.1) the quaternions of six IMUs fell
+  to ~64 Hz: each I2C transfer blocks the loop, so both buses share one budget of ~10 ms per frame. See *I2C budget* below.
 - **Reset wires** (see *Hardware reset* below; STEMMA QT alone still works): each BNO085 RST pad, each mux RST pad
   and a power switch per bus. Set `IMU_RST` / `MUX_RST` / `BUS_PWR` at the top of the sketch (−1 = not wired).
   `IMU_INT` (optional) lets the Teensy read an IMU only when it has data.
@@ -111,6 +114,28 @@ arduino-cli compile --upload -p COM5 --fqbn teensy:avr:teensy41:usb=serial firmw
 arduino-cli compile --upload -p COM6 --fqbn esp32:esp32:XIAO_ESP32S3:USBMode=hwcdc,CDCOnBoot=default firmware/esp32_wifi_bridge
 ```
 
+### I2C budget (six IMUs)
+
+Teensy `Wire` / `Wire1` transfers block the loop, so bus A and bus B do **not** run in parallel: all six IMUs share one
+budget of 10 ms per 100 Hz frame. Estimate at 400 kHz (9 clocks = 22.5 µs per byte, address byte included), SHTP
+packet = 4 B header + 5 B timestamp + reports (game rotation vector 12 B, accelerometer 10 B, gyroscope 10 B; the
+lengths in `reportLen()`). Each packet read = mux select (~50 µs) + header read (5 B, ~115 µs) + packet read. Clock
+stretching by the BNO085 is not included (not measured), so these are lower bounds.
+
+| Per 10 ms, 6 IMUs | quaternion only | + acc/gyro 100 Hz (fw 2.1) | + acc/gyro 50 Hz (fw 2.2) |
+|---|---|---|---|
+| reports in one packet (41 B) | 3.9 ms (39 %) | 6.6 ms (66 %) | 5.3 ms (53 %) |
+| reports in separate packets (21 / 19 / 19 B) | 3.9 ms (39 %) | 11.3 ms (113 %) | 7.6 ms (76 %) |
+
+Measured (2026-12-02, six IMUs, `summary.json` / `imu.csv`): quaternion only 92–100 new quaternions/s per IMU; with
+acc/gyro at 100 Hz 63–64/s for quaternion, accelerometer and gyroscope alike, i.e. the bus was saturated. Empty
+polls (header reads that find nothing) use the remaining time; firmware 2.2 no longer polls every 600 µs after an
+accelerometer / gyroscope packet but waits until the next quaternion is due. Serial2 to the bridge: 'F' 89 B + 'X'
+85 B per frame = 17.4 kB/s, 17 % of 1 Mbaud (unchanged at 50 Hz, 'X' is sent with every frame). Check each new
+recording's `rates_hz`: quaternions should stay at the quaternion-only level, accelerometer / gyroscope ≈ 50.
+If they do not, the next steps are the INT wires (`IMU_INT`, no empty polls) or non-blocking I2C so both buses
+transfer at once.
+
 ## Run the GUI
 
 Double-click **`start.bat`** (Python from the `daq` conda env or `.venv`, as for the main GUI). Use
@@ -124,7 +149,7 @@ spine panel (left, wide screens), the live IMU cards, Saved recordings (right) a
 | Step | What you do |
 |---|---|
 | **1 · Connect & check** | Bridges announce themselves every second and are listed; click *Connect*, or type the address (`192.168.4.1` on the bridge's own network). *Connect USB* uses the Teensy's cable instead (same protocol). The **connection check** (below) shows every wire live. |
-| **2 · Sensor calibration** | **Six-face jig calibration, per board**, before or apart from a session. Boards in the jig, all facing the same way, warm up 10–15 min (the page shows how long the board has been on). *Record six-face trial*, hold each of the 6 faces still ≥ 15 s (a live table ticks off each face), *Stop*: the analysis runs by itself and gives each IMU's accelerometer bias, scale and axis alignment and gyroscope bias (`jig_calibration.json`). The board streams accelerometer + gyroscope only during this recording. |
+| **2 · Sensor calibration** | **Six-face jig calibration, per board**, before or apart from a session. Boards in the jig, all facing the same way, warm up 10–15 min (the page shows how long the board has been on). *Record six-face trial*, hold each of the 6 faces still ≥ 15 s (a live table ticks off each face), *Stop*: the analysis runs by itself and gives each IMU's accelerometer bias, scale and axis alignment and gyroscope bias (`jig_calibration.json`). The board streams accelerometer + gyroscope (50 Hz) during this recording. |
 | **3 · Session** | test date, subject, times, protocol, IRB, location and climate, team and roles, notes → `data/<date>/<subject>/session_info.json` |
 | **4 · Participant** | age, sex, height, weight (BMI), dominant side, group, back pain, history, consent → `participant.json`. The height scales the spine model. |
 | **5 · Calibration** | **Per participant, all on one page:** **a · jig alignment** (all IMUs in the jig, same orientation: tilt and heading against a reference IMU → `jig_alignment.json`), then on the body **b · still hold** (key `C`) and **c · forward bend** (key `B`) → the spine calibration saved with every trial (`spine_cal.json`). |
@@ -134,15 +159,18 @@ spine panel (left, wide screens), the live IMU cards, Saved recordings (right) a
 If the server is not running, the browser page shows *Server offline*. Only one server runs at a time; a second
 start just opens the browser.
 
+Tests (no hardware, standard library only): `python -m unittest discover -s host/tests -v` from `imu_wireless/`.
+They feed packets built as the firmware builds them through the link parser into the server and check `imu.csv`.
+
 ### What a recording contains
 
 `data/<date>/<subject>/<subject>_<task>_trialNN/`
 
 | File | Content |
 |---|---|
-| `imu.csv` | every frame that arrived over the link: `frame, t_us` (Teensy clock), `pc_time_s`, per IMU `ok, fresh, w, x, y, z`, then per IMU `age_us` |
+| `imu.csv` | every frame that arrived over the link: `frame, t_us` (Teensy clock), `pc_time_s`, per IMU `ok, fresh, w, x, y, z`, then per IMU `age_us`; with accelerometer + gyroscope on (option *Record accelerometer + gyroscope in every trial*, default on) then per IMU `ax, ay, az` (m/s², with gravity), `gx, gy, gz` (rad/s), `acc_new, gyr_new` (1 = a new 50 Hz sample on this frame; other frames repeat the last one) |
 | `events.csv` | start, stop, markers, link drops: PC time, frame, Teensy time |
-| `session.json` · `summary.json` | what / who / when, firmware and bridge; frames, missing frames (with ranges), length, SD file name |
+| `session.json` · `summary.json` | what / who / when, firmware and bridge, `extras` / `extras_hz`; frames, missing frames (with ranges), length, SD file name, `rates_hz` (new quaternion / accelerometer / gyroscope samples per second, per IMU) |
 | `sd_TRIALnnn.CSV` | the Teensy's SD copy (fetched over the link) |
 | `imu_filled.csv` | `imu.csv` with every missing frame taken from the SD copy (`src` = `link` or `sd`) |
 | `spine_cal.json`, `session_info.json`, `participant.json` | calibration and info at the time of recording |

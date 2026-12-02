@@ -41,7 +41,7 @@ public:
   float q[4] = {1, 0, 0, 0};
   uint8_t accuracy = 0;                 // status bits of the last report (0 unreliable .. 3 high)
   bool fresh = false;                   // a new quaternion since the last frame
-  int16_t acc[3] = {0, 0, 0};           // accelerometer, Q8 m/s^2 (with 'extras' on: jig calibration)
+  int16_t acc[3] = {0, 0, 0};           // accelerometer, Q8 m/s^2 (with 'extras' on)
   int16_t gyr[3] = {0, 0, 0};           // calibrated gyroscope, Q9 rad/s
   bool accNew = false, gyrNew = false;
   uint32_t lastRepUs = 0;
@@ -57,7 +57,8 @@ public:
   static uint32_t reportUs;             // report interval asked from the IMU
   static uint32_t gapUs;                // pause between the header read and the packet read
   static uint32_t lostUs;               // no report for this long while running = lost
-  static bool extras;                   // also stream accelerometer + gyroscope (six-face jig calibration)
+  static bool extras;                   // also stream accelerometer + gyroscope (every recording; six-face jig calibration)
+  static uint32_t extrasUs;             // their report interval, us (EXTRAS_US in the .ino; 20000 = 50 Hz)
   static void (*onState)(Bno085&);      // called when reason changes (the .ino prints "@pod ...")
 
   void begin(uint32_t now, uint32_t firstDelayUs);
