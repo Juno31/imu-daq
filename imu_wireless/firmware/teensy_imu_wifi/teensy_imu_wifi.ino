@@ -32,12 +32,14 @@
 //    'F' frame : frame u32, t_us u32, ok bits u8, fresh bits u8, npods u8, npods x (w,x,y,z) int16 Q14, npods x age_us i32
 //    'T' text  : one line. '#...' log, '@...' machine-readable (@info @stat @pod @scan @rec @dump @pong)
 //    'X' extras: sent just before its frame when extras are on: frame u32, npods u8, acc-new bits u8, gyro-new bits u8,
-//                per IMU ax ay az (int16 Q8 m/s^2), gx gy gz (int16 Q9 rad/s)
+//                per IMU ax ay az (int16 Q8 m/s^2), gx gy gz (int16 Q9 rad/s). Sent with every frame; the values are
+//                the newest sample (EXTRAS_US, 50 Hz) and the new bits say which frames got a new one.
 //    'D' chunk : SD file bytes: offset u32, then data          ('B' = bridge status, added by the ESP32)
 //   PC -> Teensy on Serial2: 'C' packets, payload = command characters (framed: the ESP32's boot log on its TX pin (D6)
 //   can never be taken for a command). On USB, plain characters work too (Arduino Serial Monitor).
 //
-//  COMMANDS: a / A extras on / off: also stream accelerometer + gyroscope (six-face jig calibration; not while recording)
+//  COMMANDS: a / A extras on / off: also stream accelerometer + gyroscope at EXTRAS_US (the PC switches them on before
+//            every recording and off after it; not while recording)
 //            i info | p ping | s status per IMU | h CSV header | r restart all IMUs | k scan the muxes (not while
 //            recording) | S start recording | E end | D send the last SD file (n = ack 4096 bytes, x = abort)
 //            R send the file repaired at power-up | b / t USB packets / text | v / q frame lines on / off (text mode)
@@ -69,6 +71,11 @@
 #define REPORT_US 10000              // IMU report interval = the frame period. Measured: asking 9000 gives 200 Hz (the
                                      // BNO085 rounds up to its next rate), twice the bus traffic and two reports per packet
 #endif
+#ifndef EXTRAS_US
+#define EXTRAS_US 20000              // accelerometer + gyroscope report interval while extras are on: 50 Hz. At 10000
+                                     // (100 Hz, firmware 2.1) the six IMUs' quaternions fell to ~64 Hz: every I2C
+                                     // transfer blocks the loop, so the two buses do not run in parallel
+#endif
 #ifndef I2C_RUN_HZ
 #define I2C_RUN_HZ 400000            // BNO085 maximum
 #endif
@@ -89,7 +96,7 @@
 #define USE_SD 0
 #endif
 #define FW_NAME "teensy_imu_wifi"
-#define FW_VERSION "2.1"
+#define FW_VERSION "2.2"
 #ifndef BUS_PWR_ON
 #define BUS_PWR_ON LOW               // gate level that switches the bus on (P-MOSFET: low)
 #endif
@@ -236,9 +243,9 @@ void printInfo() {
   for (int i = 0; i < NIMU; i++)
     L += snprintf(pl + L, sizeof pl - L, "%s%s:%s%d:%02X:%d", i ? "," : "", imus[i].name, imus[i].bus->name, imus[i].ch, imus[i].addr, imus[i].ok());
   char rst[8]; for (int i = 0; i < NIMU; i++) rst[i] = imus[i].hasRst() ? '1' : '0'; rst[NIMU] = 0;
-  say("@info fw=%s ver=%s frame_us=%lu report_us=%lu npods=%d pods=%s sd=%d link_baud=%lu i2c=%lu extras=%d"
+  say("@info fw=%s ver=%s frame_us=%lu report_us=%lu extras_us=%lu npods=%d pods=%s sd=%d link_baud=%lu i2c=%lu extras=%d"
       " imu_rst=%s mux_rst=%d%d bus_pwr=%d%d auto_reset=%d boot_bus=%s", FW_NAME, FW_VERSION,
-      (unsigned long)FRAME_US, (unsigned long)Bno085::reportUs, NIMU, pl, USE_SD ? 1 : 0, (unsigned long)LINK_BAUD, (unsigned long)I2C_RUN_HZ,
+      (unsigned long)FRAME_US, (unsigned long)Bno085::reportUs, (unsigned long)Bno085::extrasUs, NIMU, pl, USE_SD ? 1 : 0, (unsigned long)LINK_BAUD, (unsigned long)I2C_RUN_HZ,
       Bno085::extras ? 1 : 0, rst, MUX_RST[0] >= 0, MUX_RST[1] >= 0, BUS_PWR[0] >= 0, BUS_PWR[1] >= 0, autoReset ? 1 : 0, bb);
 }
 
@@ -647,6 +654,7 @@ void setup() {
     b->mux.begin();
   }
   Bno085::reportUs = REPORT_US;
+  Bno085::extrasUs = EXTRAS_US;
   Bno085::onState = podLine;
   for (int k = 0; k < 2; k++) if (bootRec[k] != 0xFF) {
     char why[40]; snprintf(why, sizeof why, "clocks:%u,%s", bootClk[k], bootRec[k] == 0 ? "sda-free" : bootRec[k] == 1 ? "sda-stuck" : "scl-stuck");

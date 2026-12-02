@@ -219,6 +219,8 @@ class App:
             with self.lock:
                 if head == "extras":
                     self.extras_on = (kv.get("_") or [""])[0] == "on"
+                    if self.info:                            # the @info that follows may come after a start's metadata
+                        self.info["extras"] = "1" if self.extras_on else "0"
                     self.extras_evt.set()
                     self.log("info", f"accelerometer + gyroscope streaming {'on' if self.extras_on else 'off'}", "board")
                     return
@@ -424,6 +426,12 @@ class App:
             raise RuntimeError("the board did not switch the accelerometer / gyroscope streaming " + ("on" if extras else "off"))
         meta = {k: body.get(k) for k in ("date", "subject", "task", "task_name", "trial", "note", "operator")}
         meta["extras"] = extras
+        if extras:                                     # firmware >= 2.2 reports the accelerometer / gyroscope interval
+            us = str(self.info.get("extras_us") or "")
+            meta["extras_hz"] = round(1e6 / int(us), 2) if us.isdigit() and int(us) else None
+            if meta["extras_hz"] is None:
+                self.log("warn", "the board's firmware does not report extras_us (older than 2.2): accelerometer + "
+                                 "gyroscope run at the quaternion rate and slow the quaternions down; reflash the Teensy")
         meta.update(board=self.info, bridge={k: v for k, v in self.bridge.items() if k != "t"},
                     link=f"{self.link.kind} {self.link.addr}", app_version=APP_VERSION, frame_us=self.info.get("frame_us"))
         rec = recorder.Recording(self.data_dir, meta, self.names, extras=extras)

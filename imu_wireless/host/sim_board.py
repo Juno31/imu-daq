@@ -28,6 +28,7 @@ from link import packet
 NAMES = ["T1", "T7", "T12", "L3", "L5", "S2"]
 SHARE = [1.0, 0.85, 0.6, 0.35, 0.2, 0.1]          # how much of the trunk motion each level carries
 FRAME_US = 10000                                    # 100 Hz, as teensy_imu_wifi 2.0
+EXTRAS_US = 20000                                   # accelerometer + gyroscope at 50 Hz, as teensy_imu_wifi 2.2
 DUMP_ACK, DUMP_WIN, DUMP_CHUNK = 4096, 16384, 240
 
 
@@ -49,6 +50,7 @@ class Sim:
         self.drop, self.port, self.jig = drop, port, jig
         self.extras = False
         self.extras_t0 = 0.0
+        self.xs_hold = None                                # newest accelerometer / gyroscope samples (held between them)
         self.moving = False
         rj = random.Random(11)
         # per IMU errors for the six-face calibration: accelerometer bias (m/s^2) and scale, gyroscope bias (rad/s)
@@ -116,7 +118,7 @@ class Sim:
     def info(self):
         pods = ",".join(f"{n}:{'A' if i < 3 else 'B'}{i % 3}:{'4A' if self.state[i] in ('ok', 'nostart') else '00'}:{self.ok[i]}"
                         for i, n in enumerate(NAMES))
-        self.say(f"@info fw=sim_board ver=2.1 frame_us={FRAME_US} report_us=10000 extras={int(self.extras)} npods={len(NAMES)} pods={pods} sd=1 link_baud=1000000"
+        self.say(f"@info fw=sim_board ver=2.1 frame_us={FRAME_US} report_us=10000 extras_us={EXTRAS_US} extras={int(self.extras)} npods={len(NAMES)} pods={pods} sd=1 link_baud=1000000"
                  f" imu_rst=111111 mux_rst=11 bus_pwr=11 auto_reset={int(self.auto)}")
 
     # ---------------- resets ----------------
@@ -338,7 +340,8 @@ class Sim:
         p += struct.pack(f"<{4 * len(NAMES)}h", *[max(-32768, min(32767, round(v * 16384))) for qq in q for v in qq])
         p += struct.pack(f"<{len(NAMES)}i", *ages)
         xs = None
-        if self.extras:
+        xnew = 0
+        if self.extras and (self.xs_hold is None or self.frame % (EXTRAS_US // FRAME_US) == 0):
             xs = []
             for i, qq in enumerate(q):
                 c = [qq[0], -qq[1], -qq[2], -qq[3]]          # gravity in sensor axes: conj(q) (0, 0, g) q
@@ -346,7 +349,10 @@ class Sim:
                 acc = [gs[k] * self.acc_scale[i][k] + self.acc_bias[i][k] + random.gauss(0, 0.02) for k in range(3)]
                 gyr = [self.gyr_bias[i][k] + random.gauss(0, 0.002) + (random.gauss(0, 0.6) if self.moving else 0) for k in range(3)]
                 xs.append((acc, gyr))
-            xp = struct.pack("<IBBB", self.frame, len(NAMES), okb, okb)
+            self.xs_hold, xnew = xs, okb
+        if self.extras:
+            xs = self.xs_hold
+            xp = struct.pack("<IBBB", self.frame, len(NAMES), xnew, xnew)
             xp += struct.pack(f"<{6 * len(NAMES)}h", *[max(-32768, min(32767, round(v * (256 if k < 3 else 512))))
                                                        for a, g in xs for k, v in enumerate(a + g)])
             if not (self.drop and random.random() < self.drop):
@@ -357,7 +363,7 @@ class Sim:
             line = f"F,{self.frame},{t_us}" + "".join(f",{self.ok[i]},1,{a[0]:.5f},{a[1]:.5f},{a[2]:.5f},{a[3]:.5f}" for i, a in enumerate(q))
             line += "".join(f",{a}" for a in ages)
             if xs:
-                line += "".join(f",{a[0]:.4f},{a[1]:.4f},{a[2]:.4f},{g[0]:.5f},{g[1]:.5f},{g[2]:.5f},{self.ok[i]},{self.ok[i]}"
+                line += "".join(f",{a[0]:.4f},{a[1]:.4f},{a[2]:.4f},{g[0]:.5f},{g[1]:.5f},{g[2]:.5f},{(xnew >> i) & 1},{(xnew >> i) & 1}"
                                 for i, (a, g) in enumerate(xs))
             line += "\n"
             self.files[self.trial] += line.encode()
@@ -393,6 +399,7 @@ class Sim:
             else:
                 self.extras = c == "a"
                 self.extras_t0 = time.perf_counter() - self.t0
+                self.xs_hold = None
                 self.say(f"@extras {'on' if self.extras else 'off'}")
                 self.info()
         elif c == "p":
