@@ -146,6 +146,7 @@ start just opens the browser.
 | `sd_TRIALnnn.CSV` | the Teensy's SD copy (fetched over the link) |
 | `imu_filled.csv` | `imu.csv` with every missing frame taken from the SD copy (`src` = `link` or `sd`) |
 | `spine_cal.json`, `session_info.json`, `participant.json` | calibration and info at the time of recording |
+| `imu_corrected.csv` · `imu_corrected.json` | optional, from `python host/sensor_correction.py <recording>`: every source column unchanged plus per IMU `ax_c … gz_c` (accelerometer / gyroscope corrected with the newest valid six-face jig calibration); the JSON names the calibration file (path, SHA-256) and the parameters used. The accelerometer is corrected only where a leave-one-face-out check shows the correction helps; the quaternions are not corrected. |
 
 ### When the WiFi drops
 
