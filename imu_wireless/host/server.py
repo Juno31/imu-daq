@@ -40,6 +40,9 @@ MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=ut
 PAGES = {"/": "index.html", "/spine": "spine.html", "/review": "review.html"}
 
 
+EMG_TAIL_S = 0.3                                     # EMG keeps recording this long after the IMUs stopped
+
+
 def load_settings():
     return recorder.read_json(SETTINGS_FILE) or {}
 
@@ -629,6 +632,9 @@ class App:
             self.state = "idle" if self.link.connected else ("connecting" if self.link.want else "disconnected")
         if getattr(rec, "emg", None):                  # EMG after the IMUs, so it covers the last IMU frame
             try:
+                # TCU 3.5.9 stops the stream as soon as STOP arrives (its answer comes ~2.7 s later): without this tail
+                # the last EMG sample was ~5 ms before the last IMU frame arrived (lab test 2026-12-04)
+                time.sleep(EMG_TAIL_S)
                 r = self.emg.stop()
                 if r:
                     self._emg_events(rec, r["res"], "stop", ("t_stop_sent", "t_stop_ack"))

@@ -245,18 +245,21 @@ external start / stop is the hardware Trigger Module). Tested so far against the
   Utility (installed with EMGworks, or standalone from the SDK page), pair the sensors there, then Settings → Delsys EMG
   → *Record EMG* and *Connect*. The SDK host is `127.0.0.1` when the base is on this PC.
 - **Rates:** on Connect the GUI sets `ENDIAN LITTLE`, `BACKWARDS COMPATIBILITY ON`, `UPSAMPLE ON` (the guide's fixed
-  2000 Hz EMG / 148.148 Hz AUX) and reads the actual rates back (`MAX SAMPLES EMG? / FRAME INTERVAL?`); they are saved
-  in `emg.json`. Data: port 50043 = 16 EMG channels, 50044 = 16 × 9 AUX channels, float32 (guide 6.1). Which AUX
+  2000 Hz EMG / 148.148 Hz AUX on the data ports). `MAX SAMPLES EMG? / FRAME INTERVAL?` gives the sensors' native
+  rate instead (1925.9 Hz for the lab's sensor; 0 with none paired), so it is saved only as `rates.native`. Checked on
+  the lab PC (TCU 3.5.9, 2026-12-04): the ports delivered 2000.0 / 148.15 samples per second of PC clock. AUX 1–3 of
+  that sensor are its accelerometer (|a| ≈ 1 g at rest). Data: port 50043 = 16 EMG channels, 50044 = 16 × 9 AUX channels, float32 (guide 6.1). Which AUX
   channels hold the accelerometer depends on the sensor model and mode (guide section 7).
 - **Start:** after the GoPros, before the IMUs: `START`, then the GUI waits for the first EMG data (≤ 3 s) and only
-  then starts the IMUs. **Stop:** IMUs first, then `STOP`; data still on the way is kept (until 0.3 s without any). So
+  then starts the IMUs. **Stop:** IMUs first, then, 0.3 s later, `STOP` (the real Trigno Control Utility stops the stream the moment STOP arrives); data still on the way is kept (until 0.3 s without any). START and STOP each take 1.5–2.9 s to be answered on TCU 3.5.9, so Start and Stop take that much longer. So
   the EMG covers the whole IMU recording. Six-face jig trials have no EMG.
 - **Timing:** `events.csv` gets `emg_start_sent`, `emg_start_ack`, `emg_start_first_data`, `emg_stop_sent`,
   `emg_stop_ack` with the PC time and the board time `t_us` of the newest IMU frame by then.
 - **What the timestamps can and cannot do:** EMG sample 0 was taken after `START` was sent and no later than the
   arrival time of any data block minus the samples before it (a sample cannot arrive before it is taken). `emg.json`
   `sync.emg_t0_window` is that window (PC time) and `emg_t0_window_ms` its width; the Stop summary shows it too.
-  Its width includes the SDK's transfer delay, which Delsys does not state. Measure it over many trials with
+  On TCU 3.5.9 the window is 2.6–2.7 s wide, because `START` is answered only ~2.6 s after it is sent, and the
+  latest possible sample-0 time is 33–57 ms after that answer. So the timestamps alone do not align EMG to the IMUs. Measure it over many trials with
   `python tools/emg_sync.py --summary data`. For the true offset, tape an IMU to a Trigno sensor (or tap both
   together), tap sharply right after Start, record with accelerometer + gyroscope on, and run
   `python tools/emg_sync.py <trial folder> --imu L5 --slot 1`: offset of EMG sample 0 on the IMU time axis
@@ -264,7 +267,9 @@ external start / stop is the hardware Trigger Module). Tested so far against the
 - **Failures:** no SDK server, `START` refused, or no data within 3 s: the trial is recorded without EMG, with a
   warning and an `emg_start_error` event (no half EMG files), unless *Require EMG* is on (then it does not start).
   A stop trigger from a Trigger Module is noted (`emg_stop_trigger`).
-- **Without a base station:** `start.bat --sim --sim-delsys` adds a simulated Trigno SDK server.
+- **Without a base station:** `start.bat --sim --sim-delsys` adds a simulated Trigno SDK server (it copies the real
+  TCU 3.5.9 reply framing and START / STOP delays). **With one, but no IMU board:** `python tools/emg_hwcheck.py`
+  records a few trials and checks them (whole samples, rates, file rows, sync window, per-sensor levels).
 
 ### When the WiFi drops
 

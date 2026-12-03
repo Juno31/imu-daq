@@ -90,7 +90,8 @@ class EmgWithRecordings(unittest.TestCase):
         meta = json.load(open(os.path.join(d, "emg.json")))
         # D1
         self.assertLess(meta["start"]["t_first_emg"], self.board.times["S"], "the board started before EMG data arrived")
-        self.assertLess(self.board.times["E"], self.cmd_time("STOP")[0], "the EMG stopped before the board")
+        self.assertGreater(self.cmd_time("STOP")[0] - self.board.times["E"], server.EMG_TAIL_S - 0.01,
+                           "the EMG must keep recording a little after the board stopped")
         # D2
         ev = {e["kind"]: e for e in self.events(d)}
         for k in ("emg_start_sent", "emg_start_ack", "emg_start_first_data", "emg_stop_sent", "emg_stop_ack"):
