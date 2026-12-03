@@ -88,6 +88,23 @@
 
         <!-- signals -->
         <div class="rv-plots" id="rvPlots">
+          <section class="card rv-videocard hidden" id="rvVideoCard">
+            <div class="fileshead"><h2>Video</h2><span class="hint" id="rvVidHint"></span></div>
+            <div class="rv-vidrow" id="rvVidRow"></div>
+            <div class="rv-vidbar">
+              <span class="spacer"></span>
+              <label class="rv-vidoff" title="Camera whose offset the controls change (or click its video)">Offset of
+                <select id="rvVidCam"></select></label>
+              <label class="rv-vidoff" title="IMU time (s, as on the plots) at video time 0. Video time = IMU time − offset.">
+                <input id="rvVidOff" type="number" step="0.001" class="mono" aria-label="Offset in seconds"> s</label>
+              <button class="btn small ghost" id="rvVidMinus" title="Video one frame later relative to the IMU data">−1 frame</button>
+              <button class="btn small ghost" id="rvVidPlus" title="Video one frame earlier relative to the IMU data">+1 frame</button>
+              <button class="btn small" id="rvVidSave" title="Keep this offset for this recording (video/sync.json)">Save offset</button>
+              <button class="btn small ghost" id="rvVidReset" title="Back to the sync tap / timestamp offset">Reset</button>
+              <button class="btn small" id="rvVidFetch" title="Copy this trial's video from the camera's SD card over USB"><i class="ic ic-download" aria-hidden="true"></i>Fetch video</button>
+            </div>
+            <p class="cap" id="rvVidSrc"></p>
+          </section>
           <section class="card rv-plotcard" id="rvSpinePlot">
             <div class="fileshead"><h2>Spine angles</h2><span class="hint"><span data-seg="up">T6</span> relative to <span data-seg="lo">T11</span></span><div class="spacer"></div>
               <span class="legend"><span><i style="background:var(--roll)"></i>Flexion</span><span><i style="background:var(--pitch)"></i>Lat. bend</span><span><i style="background:var(--yaw)"></i>Axial rot.</span></span></div>

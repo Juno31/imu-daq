@@ -831,3 +831,39 @@ body.recording #setupGroup, body.recording #filesPanel { opacity: .4; pointer-ev
 .pod .podhead .metric.roll { margin-left: 4px; }
 .pod .podhead .metric b { font-size: 14px; }
 .pod .podhead { flex-wrap: wrap; row-gap: 4px; margin-bottom: 4px; }
+
+/* ---------- settings drawer (as in the IMU DAQ GUI, host/static/app.css) ---------- */
+.scrim { position: fixed; inset: 0; background: rgba(10, 14, 22, .35); z-index: 30; }
+.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(400px, 100vw); z-index: 31; overflow-y: auto;
+  background: var(--bg); border-left: 1px solid var(--border); box-shadow: -8px 0 30px rgba(0, 0, 0, .18);
+  padding: 14px 16px 24px; display: flex; flex-direction: column; gap: 14px;
+  transform: translateX(105%); transition: transform .2s ease; }
+.drawer.open { transform: none; }
+.drawerhead { display: flex; align-items: center; justify-content: space-between; }
+.drawerhead h2 { margin: 0; font-size: 14px; }
+.drawerfoot { margin: 0; }
+.drawer .switch { margin-bottom: 8px; }
+.drawer .stats { margin: 6px 0 10px; }
+@media (prefers-reduced-motion: reduce) { .drawer { transition: none; } }
+
+/* GoPro cameras: strip in the Record card + list in Settings */
+.camstrip { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.camstrip:empty { display: none; }
+.cam, .camrow { display: inline-flex; align-items: center; gap: 8px; padding: 5px 10px; border-radius: 8px;
+  background: var(--surface-2); font-size: 12px; color: var(--text-3); min-width: 0; }
+.cam b, .camrow b { color: var(--text); font-weight: 600; }
+.cam i, .camrow i { width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); flex: none; }
+.cam.ok i, .camrow.ok i { background: var(--ok); }
+.cam.busy i, .camrow.busy i, .cam.warn i, .camrow.warn i { background: var(--warn); }
+.cam.bad i, .camrow.bad i { background: var(--bad); }
+.cam.rec i, .camrow.rec i { background: var(--bad); animation: camblink 1.6s ease-in-out infinite; }
+.cam.rec { background: var(--bad-soft); }
+@keyframes camblink { 50% { opacity: .35; } }
+.camnote { font-size: 12px; color: var(--text-3); }
+.camnote.warn { color: var(--warn); }
+.camlist { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 4px; }
+.camrow { display: flex; }
+.camrow span.mono { margin-left: auto; }
+.gpsub { font-size: 13px; margin: 14px 0 6px; }
+.gpcur { display: block; font-size: 11px; color: var(--text-3); margin-top: 2px; min-height: 14px; }
+.gpcur.warn { color: var(--warn); }

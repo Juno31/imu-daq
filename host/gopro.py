@@ -166,18 +166,27 @@ class GoPro:
     def download(self, rel, dest, progress=None):
         """Download one file; progress(bytes_done, bytes_total). Writes to dest.part, then renames."""
         tmp = dest + ".part"
-        with urllib.request.urlopen(f"{self.base}/videos/DCIM/{rel}", timeout=30) as r:
-            total = int(r.headers.get("Content-Length") or 0)
-            done = 0
-            with open(tmp, "wb") as fh:
-                while True:
-                    chunk = r.read(1 << 20)
-                    if not chunk:
-                        break
-                    fh.write(chunk)
-                    done += len(chunk)
-                    if progress:
-                        progress(done, total)
+        try:
+            with urllib.request.urlopen(f"{self.base}/videos/DCIM/{rel}", timeout=30) as r:
+                total = int(r.headers.get("Content-Length") or 0)
+                done = 0
+                with open(tmp, "wb") as fh:
+                    while True:
+                        chunk = r.read(1 << 20)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        done += len(chunk)
+                        if progress:
+                            progress(done, total)
+            if total and done != total:
+                raise OSError(f"{rel}: {done} of {total} bytes")
+        except Exception:
+            try:                            # no half file next to the trial
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
         os.replace(tmp, dest)
         return done
 

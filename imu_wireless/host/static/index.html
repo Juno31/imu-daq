@@ -33,6 +33,7 @@
   </div>
   <a class="btn small ghost" href="/spine" target="_blank" style="text-decoration:none" title="Calibrated 3D spine view (new tab)">Spine view<i class="ic ic-external" aria-hidden="true"></i></a>
   <button class="btn small ghost" id="btnKeys" title="Keyboard shortcuts (?)"><i class="ic ic-keyboard" aria-hidden="true"></i>Keys</button>
+  <button class="btn small ghost" id="btnSettings" title="GoPro cameras and IMU recording options (S)"><i class="ic ic-settings" aria-hidden="true"></i>Settings</button>
 </header>
 
 <div id="banners"></div>
@@ -67,6 +68,8 @@
         <span class="sl"></span><span class="st"><small>IMU</small><b>—</b><span class="sd">—</span></span></button>
       <button class="stile" id="stSd" data-go="connect" title="The Teensy's SD card (full copy of every recording)">
         <span class="sl"></span><span class="st"><small>SD card</small><b>—</b><span class="sd">—</span></span></button>
+      <button class="stile" id="stCam" data-go="drawerGopro" title="GoPro cameras: connected, battery, SD card (click for settings)">
+        <span class="sl"></span><span class="st"><small>Cameras</small><b>—</b><span class="sd">—</span></span></button>
     </div>
     <section class="card fold open" id="foldImu" data-fold="imu">
       <div class="foldhead" tabindex="0" role="button" aria-expanded="true">
@@ -122,10 +125,7 @@
           <button class="btn" id="connUsb">Connect USB</button>
         </div>
         <div class="frow end"><button class="btn ghost" id="disconnect">Disconnect</button></div>
-        <h3>Options</h3>
-        <label class="ck"><input type="checkbox" id="optFill"> After a recording with missing frames, fetch the SD copy and fill the gaps</label>
-        <label class="ck"><input type="checkbox" id="optAuto"> Reconnect to the last WiFi board when the server starts</label>
-        <label class="ck" title="Adds ax ay az (m/s&#178;) and gx gy gz (rad/s) per IMU to imu.csv and the SD copy. Jig trials always record them. 50 Hz with firmware 2.2; summary.json rates_hz shows the rates each IMU reached."><input type="checkbox" id="optExtras"> Record accelerometer + gyroscope in every trial (not only jig trials)</label>
+        <p class="cap">Recording options and GoPro cameras: <a href="#" id="linkSettings">Settings</a> (key <kbd>S</kbd>).</p>
       </section>
       <section class="card stepcard cx-card">
         <h2>Connection check · live pin-out <span class="pill" id="connPill">—</span><span class="spacer"></span>
@@ -446,6 +446,7 @@
           <p class="cap taskinfo" id="taskInfo"></p>
           <div class="takepath mono" id="takePath" title="Where the next trial is saved"></div>
           <p class="cap mono" id="stSdLine"></p>
+          <div class="camstrip" id="camStrip" title="GoPro cameras over USB: started before and stopped after each trial (Settings → GoPro cameras)"></div>
         </div>
       </div>
     </section>
@@ -469,6 +470,58 @@
   <p class="hint filesfoot" id="filesFoot"></p>
 </aside>
 </div>
+
+<!-- Settings drawer (as in the IMU DAQ GUI): GoPro cameras, IMU recording options -->
+<div class="scrim hidden" id="scrim"></div>
+<aside class="drawer" id="drawer" aria-hidden="true" aria-label="Settings">
+  <div class="drawerhead"><h2>Settings</h2><button class="btn small ghost iconly" id="btnCloseDrawer" title="Close (Esc)" aria-label="Close"><i class="ic ic-x" aria-hidden="true"></i></button></div>
+
+  <section class="card" id="goproCard">
+    <h2>GoPro cameras <span class="hint" id="gpHint">USB-C · GoPro Connect</span></h2>
+    <div class="row">
+      <label class="switch"><input type="checkbox" id="gpEnabled"><span></span> Record video</label>
+      <label class="switch" title="Copy each trial's video into &lt;trial&gt;/video/ after Stop (off: the videos stay on the SD cards)"><input type="checkbox" id="gpDownload"><span></span> Download after stop</label>
+    </div>
+    <div class="row">
+      <label class="switch" title="Refuse to start the recording if any camera fails to start"><input type="checkbox" id="gpRequire"><span></span> Require all cameras</label>
+    </div>
+    <div class="row">
+      <button class="btn small" id="btnGpRescan" title="Look for cameras on USB and connect (cameras are not connected until you press this)">Connect</button>
+      <button class="btn small ghost" id="btnGpDisconnect" title="Disconnect every camera">Disconnect</button>
+    </div>
+    <div class="camlist" id="gpList"></div>
+    <h3 class="gpsub">Video settings <span class="hint">same on all cameras · kept and re-applied when a camera connects</span></h3>
+    <div class="grid2" id="gpVideo"></div>
+    <div class="row">
+      <button class="btn small" id="btnGpApply" title="Set these on every connected camera (video mode first)">Apply to all cameras</button>
+      <button class="btn small ghost" id="btnGpRead" title="Read the current settings from the cameras">Read from cameras</button>
+    </div>
+    <p class="note" id="gpVideoNote"></p>
+    <p class="note">On each camera: Preferences → Connections → USB Connection → GoPro Connect, and Auto Power Down → Never
+      (a camera cannot be woken over USB). The cameras start before the IMUs and stop after them; events.csv has each
+      camera's start / stop times with the IMU frame. Not in six-face jig trials.</p>
+  </section>
+
+  <section class="card" id="imuCard">
+    <h2>IMU recording <span class="hint" id="imuHint"></span></h2>
+    <label class="switch" title="Adds ax ay az (m/s&#178;) and gx gy gz (rad/s) per IMU to imu.csv and the SD copy. Jig trials always record them. 50 Hz with firmware 2.2; summary.json rates_hz shows the rates each IMU reached."><input type="checkbox" id="optExtras"><span></span> Record accelerometer + gyroscope in every trial</label>
+    <label class="switch"><input type="checkbox" id="optFill"><span></span> Fill missing frames from the SD copy after Stop</label>
+    <label class="switch"><input type="checkbox" id="optAuto"><span></span> Reconnect to the last board when the server starts</label>
+    <dl class="stats" id="imuStats">
+      <div><dt>Frames</dt><dd id="imuRate">—</dd></div>
+      <div><dt>Accel + gyro</dt><dd id="imuExtras">—</dd></div>
+      <div><dt>Firmware</dt><dd id="imuFw" class="ellip">—</dd></div>
+      <div><dt>IMUs streaming</dt><dd id="imuOk">—</dd></div>
+    </dl>
+    <div class="row">
+      <button class="btn small ghost" id="btnImuRestart" title="Restart the IMUs: each one reports OK or why not (r)"><i class="ic ic-refresh" aria-hidden="true"></i>Restart IMUs</button>
+      <a class="btn small ghost" href="#connect" id="linkConnCheck">Connection check ›</a>
+    </div>
+    <p class="note">The IMU rate (100 Hz) and the accelerometer / gyroscope rate (50 Hz) are set in the Teensy firmware
+      (FRAME_PERIOD_US, EXTRAS_US). Hardware resets: ⟲ Reset in the top bar.</p>
+  </section>
+  <p class="hint drawerfoot">Keyboard shortcuts: press <kbd>?</kbd> anywhere.</p>
+</aside>
 
 <!-- Transport bar (always at the bottom): take name, timecode, frame count, record / stop, marker -->
 <footer class="transport" id="transport">
@@ -504,6 +557,7 @@
       <dt><kbd>B</kbd></dt><dd>Forward bend (after the still hold)</dd>
       <dt><kbd>1</kbd> <kbd>2</kbd></dt><dd>Open / close IMU · Event log</dd>
       <dt><kbd>Esc</kbd></dt><dd>Leave a text field · close panels</dd>
+      <dt><kbd>S</kbd></dt><dd>Settings (GoPro cameras, IMU recording options)</dd>
       <dt><kbd>?</kbd></dt><dd>This list</dd>
     </dl>
     <p class="hint">Keys do nothing while typing in a text field: press <kbd>Esc</kbd> first. Space ignores a second press within 1 s.</p>
