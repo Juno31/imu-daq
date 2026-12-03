@@ -175,6 +175,7 @@ They feed packets built as the firmware builds them through the link parser into
 | `imu_filled.csv` | `imu.csv` with every missing frame taken from the SD copy (`src` = `link` or `sd`) |
 | `spine_cal.json`, `session_info.json`, `participant.json` | calibration and info at the time of recording |
 | `video/` | with GoPros on: `<trial>_cam1.mp4` (`_cam1_ch01.mp4`, … for long videos split into chapters on the card), and `video.json`: each camera's model, serial, video settings, PC times of the start request / answer / first "encoding" state and of the stop, and the files (copied, or still on the card with their SD path). `sync_tap.json` from `tools/gopro_sync.py`, `sync.json` = offsets set by hand in Review |
+| `emg.csv` · `emg_aux.csv` · `emg_timing.csv` · `emg.json` | with Delsys EMG on: EMG of the 16 sensor slots (`sample, t_s`, `<name>_emg`, 2000 Hz, as the Trigno SDK delivers it), the 9 AUX channels of each sensor active at Start (`<name>_aux1..9`, 148.148 Hz), the PC arrival time of every data block, and the base, sensors, rates, sample counts, START / STOP times and the sync window. `emg_sync_tap.json` from `tools/emg_sync.py` |
 | `imu_corrected.csv` · `imu_corrected.json` | optional, from `python host/sensor_correction.py <recording>`: every source column unchanged plus per IMU `ax_c … gz_c` (accelerometer / gyroscope corrected with the newest valid six-face jig calibration); the JSON names the calibration file (path, SHA-256) and the parameters used. The accelerometer is corrected only where a leave-one-face-out check shows the correction helps; the quaternions are not corrected. |
 
 ### Settings (⚙ in the top bar, key `S`)
@@ -184,6 +185,8 @@ A drawer on the right, as in the IMU DAQ GUI:
 - **GoPro cameras:** *Record video*, *Download after stop*, *Require all cameras* (refuse to start when a camera does
   not start), *Connect* / *Disconnect*, the cameras found (battery, SD card, recording, copy progress) and their video
   settings (resolution, frame rate, lens, HyperSmooth: same on all cameras, applied again whenever a camera connects).
+- **Delsys EMG:** *Record EMG*, *Require EMG*, the Trigno SDK host, *Connect* / *Disconnect*, the paired sensors (give
+  each slot a name, e.g. `ESL`, to name its columns), live EMG / AUX rates, base serial and firmware.
 - **IMU recording:** record accelerometer + gyroscope in every trial, fill missing frames from the SD copy, reconnect
   to the last board at start; frame and accelerometer rates, firmware, IMUs streaming; *Restart IMUs*. The IMU rates
   themselves are firmware constants (`FRAME_PERIOD_US`, `EXTRAS_US`).
@@ -229,6 +232,39 @@ found from the PC's own address on that network, no setup. Press *Connect* in Se
   player.
 - **Without a camera:** `start.bat --sim --sim-gopro 2` adds two simulated cameras (`host/sim_gopro.py`);
   `--sim-gopro-mp4 FILE` makes them record a real MP4 (to try the player).
+
+### Delsys EMG (Trigno SDK)
+
+`host/delsys.py` records Delsys Trigno EMG itself through the **Trigno SDK**: the Trigno Control Utility's TCP server
+(Delsys: "a license-free server which delivers digital samples over a TCP/IP connection",
+[delsys.com/support/trigno-sdk](https://delsys.com/support/trigno-sdk/); protocol from the *Trigno SDK User's Guide*
+MAN-025-3-5). EMGworks is not used and cannot be started from here: Delsys documents no remote control for it (its only
+external start / stop is the hardware Trigger Module). Tested so far against the simulator `host/sim_delsys.py` only.
+
+- **Setup:** close EMGworks (the guide does not say whether both can use the base at once), start the Trigno Control
+  Utility (installed with EMGworks, or standalone from the SDK page), pair the sensors there, then Settings → Delsys EMG
+  → *Record EMG* and *Connect*. The SDK host is `127.0.0.1` when the base is on this PC.
+- **Rates:** on Connect the GUI sets `ENDIAN LITTLE`, `BACKWARDS COMPATIBILITY ON`, `UPSAMPLE ON` (the guide's fixed
+  2000 Hz EMG / 148.148 Hz AUX) and reads the actual rates back (`MAX SAMPLES EMG? / FRAME INTERVAL?`); they are saved
+  in `emg.json`. Data: port 50043 = 16 EMG channels, 50044 = 16 × 9 AUX channels, float32 (guide 6.1). Which AUX
+  channels hold the accelerometer depends on the sensor model and mode (guide section 7).
+- **Start:** after the GoPros, before the IMUs: `START`, then the GUI waits for the first EMG data (≤ 3 s) and only
+  then starts the IMUs. **Stop:** IMUs first, then `STOP`; data still on the way is kept (until 0.3 s without any). So
+  the EMG covers the whole IMU recording. Six-face jig trials have no EMG.
+- **Timing:** `events.csv` gets `emg_start_sent`, `emg_start_ack`, `emg_start_first_data`, `emg_stop_sent`,
+  `emg_stop_ack` with the PC time and the board time `t_us` of the newest IMU frame by then.
+- **What the timestamps can and cannot do:** EMG sample 0 was taken after `START` was sent and no later than the
+  arrival time of any data block minus the samples before it (a sample cannot arrive before it is taken). `emg.json`
+  `sync.emg_t0_window` is that window (PC time) and `emg_t0_window_ms` its width; the Stop summary shows it too.
+  Its width includes the SDK's transfer delay, which Delsys does not state. Measure it over many trials with
+  `python tools/emg_sync.py --summary data`. For the true offset, tape an IMU to a Trigno sensor (or tap both
+  together), tap sharply right after Start, record with accelerometer + gyroscope on, and run
+  `python tools/emg_sync.py <trial folder> --imu L5 --slot 1`: offset of EMG sample 0 on the IMU time axis
+  (± ~13 ms from the two accelerometer rates), and its distance from the timestamp window (`emg_sync_tap.json`).
+- **Failures:** no SDK server, `START` refused, or no data within 3 s: the trial is recorded without EMG, with a
+  warning and an `emg_start_error` event (no half EMG files), unless *Require EMG* is on (then it does not start).
+  A stop trigger from a Trigger Module is noted (`emg_stop_trigger`).
+- **Without a base station:** `start.bat --sim --sim-delsys` adds a simulated Trigno SDK server.
 
 ### When the WiFi drops
 
