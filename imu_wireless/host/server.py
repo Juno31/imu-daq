@@ -34,7 +34,8 @@ STATIC = os.path.join(HERE, "static")
 DEFAULT_DATA = os.path.join(os.path.dirname(HERE), "data")
 SETTINGS_FILE = os.path.join(HERE, "settings.json")
 MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
-        ".json": "application/json", ".ico": "image/x-icon", ".png": "image/png", ".svg": "image/svg+xml"}
+        ".json": "application/json", ".ico": "image/x-icon", ".png": "image/png", ".svg": "image/svg+xml",
+        ".woff2": "font/woff2"}
 PAGES = {"/": "index.html", "/spine": "spine.html", "/review": "review.html"}
 
 

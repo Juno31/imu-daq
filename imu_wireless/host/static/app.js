@@ -62,7 +62,7 @@
     if (bad === "ok") bad = false;
     const el = document.createElement("div");
     el.className = "tst" + (bad ? " bad" : "");
-    el.innerHTML = `<span class="ti">${bad ? "!" : "✓"}</span><span class="tm"></span><span></span><button class="tx">×</button>`;
+    el.innerHTML = `<span class="ti">${bad ? "!" : '<i class="ic ic-check" aria-hidden="true"></i>'}</span><span class="tm"></span><span></span><button class="tx">×</button>`;
     el.querySelector(".tm").textContent = text;
     el.querySelector(".tx").onclick = () => el.remove();
     $("toasts").appendChild(el);
@@ -179,7 +179,7 @@
     const r = document.createElement("div");
     r.className = "teamrow";
     r.innerHTML = `<input placeholder="Name" class="tn"><input placeholder="Role" list="siRoles" class="tr"><input placeholder="Contact (optional)" class="tc">` +
-      `<button class="btn small ghost" type="button" title="Remove">✕</button>`;
+      `<button class="btn small ghost" type="button" title="Remove" aria-label="Remove"><i class="ic ic-x" aria-hidden="true"></i></button>`;
     r.querySelector(".tn").value = p.name || ""; r.querySelector(".tr").value = p.role || ""; r.querySelector(".tc").value = p.contact || "";
     r.querySelector("button").onclick = () => r.remove();
     $("siTeam").appendChild(r);
@@ -299,7 +299,7 @@
         `<td><b>${esc(p.subject)}</b>${on ? ' <span class="pill ok">selected</span>' : ""}${p.unregistered ? ' <span class="pill warn" title="Has recordings but no participant information">no info</span>' : ""}</td>` +
         `<td class="pp-name">${esc(p.name || "")}</td><td>${num(p.age)}</td><td>${esc(p.sex || "—")}</td><td>${num(p.height_cm, 1)}</td><td>${num(p.weight_kg, 1)}</td>` +
         `<td>${esc(p.group || "—")}</td><td class="mono">${esc(p.last_seen || "—")}</td>` +
-        `<td><button class="btn small ghost pp-tg" type="button" title="Show the recordings">${p.recordings} ${open ? "▴" : "▾"}</button></td>` +
+        `<td><button class="btn small ghost pp-tg" type="button" title="Show the recordings">${p.recordings} <i class="ic ic-${open ? "chev-up" : "chev-down"}" aria-hidden="true"></i></button></td>` +
         `<td>${on ? "" : '<button class="btn small pp-sel" type="button">Select</button>'}</td></tr>` + recs;
     }).join("");
     $("ppList").innerHTML = `<table class="pp-table"><thead><tr><th>Subject ID</th><th>Name</th><th>Age</th><th>Sex</th><th>Height cm</th><th>Weight kg</th>` +
@@ -337,7 +337,7 @@
       const bars = b.rssi ? Math.max(0, Math.min(4, Math.round((b.rssi + 95) / 10))) : 0;
       return `<div class="brow${a === cur ? " cur" : ""}"><span class="dot ${a === cur ? "on" : ""}"></span>
         <b>${esc(b.name)}</b><span class="mono">${esc(a)}</span>
-        <span class="hint">${b.mode === "ap" ? "own network" : esc(b.ssid)}${b.rssi ? ` · ${b.rssi} dBm ${"▮".repeat(bars)}${"▯".repeat(4 - bars)}` : ""}${b.client && a !== cur ? " · in use" : ""}</span>
+        <span class="hint">${b.mode === "ap" ? "own network" : esc(b.ssid)}${b.rssi ? ` · ${b.rssi} dBm <span class="bars" title="${bars} of 4">${[0, 1, 2, 3].map((i) => `<i${i < bars ? ' class="on"' : ""}></i>`).join("")}</span>` : ""}${b.client && a !== cur ? " · in use" : ""}</span>
         <button class="btn small" data-addr="${esc(a)}">${a === cur ? "Reconnect" : "Connect"}</button></div>`;
     }).join("") : `<div class="empty">No bridge heard yet. Is the PC on the same WiFi (or the bridge's own IMU-WIFI-xxxx network)?</div>`;
     $("beaconHint").textContent = j.beacon_error ? j.beacon_error + " — enter the address below." :
@@ -402,7 +402,7 @@
     const anyDown = conn && names.some((n) => !okOf(n));
     const both = (w) => w.includes("1");                         // a "both buses" button needs the wire on at least one
     const rows = [
-      ["All devices", btn("all", "", "↻ Reset all devices", "Reset all devices", fw, anyDown) +
+      ["All devices", btn("all", "", "Reset all devices", "Reset all devices", fw, anyDown) +
         `<span class="nw" title="Frees both I2C buses, then power-cycles both buses (muxes + all IMUs restart). The Teensy and the WiFi bridge keep running.">` +
         `buses + muxes + IMUs · not Teensy / bridge</span>`],
       ["IMU", names.map((n, i) => btn("imu", n, n, `Reset ${n}`, true, conn && !okOf(n))).join("") +
@@ -587,7 +587,7 @@
     }
     $("btnGpRescan").disabled = lock || !cfg.enabled || !!g.action;
     $("btnGpDisconnect").disabled = lock || !!g.action || (!g.connected && !cams.length);
-    setTxt("btnGpRescan", g.action === "connect" ? "Connecting…" : g.connected ? "↻ Rescan" : "Connect");
+    setTxt("btnGpRescan", g.action === "connect" ? "Connecting…" : g.connected ? "Rescan" : "Connect");
     // video settings: one select per setting; per-camera current values under it
     const v = g.video || { settings: [], errors: {} }, box = $("gpVideo");
     const names = cams.filter((c) => c.online).map((c) => c.name);
@@ -633,8 +633,8 @@
       return { state, cls, bat, sd, tip };
     };
     let html;
-    if (!cfg.enabled) html = `<span class="camnote">Video off (⚙ Settings → GoPro cameras)</span>`;
-    else if (!g.connected && !cams.length) html = `<span class="camnote warn">Cameras not connected: ⚙ Settings → GoPro cameras → Connect</span>`;
+    if (!cfg.enabled) html = `<span class="camnote">Video off (Settings → GoPro cameras)</span>`;
+    else if (!g.connected && !cams.length) html = `<span class="camnote warn">Cameras not connected: Settings → GoPro cameras → Connect</span>`;
     else if (!cams.length) html = `<span class="camnote warn">No GoPro found over USB: plug in each camera by USB-C and set USB Connection → GoPro Connect</span>`;
     else html = cams.map((c) => { const x = cell(c);
       return `<span class="cam ${x.cls}" title="${esc(x.tip)}"><i></i><b>${esc(c.name)}</b><span>${esc(x.state)}</span><span class="mono">bat ${x.bat}</span><span class="mono">SD ${x.sd}</span></span>`; }).join("");
@@ -1150,7 +1150,7 @@
     const run = calRecKind();
     for (const [k, c] of Object.entries(CALREC)) {
       const b = $(c.btn), mine = run === k;
-      b.textContent = mine ? `■ Stop · ${S.rec.elapsed.toFixed(0)} s` : "● Record";
+      b.innerHTML = mine ? `<i class="ic ic-stop" aria-hidden="true"></i>Stop · ${S.rec.elapsed.toFixed(0)} s` : `<i class="ic ic-rec" aria-hidden="true"></i>Record`;
       b.classList.toggle("stop", mine);
       b.disabled = !mine && (!!(S && S.rec) || !(S && S.link && S.link.connected) || S.state !== "idle");
     }
@@ -1255,20 +1255,20 @@
       AXES.map((a) => {
         const f = faceHold[a], s = f ? f.secs : 0;
         return `<tr><td class="mono"><b>${a}</b>${a === cur ? (faceHold.still ? ' <span class="good">· now, still</span>' : ' <span class="warn">· now, moving</span>') : ""}</td>` +
-          `<td class="mono ${s >= 15 ? "good" : s > 0 ? "warn" : ""}">${s.toFixed(0)} s</td><td>${s >= 15 ? '<span class="st good">✓</span>' : ""}</td></tr>`;
+          `<td class="mono ${s >= 15 ? "good" : s > 0 ? "warn" : ""}">${s.toFixed(0)} s</td><td>${s >= 15 ? '<span class="st good"><i class="ic ic-check" aria-hidden="true"></i></span>' : ""}</td></tr>`;
       }).join("") + `</tbody></table><p class="cap">Face = the axis of ${esc(jigRef || names[0] || "the first IMU")} that points up. ` +
       `<span class="${done === 6 ? "good" : ""}">${done} of 6 faces done${done === 6 ? ": stop and analyse" : ""}.</span></p>`;
   }
   function renderJigRec() {
     const run = jigRunning(), r = S.rec;
-    $("btnJigRec").textContent = run ? "■ Stop six-face trial" : "● Record six-face trial";
+    $("btnJigRec").innerHTML = run ? `<i class="ic ic-stop" aria-hidden="true"></i>Stop six-face trial` : `<i class="ic ic-rec" aria-hidden="true"></i>Record six-face trial`;
     $("btnJigRec").classList.toggle("stop", run);
     $("btnJigRec").disabled = (!run && (S.state !== "idle" || !(S.link && S.link.connected))) || (!!r && !run);
     $("btnJigAnalyze").disabled = !!r;
     $("jigRecInfo").textContent = run ? `recording ${r.name} · ${r.elapsed.toFixed(0)} s · hold each face still ≥ 15 s, then turn the jig` :
       S.extras ? "accelerometer + gyroscope streaming" : "";
     const up = S.board && +S.board.up_s;
-    $("warmup").textContent = up ? `· board on for ${Math.floor(up / 60)} min${up >= 600 ? " ✓" : ""}` : "";
+    $("warmup").innerHTML = up ? `· board on for ${Math.floor(up / 60)} min${up >= 600 ? ' <i class="ic ic-check" aria-hidden="true"></i>' : ""}` : "";
     if (run || Object.keys(faceHold).length) renderJigFaces();
     else if (!$("jigFaces").innerHTML) $("jigFaces").innerHTML = '<p class="cap">Starts with the recording.</p>';
   }
@@ -1305,7 +1305,7 @@
     const rows = Object.entries(o.imus || {}).map(([n, r]) => {
       const a = r.accel, g = r.gyro || {};
       const mt = (o.mounting || {})[n], turned = mt && mt.startsWith("turned");
-      return `<tr><td><b>${esc(n)}</b>${n === o.reference ? ' <span class="hint">ref</span>' : turned ? ` <span class="hint" title="${esc(mt)}">↻ ${esc(mt.replace(/^turned (\d+) deg about (\w).*/, "$1° $2"))}</span>` : ""}</td>` +
+      return `<tr><td><b>${esc(n)}</b>${n === o.reference ? ' <span class="hint">ref</span>' : turned ? ` <span class="hint" title="${esc(mt)}"><i class="ic ic-rotate" aria-hidden="true"></i> ${esc(mt.replace(/^turned (\d+) deg about (\w).*/, "$1° $2"))}</span>` : ""}</td>` +
         `<td class="mono">${f3(g.bias_dps)}</td><td class="mono">${a ? f3(a.bias_ms2) : "—"}</td>` +
         `<td class="mono">${a ? f3(a.scale_error_pct, 2) : "—"}</td><td class="mono">${a ? (+a.misalignment_deg).toFixed(2) + "°" : "—"}</td>` +
         `<td class="mono">${a ? (+a.residual_rms_ms2).toFixed(4) : "—"}</td></tr>`;
@@ -1316,7 +1316,7 @@
       `${age != null ? ` · ${age === 0 ? "today" : age + " day" + (age > 1 ? "s" : "") + " ago"}` : ""}: no need to repeat it per participant.` +
       `${age > 7 ? ' <span class="warn">Over a week old: record it again.</span>' : ""}</p>` : "") +
       `<table><thead><tr><th>IMU</th><th>gyro bias °/s</th><th>acc bias m/s²</th><th>scale err %</th><th>axis misalign.</th><th>fit resid.</th></tr></thead>` +
-      `<tbody>${rows}</tbody></table><p class="cap"><span class="${o.ok ? "good" : "warn"}">${o.ok ? "✓ complete" : "! " + esc((o.problems || []).join("; "))}</span>` +
+      `<tbody>${rows}</tbody></table><p class="cap"><span class="${o.ok ? "good" : "warn"}">${o.ok ? '<i class="ic ic-check" aria-hidden="true"></i> complete' : "! " + esc((o.problems || []).join("; "))}</span>` +
       ` · faces ${esc((o.poses_found || []).join(" "))}${pairs ? " · sensor-to-sensor: " + pairs : ""} · <span class="mono">${esc(j.rel)}/jig_calibration.json</span> · ${esc(o.when || "")}</p>` +
       ((o.recordings || []).length > 1 ? `<p class="cap">Faces combined from ${o.recordings.length} recordings of this jig session (last hour): ` +
         Object.entries(o.faces_from || {}).map(([f, r]) => `<span class="mono">${esc(f)}</span> ${esc(r.replace(/^.*_jigcal_/, ""))}`).join(" · ") +

@@ -6,6 +6,7 @@
 <title>Spine View</title>
 <link rel="stylesheet" href="/static/app.css">
 <link rel="stylesheet" href="/static/spine.css">
+<link rel="stylesheet" href="/static/ui.css">
 <script>/* ?embed: only the 3D rendering (used inside the main GUI) */ if (new URLSearchParams(location.search).has("embed")) document.documentElement.classList.add("embed");</script>
 <script type="importmap">
 { "imports": {
@@ -16,12 +17,12 @@
 </head>
 <body>
 <header class="topbar">
-  <div class="brand"><span class="logo">◆</span> Spine view</div>
+  <div class="brand"><i class="logo" aria-hidden="true"></i> Spine view</div>
   <div class="chip" id="connChip"><span class="dot" id="connDot"></span><span id="connText">Connecting…</span></div>
   <div class="badge" id="stateBadge">—</div>
   <div class="spacer"></div>
   <div class="chip mono" id="calChip">not calibrated</div>
-  <a class="chip linkchip" href="/" title="Connection, session and recording">← IMU Wireless</a>
+  <a class="btn small ghost linkchip" href="/" title="Connection, session and recording">← IMU Wireless</a>
 </header>
 
 <main class="spine-layout">
@@ -65,7 +66,7 @@
     <div id="three" class="three"></div>
     <div class="overlay" id="overlay">Loading 3D…</div>
     <div class="calgate hidden" id="calGate" role="status">
-      <div class="cg-icon">◎</div>
+      <div class="cg-icon"><i class="ic ic-target" aria-hidden="true"></i></div>
       <b id="calGateTitle">Static calibration not done</b>
       <p id="calGateText">The spine model is shown once the participant's neutral posture and body axes are known.</p>
       <ol class="cg-steps">

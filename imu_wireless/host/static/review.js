@@ -20,7 +20,7 @@ let emgOnly = false, anyway = false, spine = null, spineReady = null, tracks = [
 function toast(text, bad) {
   const el = document.createElement("div");
   el.className = "tst" + (bad ? " bad" : "");
-  el.innerHTML = `<span class="ti">${bad ? "!" : "✓"}</span><span class="tm"></span><span></span><button class="tx">×</button>`;
+  el.innerHTML = `<span class="ti">${bad ? "!" : '<i class="ic ic-check" aria-hidden="true"></i>'}</span><span class="tm"></span><span></span><button class="tx">×</button>`;
   el.querySelector(".tm").textContent = text;
   el.querySelector(".tx").onclick = () => el.remove();
   $("toasts").appendChild(el);
@@ -54,8 +54,8 @@ function renderList() {
     el.className = "rv-sess" + (D && D.meta.rel === s.rel ? " on" : "");
     let tag = s.missing ? (s.filled ? `<span class="pill ok tag">SD filled</span>` : `<span class="pill warn tag">${s.missing} missing</span>`)
       : `<span class="pill ok tag">complete</span>`;
-    if (s.sync === true) tag = `<span class="pill ok tag">SYNC ✓</span>`;
-    else if (s.sync === false) tag = `<span class="pill bad tag">SYNC ✗</span>`;
+    if (s.sync === true) tag = `<span class="pill ok tag">SYNC <i class="ic ic-check" aria-hidden="true"></i></span>`;
+    else if (s.sync === false) tag = `<span class="pill bad tag">SYNC <i class="ic ic-x" aria-hidden="true"></i></span>`;
     if (s.aborted) tag = `<span class="pill warn tag">ABORTED</span>`;
     el.innerHTML = `<span class="who"></span>${tag}<span class="meta"></span>`;
     el.querySelector(".who").textContent = sessTitle(s);
@@ -68,7 +68,7 @@ function renderList() {
       const b = document.createElement("button");
       b.className = "btn small ghost rv-fetch";
       b.title = `Download ${s.sd_file} from the Teensy's SD card into this recording's folder` + (s.missing ? " and fill the missing frames" : "");
-      b.textContent = `⇩ Fetch SD copy · ${s.sd_file}`;
+      b.innerHTML = `<i class="ic ic-download" aria-hidden="true"></i>`; b.append(`Fetch SD copy · ${s.sd_file}`);
       b.onclick = () => fetchSd(s.rel, b);
       box.appendChild(b);
     }
@@ -76,8 +76,8 @@ function renderList() {
     if (s.video && s.video.cams && !s.video.mp4 && s.rel) {
       const b = document.createElement("button");
       b.className = "btn small ghost rv-fetch vid";
-      b.title = "Copy this trial's GoPro video from the camera's SD card (camera on USB, connected in ⚙ Settings)";
-      b.textContent = "⇩ Fetch video from GoPro";
+      b.title = "Copy this trial's GoPro video from the camera's SD card (camera on USB, connected in Settings)";
+      b.innerHTML = `<i class="ic ic-download" aria-hidden="true"></i>Fetch video from GoPro`;
       b.onclick = () => fetchVideo(s.rel, b);
       box.appendChild(b);
     }
@@ -85,12 +85,12 @@ function renderList() {
 }
 
 async function fetchVideo(rel, b) {
-  const label = b.textContent;
+  const label = b.innerHTML;
   b.disabled = true; b.textContent = "Asking the camera…";
   let j;
   try { j = await (await fetch("/api/gopro/fetch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rel }) })).json(); }
   catch { j = { ok: false, error: "server not reachable" }; }
-  if (!j.ok) { toast(j.error || "Video fetch failed", true); b.disabled = false; b.textContent = label; return; }
+  if (!j.ok) { toast(j.error || "Video fetch failed", true); b.disabled = false; b.innerHTML = label; return; }
   const want = new Set(j.cams || []);
   for (;;) {                                   // progress from the server state until every camera is done
     await new Promise((r) => setTimeout(r, 700));
@@ -116,7 +116,7 @@ async function fetchSd(rel, b) {
   let j;
   try { j = await (await fetch("/api/fetch_sd", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rel }) })).json(); }
   catch { j = { ok: false, error: "server not reachable" }; }
-  if (!j.ok) { toast(j.error || "SD fetch failed", true); b.disabled = false; b.textContent = "⇩ Fetch SD copy (try again)"; return; }
+  if (!j.ok) { toast(j.error || "SD fetch failed", true); b.disabled = false; b.innerHTML = `<i class="ic ic-download" aria-hidden="true"></i>Fetch SD copy (try again)`; return; }
   for (;;) {                                   // progress from the server state until the download ends
     await new Promise((r) => setTimeout(r, 700));
     let st;
@@ -319,7 +319,7 @@ function axisTrack(parent) {
       for (const e of D.events || []) {
         if (e.type !== "marker" || e.t == null || e.t < view[0] || e.t > view[1]) continue;
         const x = ((e.t - view[0]) / (view[1] - view[0])) * W;
-        g.fillStyle = css("--accent"); g.textAlign = "left"; g.fillText("⚑ " + (e.detail || "").slice(0, 24), x + 3, 12);
+        g.fillStyle = css("--accent"); g.textAlign = "left"; g.fillText((e.detail || "marker").slice(0, 24), x + 3, 12);
       }
     },
     value() { return ""; },
@@ -512,7 +512,7 @@ function loadCam(name) {
   $("rvVidFetch").classList.toggle("hidden", has);
   for (const id of ["rvVidOff", "rvVidMinus", "rvVidPlus", "rvVidSave", "rvVidReset"]) $(id).disabled = !has;
   $("rvVidMsg").textContent = has ? "" : c.error ? `Not copied: ${c.error}. The video should still be on the camera's SD card.`
-    : "The video is on the camera's SD card. Connect the camera (⚙ Settings in the recorder) and press Fetch video.";
+    : "The video is on the camera's SD card. Connect the camera (Settings in the recorder) and press Fetch video.";
   if (has) { showChapter(0); syncVideo(true); }
 }
 function showChapter(i) {
@@ -606,10 +606,10 @@ let lastTs = 0;
 function play() {
   if (!D) return;
   if (cur >= full[1] - 1e-3) cur = full[0];
-  playing = true; lastTs = performance.now(); $("rvPlay").textContent = "❚❚"; $("rvPlay").classList.add("on");
+  playing = true; lastTs = performance.now(); $("rvPlay").innerHTML = `<i class="ic ic-pause" aria-hidden="true"></i>`; $("rvPlay").setAttribute("aria-label", "Pause"); $("rvPlay").classList.add("on");
   requestAnimationFrame(tick);
 }
-function pause() { playing = false; $("rvPlay").textContent = "▶"; $("rvPlay").classList.remove("on"); vid.pause(); }
+function pause() { playing = false; $("rvPlay").innerHTML = `<i class="ic ic-play" aria-hidden="true"></i>`; $("rvPlay").setAttribute("aria-label", "Play"); $("rvPlay").classList.remove("on"); vid.pause(); }
 function tick(ts) {
   if (!playing) return;
   cur += ((ts - lastTs) / 1000) * speed; lastTs = ts;
