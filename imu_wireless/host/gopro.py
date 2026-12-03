@@ -92,6 +92,7 @@ class GoPro:
         self.error = ""
         self.last_seen = 0.0
         self.usb_ok = False     # wired USB control enabled
+        self.seen = False       # answered at least once (IMU Wireless: Hyper-V / WSL adapters also use 172.2X.1YZ.n)
 
     def _get(self, path, timeout=3.0, raw=False):
         with urllib.request.urlopen(self.base + path, timeout=timeout) as r:
@@ -138,7 +139,7 @@ class GoPro:
         st = self._get("/gopro/camera/state", timeout=2.0).get("status", {})
         self.state = {k: st.get(k) for k in (ST_BUSY, ST_ENCODING, ST_VIDEO_SECS, ST_SD_STATUS,
                                               ST_SD_FREE_KB, ST_BATTERY_PCT)}
-        self.online, self.error, self.last_seen = True, "", time.time()
+        self.online, self.error, self.last_seen, self.seen = True, "", time.time(), True
         return self.state
 
     def load_info(self):
@@ -229,7 +230,7 @@ class GoProRig:
         if cam.serial and cam.serial in names:
             return names[cam.serial]
         with self.lock:
-            order = sorted(self.cams)
+            order = sorted(ip for ip, c in self.cams.items() if c.seen)
         return f"cam{order.index(cam.ip) + 1}" if cam.ip in order else cam.ip
 
     @property
@@ -354,11 +355,11 @@ class GoProRig:
                 if act:
                     now_on = [self.name_of(c) for c in self.online()]
                     new = [n for n in now_on if n not in before]
-                    off = [self.name_of(c) for c in cams if not c.online]
+                    off = [self.name_of(c) for c in cams if not c.online and c.seen]
                     self.log("info", f"GoPro {act}: {len(now_on)} connected"
                                      + (f" (new: {', '.join(new)})" if new else "")
                                      + (f"; not connected: {', '.join(off)}" if off else "")
-                                     + ("" if cams else "; no camera found - is it on"
+                                     + ("" if any(c.seen for c in cams) else "; no camera found - is it on"
                                         + (" and in pairing mode?" if act == "pair" else "?")), "gopro")
                     self.action = ""
             time.sleep(2.0)
@@ -644,8 +645,8 @@ class GoProRig:
                 "video": self.video_view()}
 
     def snapshot_cams(self):
-        with self.lock:
-            cams = sorted(self.cams.values(), key=lambda c: c.ip)
+        with self.lock:                     # addresses that never answered are not cameras (virtual adapters)
+            cams = sorted((c for c in self.cams.values() if c.seen), key=lambda c: c.ip)
         out = []
         for c in cams:
             s = c.state
