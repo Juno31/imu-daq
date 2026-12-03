@@ -161,6 +161,17 @@ class GoPro:
         return str(self.info.get("serial_number") or "")
 
     # ---- media ----
+    def media_list(self):
+        """{'DIR/FILE': {"cre": creation time (camera clock, s), "s": bytes}} of every file on the SD card."""
+        out = {}
+        for d in self._get("/gopro/media/list", timeout=5.0).get("media", []):
+            for f in d.get("fs", []):
+                try:
+                    out[f"{d.get('d')}/{f.get('n')}"] = {"cre": int(f.get("cre") or 0), "s": int(f.get("s") or 0)}
+                except (TypeError, ValueError):
+                    pass
+        return out
+
     def media_files(self):
         """Set of 'DIR/FILE' on the SD card."""
         out = set()
@@ -564,13 +575,14 @@ class GoProRig:
         if self.ble:
             self._write(take["dir"], {"files": {n: {"note": "Bluetooth: copy the video from the SD card"}
                                                 for n in names}})
-        elif self.cfg.get("download"):
+        else:                               # find the trial's files now; copy them now or later (Fetch video)
             for n in names:
-                self.pool.submit(self._fetch, n, byname[n], take)
+                self.pool.submit(self._fetch, n, byname[n], take, bool(self.cfg.get("download")))
         return res
 
-    def _fetch(self, name, cam, take):
-        dl = self.downloads[name] = {"file": "", "done": 0, "total": 0, "state": "waiting", "error": ""}
+    def _fetch(self, name, cam, take, download=True):
+        dl = self.downloads[name] = {"file": "", "done": 0, "total": 0, "state": "waiting", "error": "",
+                                     "dir": take["dir"]}
         try:
             end = time.time() + 20.0             # the camera closes the file after stop
             while time.time() < end:
@@ -585,25 +597,85 @@ class GoProRig:
             new = [f for f in new if f.upper().endswith(".MP4")]
             if not new:
                 raise RuntimeError("no new video found on the SD card")
-            vdir = os.path.join(take["dir"], "video")
-            os.makedirs(vdir, exist_ok=True)
-            files = []
-            trial = os.path.basename(os.path.normpath(take["dir"]))
-            for i, rel in enumerate(new, 1):      # long takes are split into several chapters
-                # same names as video_import: <trial>_<cam>.mp4, or _chNN.mp4 per chapter
-                fname = f"{trial}_{name}.mp4" if len(new) == 1 else f"{trial}_{name}_ch{i:02d}.mp4"
-                dl.update(file=fname, done=0, total=0, state="downloading")
-                n = cam.download(rel, os.path.join(vdir, fname),
-                                 lambda d, t: dl.update(done=d, total=t))
-                files.append({"file": fname, "sd_path": rel, "bytes": n})
-            dl["state"] = "done"
-            self._write(take["dir"], {"files": {name: files}})
-            mb = sum(f["bytes"] for f in files) / 1e6
-            self.log("info", f"{name}: downloaded {len(files)} file(s), {mb:.0f} MB", "gopro")
+            if not download:                    # only remember where the video is (Review: Fetch video)
+                trial = os.path.basename(os.path.normpath(take["dir"]))
+                files = [{"file": _vname(trial, name, i, len(new)), "sd_path": rel, "state": "on card"}
+                         for i, rel in enumerate(new, 1)]
+                self._write(take["dir"], {"files": {name: files}})
+                dl["state"] = "on card"
+                return
+            self._copy(name, cam, take["dir"], new, dl)
         except Exception as e:
             dl.update(state="error", error=_err(e))
             self._write(take["dir"], {"files": {name: {"error": dl["error"]}}})
             self.log("warn", f"{name}: download failed: {dl['error']} - the video stays on the SD card", "gopro")
+
+    def _copy(self, name, cam, session_dir, paths, dl):
+        """Copy the SD-card files `paths` (one video, its chapters in order) into <trial>/video/."""
+        vdir = os.path.join(session_dir, "video")
+        os.makedirs(vdir, exist_ok=True)
+        files = []
+        trial = os.path.basename(os.path.normpath(session_dir))
+        for i, rel in enumerate(paths, 1):      # long takes are split into several chapters
+            # same names as video_import: <trial>_<cam>.mp4, or _chNN.mp4 per chapter
+            fname = _vname(trial, name, i, len(paths))
+            dl.update(file=fname, done=0, total=0, state="downloading")
+            n = cam.download(rel, os.path.join(vdir, fname), lambda d, t: dl.update(done=d, total=t))
+            files.append({"file": fname, "sd_path": rel, "bytes": n, "state": "copied"})
+        dl["state"] = "done"
+        self._write(session_dir, {"files": {name: files}})
+        mb = sum(f["bytes"] for f in files) / 1e6
+        self.log("info", f"{name}: downloaded {len(files)} file(s), {mb:.0f} MB", "gopro")
+
+    # ---------------- later: fetch a trial's video from the SD card (Review page) ----------------
+    def fetch_trial(self, session_dir):
+        """Copy a finished trial's videos from the cameras' SD cards into <trial>/video/, in the background.
+        Which files: the SD paths noted at Stop (video.json "files"); for trials without them, the video whose
+        creation time on the card matches the camera's start time. Returns the cameras queued."""
+        p = os.path.join(session_dir, "video", "video.json")
+        try:
+            with open(p, encoding="utf-8") as f:
+                vj = json.load(f)
+        except (OSError, ValueError):
+            raise RuntimeError("this trial has no GoPro record (video/video.json)") from None
+        start = {n: r for n, r in (vj.get("start") or {}).items() if r.get("ok")}
+        if not start:
+            raise RuntimeError("no camera recorded this trial")
+        online = self.online()
+        queued, missing = [], []
+        for name, r in start.items():
+            cam = next((c for c in online if r.get("serial") and c.serial == r["serial"]), None)
+            if cam is None:
+                cam = next((c for c in online if self.name_of(c) == name and not r.get("serial")), None)
+            if cam is None:
+                missing.append(f"{name} ({r.get('model') or 'GoPro'} {r.get('serial') or ''})".strip())
+                continue
+            if (self.downloads.get(name) or {}).get("state") in ("waiting", "downloading"):
+                raise RuntimeError(f"{name} is copying a video; try again when it is done")
+            stop = ((vj.get("stop") or {}).get(name) or {}).get("t_send_unix")
+            known = vj.get("files", {}).get(name)
+            paths = [f["sd_path"] for f in known if f.get("sd_path")] if isinstance(known, list) else []
+            queued.append(name)
+            self.pool.submit(self._fetch_later, name, cam, session_dir, paths, r.get("t_send_unix"), stop)
+        if not queued:
+            raise RuntimeError("camera not connected: " + ", ".join(missing) + " (Settings → GoPro cameras → Connect)")
+        if missing:
+            self.log("warn", "not connected, not fetched: " + ", ".join(missing), "gopro")
+        return queued
+
+    def _fetch_later(self, name, cam, session_dir, paths, t0, t1):
+        dl = self.downloads[name] = {"file": "", "done": 0, "total": 0, "state": "waiting", "error": "", "dir": session_dir}
+        try:
+            media = cam.media_list()
+            paths = [x for x in paths if x in media]
+            if not paths:
+                paths = match_video(media, t0, t1)
+            if not paths:
+                raise RuntimeError("the video of this trial is not on the camera's SD card (deleted, or another card)")
+            self._copy(name, cam, session_dir, paths, dl)
+        except Exception as e:
+            dl.update(state="error", error=_err(e))
+            self.log("warn", f"{name}: fetch failed: {dl['error']}", "gopro")
 
     def _write(self, session_dir, update):
         """Merge into <session>/video/video.json."""
@@ -662,6 +734,35 @@ class GoProRig:
     def shutdown(self):
         self._stop = True
         self._drop_all()
+
+
+def _vname(trial, cam, i, n):
+    return f"{trial}_{cam}.mp4" if n == 1 else f"{trial}_{cam}_ch{i:02d}.mp4"
+
+
+def match_video(media, t0, t1=None, tol=30.0):
+    """SD paths (chapters in order) of the video that started at PC time t0 (unix s), from the media list's
+    creation times. The PC sets the camera clock to its local time; whether the camera reports it as local or as
+    UTC epoch is not documented, so both readings are tried and the closer one wins. A HERO video's chapters share
+    its 4-digit number: GX01nnnn.MP4, GX02nnnn.MP4, ..."""
+    if not t0:
+        return []
+    lt = time.localtime(t0)
+    offs = [0, lt.tm_gmtoff or 0]
+    best = None
+    for p, m in media.items():
+        name = p.rsplit("/", 1)[-1]
+        if not name.upper().endswith(".MP4") or not m.get("cre"):
+            continue
+        for off in offs:
+            d = abs(m["cre"] - off - t0)
+            if d <= tol and (best is None or d < best[0]):
+                best = (d, p)
+    if best is None:
+        return []
+    num = best[1].rsplit("/", 1)[-1][4:8]
+    return sorted((p for p in media if p.upper().endswith(".MP4") and p.rsplit("/", 1)[-1][4:8] == num),
+                  key=lambda p: p.rsplit("/", 1)[-1][2:4])
 
 
 def _safe_media(cam):

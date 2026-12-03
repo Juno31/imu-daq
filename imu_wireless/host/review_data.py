@@ -1,15 +1,20 @@
 """Data for the Review page (static/review.js, the IMU DAQ GUI's review page): same JSON as host/review.py, IMU only.
 
 sessions(root)      -> the recordings list ({"sessions": [...]}, newest first)
-load(folder, root)  -> {"ok", "meta", "imu", "emg": None, "events", "cal"}
+load(folder, root)  -> {"ok", "meta", "imu", "emg": None, "events", "cal", "video"}
   imu   t (s, board clock from the first frame), frame, clock "board",
         pods {name: {ok, q [[w,x,y,z]...], acc / gyr when the recording has them (jig recordings)}}
   The SD-filled copy (imu_filled.csv) is used when there is one.
+  video {cams: [{name, model, files [{file, url, bytes}], on_card [sd paths of the trial's files on the camera], offset_s, offset_src, window_s}]}:
+        the GoPro videos of the trial (video/), with offset_s = IMU time (s, as imu.t) of video time 0 from, in order:
+        video/sync.json (set in Review), video/sync_tap.json (tools/gopro_sync.py), or the start events in
+        events.csv (middle of request .. encoding seen; window_s = that interval)
 """
 import csv
 import glob
 import json
 import os
+from urllib.parse import urlencode
 
 import numpy as np
 
@@ -47,6 +52,7 @@ def sessions(root, limit=300):
                     "duration_s": summ.get("duration_s"), "frames": summ.get("frames"), "missing": summ.get("missing"),
                     "filled": bool(summ.get("filled") and not summ["filled"].get("still_missing")),
                     "sd_file": summ.get("sd_file"), "sync": None, "aborted": False,
+                    "video": _video_brief(d),
                     "mtime": os.path.getmtime(s)})
     out.sort(key=lambda r: r["mtime"], reverse=True)
     return out[:limit]
@@ -85,8 +91,35 @@ def _imu(folder):
     return out
 
 
+def _video_brief(d):
+    """None (no GoPro in this trial) or {cams, mp4} for the recordings list."""
+    vj = _json(os.path.join(d, "video", "video.json"))
+    if not vj:
+        return None
+    cams = [n for n, r in (vj.get("start") or {}).items() if r.get("ok")]
+    mp4 = [f for f in os.listdir(os.path.join(d, "video")) if f.lower().endswith(".mp4")]
+    return {"cams": len(cams), "mp4": len(mp4)}
+
+
+def _imu_path(folder):
+    path = os.path.join(folder, "imu_filled.csv")
+    return path if os.path.isfile(path) else os.path.join(folder, "imu.csv")
+
+
+def _t0_us(folder):
+    """Board time of the first row of the IMU file the page shows (imu.t = 0 there)."""
+    try:
+        with open(_imu_path(folder), newline="") as f:
+            rd = csv.reader(f)
+            head = next(rd)
+            return int(next(rd)[head.index("t_us")])
+    except (OSError, StopIteration, ValueError):
+        return None
+
+
 def _events(folder, imu):
     path = os.path.join(folder, "events.csv")
+    t0 = _t0_us(folder)
     if not os.path.isfile(path):
         return []
     frames = imu["frame"] if imu else []
@@ -99,12 +132,48 @@ def _events(folder, imu):
             except ValueError:
                 fr = -1
             t = fr2t.get(fr)
-            if t is None and frames:
+            if r.get("kind", "").startswith("gopro_") and r.get("t_us") and t0 is not None:
+                t = (int(r["t_us"]) - t0) / 1e6          # GoPro rows: live-stream frame numbers, use the board time
+            elif t is None and frames:
                 k = min(range(len(frames)), key=lambda i: abs(frames[i] - fr)) if fr >= 0 else 0
                 t = imu["t"][k]
             out.append({"type": r.get("kind", ""), "detail": r.get("text", ""), "frame": fr, "t": t,
                         "pc_time": r.get("pc_time_s", "")})
     return out
+
+
+def _video(folder, rel, events):
+    vd = os.path.join(folder, "video")
+    vj = _json(os.path.join(vd, "video.json"))
+    if not vj:
+        return None
+    manual = _json(os.path.join(vd, "sync.json")) or {}
+    tap = _json(os.path.join(vd, "sync_tap.json")) or {}
+    have = sorted(f for f in os.listdir(vd) if f.lower().endswith(".mp4"))
+    cams = []
+    for name, r in (vj.get("start") or {}).items():
+        if not r.get("ok"):
+            continue
+        files = [{"file": f, "url": "/api/video?" + urlencode({"rel": rel, "f": f}), "bytes": os.path.getsize(os.path.join(vd, f))}
+                 for f in have if f.rsplit(".", 1)[0].split("_")[-1] == name
+                 or f.rsplit(".", 1)[0].split("_")[-2:-1] == [name]]
+        listed = (vj.get("files") or {}).get(name)
+        on_card = [x.get("sd_path") for x in listed if x.get("sd_path")] if isinstance(listed, list) else []
+        ev = {e["type"]: e["t"] for e in events if e["detail"].split(" ")[0] == name}
+        lo, hi = ev.get("gopro_start_sent"), ev.get("gopro_start_encoding")
+        window = [round(lo, 4), round(hi, 4)] if lo is not None and hi is not None else None
+        if name in manual:
+            off, src = manual[name]["offset_s"], "set by hand in Review"
+        elif tap.get("cam") == name and tap.get("offset_s") is not None:
+            off, src = tap["offset_s"], f"sync tap on {tap.get('imu')} ({tap.get('error_ms')} ms outside the timestamp window)"
+        elif window:
+            off, src = (lo + hi) / 2, f"timestamps: start request .. encoding seen, ±{1000 * (hi - lo) / 2:.0f} ms"
+        else:
+            off, src = 0.0, "unknown (no start events)"
+        cams.append({"name": name, "model": r.get("model"), "serial": r.get("serial"), "settings": r.get("settings"),
+                     "files": files, "on_card": on_card, "offset_s": round(off, 4), "offset_src": src, "window_s": window,
+                     "error": listed.get("error") if isinstance(listed, dict) else None})
+    return {"cams": cams}
 
 
 def _cal(folder):
@@ -133,4 +202,7 @@ def load(folder, root):
                  "rate_hz": summ.get("rate_hz"), "aborted": False, "sync_ok": None, "sd_note": sd_note, "sd_state": sd_state,
                  "label": meta.get("name"), "notes": meta.get("note") or "",
                  "rel": os.path.relpath(folder, root).replace(os.sep, "/")})
-    return {"ok": True, "meta": meta, "imu": imu, "emg": None, "events": _events(folder, imu), "cal": _cal(folder)}
+    rel = meta["rel"]
+    events = _events(folder, imu)
+    return {"ok": True, "meta": meta, "imu": imu, "emg": None, "events": events, "cal": _cal(folder),
+            "video": _video(folder, rel, events)}

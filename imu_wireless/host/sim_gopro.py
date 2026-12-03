@@ -6,12 +6,15 @@ Behaviour is set with attributes (tests change them on the fly):
     ack_s        delay of the shutter answers
     encode_s     time from the start answer until state shows encoding = 1
     chapter_bytes, chapters   size / number of files a recording leaves (chapters = how many 4 GB parts)
+    cre_offset   camera clock - PC clock in s (file creation times are camera local time)
+    mp4          path of a real MP4 that every new recording serves instead of the random bytes
     fault        "" | "hang_start" (start never answers) | "no_encode" (answers, never records) |
                  "cut_download" (closes a download half way) | "sd_full"
 The video bytes are deterministic (seeded by the file name), so a test can check a copy byte for byte.
 """
 import hashlib
 import json
+import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -35,7 +38,9 @@ class FakeCamera:
         self.chapter_bytes = 300_000
         self.chapters = 1
         self.fault = ""
-        self.dl_bps = 0                                 # download speed limit, bytes/s (0 = as fast as possible)
+        self.dl_bps = 0
+        self.cre_offset = 0                             # camera clock - PC unix time (s), e.g. a UTC offset
+        self.mp4 = None                                 # path of a real MP4: every recording serves its bytes (GUI / player tests)
         self.encoding = 0
         self.enc_at = None
         self.busy = 0
@@ -63,6 +68,7 @@ class FakeCamera:
         time.sleep(self.ack_s)
         if self.fault != "no_encode":
             self.enc_at = time.time() + self.encode_s
+            self.t_start = time.time()
 
     def stop(self):
         time.sleep(self.ack_s)
@@ -73,7 +79,9 @@ class FakeCamera:
             self.next_id += 1
             for c in range(self.chapters):
                 name = f"100GOPRO/GX{c + 1:02d}{vid:04d}.MP4"
-                self.files[name] = {"s": self.chapter_bytes, "cre": str(int(time.time())), "mod": str(int(time.time()))}
+                cre = int(getattr(self, "t_start", time.time())) + self.cre_offset   # creation time = start (camera clock)
+                size = os.path.getsize(self.mp4) if self.mp4 else self.chapter_bytes
+                self.files[name] = {"s": size, "cre": str(cre), "mod": str(int(time.time()))}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -133,7 +141,11 @@ class Handler(BaseHTTPRequestHandler):
             m = cam.files.get(path)
             if not m:
                 return self._json({"error": "no such file"}, 404)
-            data = video_bytes(path, m["s"])
+            if cam.mp4 and m["s"] == os.path.getsize(cam.mp4):
+                with open(cam.mp4, "rb") as f:
+                    data = f.read()
+            else:
+                data = video_bytes(path, m["s"])
             self.send_response(200)
             self.send_header("Content-Type", "video/mp4")
             self.send_header("Content-Length", str(len(data)))

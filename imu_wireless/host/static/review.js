@@ -72,6 +72,42 @@ function renderList() {
       b.onclick = () => fetchSd(s.rel, b);
       box.appendChild(b);
     }
+    // GoPro video recorded but not copied into the folder: copy it from the camera's SD card
+    if (s.video && s.video.cams && !s.video.mp4 && s.rel) {
+      const b = document.createElement("button");
+      b.className = "btn small ghost rv-fetch vid";
+      b.title = "Copy this trial's GoPro video from the camera's SD card (camera on USB, connected in ⚙ Settings)";
+      b.textContent = "⇩ Fetch video from GoPro";
+      b.onclick = () => fetchVideo(s.rel, b);
+      box.appendChild(b);
+    }
+  }
+}
+
+async function fetchVideo(rel, b) {
+  const label = b.textContent;
+  b.disabled = true; b.textContent = "Asking the camera…";
+  let j;
+  try { j = await (await fetch("/api/gopro/fetch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rel }) })).json(); }
+  catch { j = { ok: false, error: "server not reachable" }; }
+  if (!j.ok) { toast(j.error || "Video fetch failed", true); b.disabled = false; b.textContent = label; return; }
+  const want = new Set(j.cams || []);
+  for (;;) {                                   // progress from the server state until every camera is done
+    await new Promise((r) => setTimeout(r, 700));
+    let st;
+    try { st = await (await fetch("/api/state", { cache: "no-store" })).json(); } catch { continue; }
+    const dls = ((st.gopro && st.gopro.cams) || []).filter((c) => want.has(c.name) && c.download).map((c) => c.download);
+    const busy = dls.filter((d) => d.state === "waiting" || d.state === "downloading");
+    if (busy.length) {
+      const done = busy.reduce((a, d) => a + (d.done || 0), 0), tot = busy.reduce((a, d) => a + (d.total || 0), 0);
+      b.textContent = tot ? `Copying video ${Math.round(100 * done / tot)} %` : `Copying video ${(done / 1e6).toFixed(0)} MB`;
+      continue;
+    }
+    const errs = dls.filter((d) => d.state === "error").map((d) => d.error);
+    if (errs.length) toast("Video fetch: " + errs.join("; "), true); else toast("Video saved in the recording folder");
+    await loadList();
+    if (D && D.meta.rel === rel) openRec(rel);
+    return;
   }
 }
 
@@ -119,7 +155,7 @@ async function openRec(rel) {
   // EMG normalization captures (rest / MVC / RVC): EMG only, no spine model, angles or IMU
   emgOnly = String(D.meta.task || "").startsWith("emg_");
   $("rvBody").classList.toggle("emgonly", emgOnly);
-  renderInfo(); derive(); buildTracks(); renderList();
+  renderInfo(); derive(); buildTracks(); renderList(); setupVideo();
   update(true);                               // plots do not wait for the 3D model
   await spineReady;
   if (my !== loadSeq || !spine) return;
@@ -442,7 +478,97 @@ function placeCursor() {
   $("rvOvCur").style.left = `${((cur - full[0]) / (full[1] - full[0])) * 100}%`;
   $("rvTime").textContent = `${(cur - full[0]).toFixed(3)} s`;
   updateSpine();
+  syncVideo(false);
 }
+
+// ---------------- GoPro video, kept in step with the cursor ----------------
+// offset = IMU time (s, as D.imu.t) at video time 0; long videos come in chapters played one after the other.
+const vid = $("rvVideo");
+let VC = null;                                   // {cam, idx, dur: [s per chapter], off, fps}
+function camFps(c) {
+  const f = parseFloat((c.settings || {})["Frame rate"]);
+  return f > 0 ? f : 60;
+}
+function setupVideo() {
+  const v = D.video, card = $("rvVideoCard");
+  VC = null; vid.pause(); vid.removeAttribute("src"); vid.load();
+  if (!v || !v.cams.length) { card.classList.add("hidden"); return; }
+  card.classList.remove("hidden");
+  const sel = $("rvVidCam"), want = LS.get("vidCam", v.cams[0].name);
+  sel.innerHTML = v.cams.map((c) => `<option value="${c.name}">${c.name}</option>`).join("");
+  sel.value = v.cams.some((c) => c.name === want) ? want : v.cams[0].name;
+  sel.classList.toggle("hidden", v.cams.length < 2);
+  loadCam(sel.value);
+}
+$("rvVidCam").onchange = () => { LS.set("vidCam", $("rvVidCam").value); loadCam($("rvVidCam").value); };
+function loadCam(name) {
+  const c = D.video.cams.find((x) => x.name === name);
+  VC = { cam: c, idx: -1, dur: c.files.map(() => null), off: c.offset_s, fps: camFps(c) };
+  $("rvVidHint").textContent = [c.model, c.settings ? Object.values(c.settings).join(" · ") : ""].filter(Boolean).join(" · ");
+  $("rvVidOff").value = c.offset_s.toFixed(3);
+  $("rvVidSrc").textContent = "Offset from " + c.offset_src + (c.window_s ? `. Timestamp window: ${c.window_s[0].toFixed(3)} … ${c.window_s[1].toFixed(3)} s.` : ".")
+    + " Tap an IMU in view of the camera for a frame-exact offset, then match the tap here or with tools/gopro_sync.py.";
+  const has = c.files.length > 0;
+  $("rvVidFetch").classList.toggle("hidden", has);
+  for (const id of ["rvVidOff", "rvVidMinus", "rvVidPlus", "rvVidSave", "rvVidReset"]) $(id).disabled = !has;
+  $("rvVidMsg").textContent = has ? "" : c.error ? `Not copied: ${c.error}. The video should still be on the camera's SD card.`
+    : "The video is on the camera's SD card. Connect the camera (⚙ Settings in the recorder) and press Fetch video.";
+  if (has) { showChapter(0); syncVideo(true); }
+}
+function showChapter(i) {
+  if (!VC || VC.idx === i) return;
+  VC.idx = i;
+  vid.src = VC.cam.files[i].url;
+  vid.onloadedmetadata = () => { VC.dur[i] = vid.duration; syncVideo(true); };
+}
+function vidTarget(t) {                          // IMU time -> [chapter, video time in it] or null outside the video
+  let vt = t - VC.off;
+  if (vt < 0) return null;
+  for (let i = 0; i < VC.dur.length; i++) {
+    const d = VC.dur[i];
+    if (d == null || vt < d) return [i, vt];
+    vt -= d;
+  }
+  return null;
+}
+function syncVideo(force) {
+  if (!VC || !VC.cam.files.length) return;
+  const tg = vidTarget(cur);
+  const total = VC.dur.every((d) => d != null) ? VC.dur.reduce((a, b) => a + b, 0) : null;
+  if (!tg) {
+    vid.pause();
+    $("rvVidMsg").textContent = cur < VC.off ? "Before the video starts" : "After the video ends";
+    $("rvVidTime").textContent = "—";
+    return;
+  }
+  $("rvVidMsg").textContent = "";
+  if (tg[0] !== VC.idx) { showChapter(tg[0]); return; }
+  if (!(vid.readyState >= 1)) return;
+  const vt = Math.min(tg[1], (vid.duration || tg[1]) - 1e-3);
+  const all = VC.dur.slice(0, tg[0]).reduce((a, b) => a + (b || 0), 0) + vt;
+  $("rvVidTime").textContent = `video ${all.toFixed(3)} s · frame ${Math.floor(all * VC.fps + 1e-6)}` + (total ? ` / ${total.toFixed(1)} s` : "");
+  if (playing) {
+    vid.playbackRate = speed;
+    if (vid.paused) vid.play().catch(() => {});
+    if (Math.abs(vid.currentTime - vt) > 0.12) vid.currentTime = vt;
+  } else {
+    if (!vid.paused) vid.pause();
+    if (force || Math.abs(vid.currentTime - vt) > 0.5 / VC.fps) vid.currentTime = vt;
+  }
+}
+function setOffset(v) { if (!VC) return; VC.off = v; $("rvVidOff").value = v.toFixed(3); syncVideo(true); }
+$("rvVidOff").onchange = () => { const v = parseFloat($("rvVidOff").value); if (isFinite(v)) setOffset(v); };
+$("rvVidMinus").onclick = () => VC && setOffset(VC.off - 1 / VC.fps);
+$("rvVidPlus").onclick = () => VC && setOffset(VC.off + 1 / VC.fps);
+async function postOffset(off) {
+  const r = await (await fetch("/api/video/offset", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ rel: D.meta.rel, cam: VC.cam.name, offset_s: off }) })).json().catch(() => ({ ok: false }));
+  if (!r.ok) { toast(r.error || "Could not save the offset", true); return false; }
+  return true;
+}
+$("rvVidSave").onclick = async () => { if (VC && await postOffset(VC.off)) { toast(`Offset ${VC.off.toFixed(3)} s saved (video/sync.json)`); openRec(D.meta.rel); } };
+$("rvVidReset").onclick = async () => { if (VC && await postOffset(null)) openRec(D.meta.rel); };
+$("rvVidFetch").onclick = () => fetchVideo(D.meta.rel, $("rvVidFetch"));
 
 // ---------------- spine replay ----------------
 function updateSpine() {
@@ -483,7 +609,7 @@ function play() {
   playing = true; lastTs = performance.now(); $("rvPlay").textContent = "❚❚"; $("rvPlay").classList.add("on");
   requestAnimationFrame(tick);
 }
-function pause() { playing = false; $("rvPlay").textContent = "▶"; $("rvPlay").classList.remove("on"); }
+function pause() { playing = false; $("rvPlay").textContent = "▶"; $("rvPlay").classList.remove("on"); vid.pause(); }
 function tick(ts) {
   if (!playing) return;
   cur += ((ts - lastTs) / 1000) * speed; lastTs = ts;
@@ -553,7 +679,7 @@ function seg(id, cur0, onSet) {
     b.onclick = () => { for (const x of box.querySelectorAll("button")) x.classList.toggle("on", x === b); onSet(b.dataset.v); };
   }
 }
-seg("rvSpeed", 1, (v) => { speed = +v; });
+seg("rvSpeed", 1, (v) => { speed = +v; vid.playbackRate = speed; });
 seg("rvImuMode", imuMode, (v) => { imuMode = v; LS.set("imuMode", v); if (D) buildTracks(); });
 seg("rvEmgMode", emgMode, (v) => { emgMode = v; LS.set("emgMode", v); if (D) buildTracks(); });
 seg("rvEmgScale", emgScale, (v) => { emgScale = v; LS.set("emgScale", v); if (D) buildTracks(); });

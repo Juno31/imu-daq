@@ -11,6 +11,7 @@ import argparse
 import collections
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -972,6 +973,45 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _video(self, rel, name):
+        d = os.path.join(APP._folder(rel), "video")
+        full = os.path.normpath(os.path.join(d, os.path.basename(name or "")))
+        if not full.startswith(d) or not full.lower().endswith(".mp4") or not os.path.isfile(full):
+            return self._json({"error": "not found"}, 404)
+        size = os.path.getsize(full)
+        a, b = 0, size - 1
+        rng = self.headers.get("Range") or ""
+        m = re.match(r"bytes=(\d*)-(\d*)$", rng.strip())
+        if m and (m.group(1) or m.group(2)):
+            if m.group(1):
+                a = int(m.group(1))
+                b = min(int(m.group(2)), size - 1) if m.group(2) else size - 1
+            else:                                    # last N bytes
+                a = max(0, size - int(m.group(2)))
+            if a > b or a >= size:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {a}-{b}/{size}")
+        else:
+            self.send_response(200)
+        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(b - a + 1))
+        self.end_headers()
+        with open(full, "rb") as f:
+            f.seek(a)
+            left = b - a + 1
+            while left > 0:
+                chunk = f.read(min(1 << 20, left))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                left -= len(chunk)
+
     def _body(self):
         n = int(self.headers.get("Content-Length") or 0)
         if not n:
@@ -1026,6 +1066,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/sessions":                # Review page list (the IMU DAQ GUI's format)
                 import review_data
                 return self._json({"sessions": review_data.sessions(APP.data_dir)})
+            if path == "/api/video":                   # a trial's GoPro video, with HTTP ranges (seeking)
+                return self._video(q.get("rel", ""), q.get("f", ""))
             if path == "/api/review":
                 import review_data
                 return self._json(review_data.load(APP._folder(q.get("rel")), APP.data_dir))
@@ -1105,6 +1147,23 @@ class Handler(BaseHTTPRequestHandler):
                     raise RuntimeError("stop the recording first")
                 APP.gopro.request(str(b.get("action", "")))
                 return self._json({"ok": True})
+            if path == "/api/gopro/fetch":             # Review: copy a trial's video from the camera's SD card
+                if APP.state in ("recording", "starting", "stopping"):
+                    raise RuntimeError("stop the recording first")
+                return self._json({"ok": True, "cams": APP.gopro.fetch_trial(APP._folder(b.get("rel")))})
+            if path == "/api/video/offset":            # Review: video <-> IMU offset set by hand (video/sync.json)
+                d = os.path.join(APP._folder(b.get("rel")), "video")
+                cam, off = str(b.get("cam") or ""), b.get("offset_s")
+                if not cam or not os.path.isdir(d):
+                    raise ValueError("no video in this recording")
+                cur = recorder.read_json(os.path.join(d, "sync.json")) or {}
+                if off is None:
+                    cur.pop(cam, None)
+                else:
+                    cur[cam] = {"offset_s": round(float(off), 4), "source": "set in Review",
+                                "when": time.strftime("%Y-%m-%d %H:%M:%S")}
+                recorder.write_json(os.path.join(d, "sync.json"), cur)
+                return self._json({"ok": True})
             if path == "/api/gopro/video":             # resolution / frame rate / lens / HyperSmooth for all cameras
                 if APP.state in ("recording", "starting", "stopping"):
                     raise RuntimeError("stop the recording first")
@@ -1183,6 +1242,7 @@ def main():
     ap.add_argument("--sim-jig", action="store_true", help="simulator: IMUs sit in a jig; with extras on it rests on its 6 faces")
     ap.add_argument("--sim-gopro", type=int, default=0, metavar="N",
                     help="also N simulated GoPros (sim_gopro.py) instead of cameras on USB")
+    ap.add_argument("--sim-gopro-mp4", default="", metavar="FILE", help="simulated GoPros record this MP4 (player tests)")
     ap.add_argument("--sim-fault", default="", help="simulator faults, e.g. imu:T7,busB,rx (see sim_board.py)")
     a = ap.parse_args()
     url = f"http://127.0.0.1:{a.port}/"
@@ -1196,8 +1256,13 @@ def main():
     if a.sim_gopro:                                  # not saved: the real cameras' settings stay as they were
         import sim_gopro
         APP.sim_gopro = True
-        addrs = [sim_gopro.start_background()[1] for _ in range(a.sim_gopro)]
+        addrs = []
+        for _ in range(a.sim_gopro):
+            cam, addr, _srv = sim_gopro.start_background()
+            cam.mp4 = os.path.abspath(a.sim_gopro_mp4) if a.sim_gopro_mp4 else None
+            addrs.append(addr)
         APP.gopro.cfg.update(enabled=True, manual_ips=addrs)
+        APP.gopro.request("connect")
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     srv.daemon_threads = True
     print(f"IMU Wireless {APP_VERSION}: {url}  (data: {APP.data_dir})")
