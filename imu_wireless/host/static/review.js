@@ -482,94 +482,120 @@ function placeCursor() {
 }
 
 // ---------------- GoPro video, kept in step with the cursor ----------------
-// offset = IMU time (s, as D.imu.t) at video time 0; long videos come in chapters played one after the other.
-const vid = $("rvVideo");
-let VC = null;                                   // {cam, idx, dur: [s per chapter], off, fps}
+// Every camera of the trial in one row. offset = IMU time (s, as D.imu.t) at video time 0, per camera; long videos
+// come in chapters played one after the other. The offset controls act on the selected camera (menu or click).
+let VCS = [];                                    // [{cam, el, vid, msg, time, idx, dur: [s per chapter], off, fps, err}]
+let VC = null;                                   // the selected one
 function camFps(c) {
   const f = parseFloat((c.settings || {})["Frame rate"]);
   return f > 0 ? f : 60;
 }
+function eachVid(fn) { for (const v of VCS) fn(v); }
 function setupVideo() {
-  const v = D.video, card = $("rvVideoCard");
-  VC = null; vid.pause(); vid.removeAttribute("src"); vid.load();
+  const v = D.video, card = $("rvVideoCard"), row = $("rvVidRow");
+  eachVid((x) => { x.vid.pause(); x.vid.removeAttribute("src"); x.vid.load(); });
+  VCS = []; VC = null; row.innerHTML = "";
   if (!v || !v.cams.length) { card.classList.add("hidden"); return; }
   card.classList.remove("hidden");
+  row.style.setProperty("--n", v.cams.length);
+  row.classList.toggle("n1", v.cams.length === 1);
+  for (const c of v.cams) {
+    const el = document.createElement("div");
+    el.className = "rv-vidtile";
+    el.innerHTML = `<div class="rv-vidstage"><video preload="metadata" muted playsinline></video><div class="rv-vidmsg"></div>`
+      + `<span class="rv-vidlabel"></span></div><div class="rv-vidtime mono">—</div>`;
+    el.querySelector(".rv-vidlabel").textContent = c.name;
+    el.title = [c.name, c.model, c.settings ? Object.values(c.settings).join(" · ") : ""].filter(Boolean).join(" · ");
+    row.appendChild(el);
+    const x = { cam: c, el, vid: el.querySelector("video"), msg: el.querySelector(".rv-vidmsg"), time: el.querySelector(".rv-vidtime"),
+      idx: -1, dur: c.files.map(() => null), off: c.offset_s, fps: camFps(c), err: "" };
+    x.vid.playbackRate = speed;
+    el.onclick = () => selectCam(c.name, true);
+    VCS.push(x);
+    if (c.files.length) showChapter(x, 0);
+    else x.msg.textContent = c.error ? `Not copied: ${c.error}. The video should still be on the camera's SD card.`
+      : "On the camera's SD card: connect the camera (Settings in the recorder) and press Fetch video.";
+  }
+  const models = [...new Set(v.cams.map((c) => [c.model, c.settings ? Object.values(c.settings).join(" · ") : ""].filter(Boolean).join(" · ")))];
+  $("rvVidHint").textContent = models.length === 1 ? models[0] : `${v.cams.length} cameras`;
   const sel = $("rvVidCam"), want = LS.get("vidCam", v.cams[0].name);
   sel.innerHTML = v.cams.map((c) => `<option value="${c.name}">${c.name}</option>`).join("");
-  sel.value = v.cams.some((c) => c.name === want) ? want : v.cams[0].name;
-  sel.classList.toggle("hidden", v.cams.length < 2);
-  loadCam(sel.value);
+  sel.closest("label").classList.toggle("hidden", v.cams.length < 2);
+  $("rvVidFetch").classList.toggle("hidden", v.cams.every((c) => c.files.length));
+  selectCam(v.cams.some((c) => c.name === want) ? want : v.cams[0].name, false);
+  syncVideo(true);
 }
-$("rvVidCam").onchange = () => { LS.set("vidCam", $("rvVidCam").value); loadCam($("rvVidCam").value); };
-function loadCam(name) {
-  const c = D.video.cams.find((x) => x.name === name);
-  VC = { cam: c, idx: -1, dur: c.files.map(() => null), off: c.offset_s, fps: camFps(c) };
-  $("rvVidHint").textContent = [c.model, c.settings ? Object.values(c.settings).join(" · ") : ""].filter(Boolean).join(" · ");
-  $("rvVidOff").value = c.offset_s.toFixed(3);
-  $("rvVidSrc").textContent = "Offset: " + c.offset_src + (c.window_s ? `. Timestamp window: ${c.window_s[0].toFixed(3)} … ${c.window_s[1].toFixed(3)} s.` : ".")
-    + " Tap an IMU in view of the camera for a frame-exact offset, then match the tap here or with tools/gopro_sync.py.";
-  const has = c.files.length > 0;
-  $("rvVidFetch").classList.toggle("hidden", has);
+$("rvVidCam").onchange = () => selectCam($("rvVidCam").value, true);
+function selectCam(name, remember) {
+  VC = VCS.find((x) => x.cam.name === name) || VCS[0];
+  if (remember) LS.set("vidCam", VC.cam.name);
+  $("rvVidCam").value = VC.cam.name;
+  eachVid((x) => x.el.classList.toggle("on", x === VC));
+  const c = VC.cam, has = c.files.length > 0;
+  $("rvVidOff").value = VC.off.toFixed(3);
+  $("rvVidSrc").textContent = (VCS.length > 1 ? c.name + " offset: " : "Offset: ") + c.offset_src
+    + (c.window_s ? `. Timestamp window: ${c.window_s[0].toFixed(3)} … ${c.window_s[1].toFixed(3)} s.` : ".")
+    + " Tap an IMU in view of the cameras for a frame-exact offset, then match the tap here or with tools/gopro_sync.py.";
   for (const id of ["rvVidOff", "rvVidMinus", "rvVidPlus", "rvVidSave", "rvVidReset"]) $(id).disabled = !has;
-  $("rvVidMsg").textContent = has ? "" : c.error ? `Not copied: ${c.error}. The video should still be on the camera's SD card.`
-    : "The video is on the camera's SD card. Connect the camera (Settings in the recorder) and press Fetch video.";
-  if (has) { showChapter(0); syncVideo(true); }
 }
-function showChapter(i) {
-  if (!VC || VC.idx === i) return;
-  VC.idx = i;
-  vid.src = VC.cam.files[i].url;
-  VC.err = "";
-  vid.onloadedmetadata = () => {
-    VC.dur[i] = vid.duration;
-    if (!vid.videoWidth) return noCodec();           // sound only: the browser has no decoder for the picture
-    syncVideo(true);
+function showChapter(x, i) {
+  if (x.idx === i) return;
+  x.idx = i; x.err = "";
+  x.vid.src = x.cam.files[i].url;
+  x.vid.onloadedmetadata = () => {
+    x.dur[i] = x.vid.duration;
+    if (!x.vid.videoWidth) return noCodec(x);        // sound only: the browser has no decoder for the picture
+    x.vid.playbackRate = speed;
+    syncOne(x, true);
   };
-  vid.onerror = () => noCodec(vid.error && vid.error.code !== 4 ? vid.error.message || "read error" : "");
+  x.vid.onerror = () => noCodec(x, x.vid.error && x.vid.error.code !== 4 ? x.vid.error.message || "read error" : "");
 }
-function noCodec(why) {                            // e.g. HEVC (H.265) in a browser without HEVC decoding
-  VC.err = why || "codec";
-  vid.pause();
-  $("rvVidMsg").textContent = why ? `The video could not be read: ${why}.`
+function noCodec(x, why) {                         // e.g. HEVC (H.265) in a browser without HEVC decoding
+  x.err = why || "codec";
+  x.vid.pause();
+  x.msg.textContent = why ? `The video could not be read: ${why}.`
     : "This browser cannot decode the video (GoPro HEVC / H.265 needs Edge or Chrome with hardware HEVC decoding). "
       + "The file is in the trial's video folder and plays in a desktop player.";
 }
-function vidTarget(t) {                          // IMU time -> [chapter, video time in it] or null outside the video
-  let vt = t - VC.off;
+function vidTarget(x, t) {                       // IMU time -> [chapter, video time in it] or null outside the video
+  let vt = t - x.off;
   if (vt < 0) return null;
-  for (let i = 0; i < VC.dur.length; i++) {
-    const d = VC.dur[i];
+  for (let i = 0; i < x.dur.length; i++) {
+    const d = x.dur[i];
     if (d == null || vt < d) return [i, vt];
     vt -= d;
   }
   return null;
 }
-function syncVideo(force) {
-  if (!VC || !VC.cam.files.length || VC.err) return;
-  const tg = vidTarget(cur);
-  const total = VC.dur.every((d) => d != null) ? VC.dur.reduce((a, b) => a + b, 0) : null;
+function syncVideo(force) { eachVid((x) => syncOne(x, force)); }
+function syncOne(x, force) {
+  const vid = x.vid;
+  if (!x.cam.files.length || x.err) return;
+  const tg = vidTarget(x, cur);
+  const total = x.dur.every((d) => d != null) ? x.dur.reduce((a, b) => a + b, 0) : null;
   if (!tg) {
     vid.pause();
-    $("rvVidMsg").textContent = cur < VC.off ? "Before the video starts" : "After the video ends";
-    $("rvVidTime").textContent = "—";
+    x.msg.textContent = cur < x.off ? "Before the video starts" : "After the video ends";
+    x.time.textContent = total != null ? `video ends at IMU ${(x.off + total).toFixed(3)} s` : "—";
     return;
   }
-  $("rvVidMsg").textContent = "";
-  if (tg[0] !== VC.idx) { showChapter(tg[0]); return; }
+  x.msg.textContent = "";
+  if (tg[0] !== x.idx) { showChapter(x, tg[0]); return; }
   if (!(vid.readyState >= 1)) return;
   const vt = Math.min(tg[1], (vid.duration || tg[1]) - 1e-3);
-  const all = VC.dur.slice(0, tg[0]).reduce((a, b) => a + (b || 0), 0) + vt;
-  $("rvVidTime").textContent = `video ${all.toFixed(3)} s · frame ${Math.floor(all * VC.fps + 1e-6)}` + (total ? ` / ${total.toFixed(1)} s` : "");
+  const all = x.dur.slice(0, tg[0]).reduce((a, b) => a + (b || 0), 0) + vt;
+  x.time.textContent = `${x.cam.name} · ${all.toFixed(3)} s · frame ${Math.floor(all * x.fps + 1e-6)}` + (total ? ` / ${total.toFixed(1)} s` : "");
   if (playing) {
     vid.playbackRate = speed;
     if (vid.paused) vid.play().catch(() => {});
     if (Math.abs(vid.currentTime - vt) > 0.12) vid.currentTime = vt;
   } else {
     if (!vid.paused) vid.pause();
-    if (force || Math.abs(vid.currentTime - vt) > 0.5 / VC.fps) vid.currentTime = vt;
+    if (force || Math.abs(vid.currentTime - vt) > 0.5 / x.fps) vid.currentTime = vt;
   }
 }
-function setOffset(v) { if (!VC) return; VC.off = v; $("rvVidOff").value = v.toFixed(3); syncVideo(true); }
+function pauseVideos() { eachVid((x) => x.vid.pause()); syncVideo(true); }
+function setOffset(v) { if (!VC) return; VC.off = v; $("rvVidOff").value = v.toFixed(3); syncOne(VC, true); }
 $("rvVidOff").onchange = () => { const v = parseFloat($("rvVidOff").value); if (isFinite(v)) setOffset(v); };
 $("rvVidMinus").onclick = () => VC && setOffset(VC.off - 1 / VC.fps);
 $("rvVidPlus").onclick = () => VC && setOffset(VC.off + 1 / VC.fps);
@@ -579,7 +605,7 @@ async function postOffset(off) {
   if (!r.ok) { toast(r.error || "Could not save the offset", true); return false; }
   return true;
 }
-$("rvVidSave").onclick = async () => { if (VC && await postOffset(VC.off)) { toast(`Offset ${VC.off.toFixed(3)} s saved (video/sync.json)`); openRec(D.meta.rel); } };
+$("rvVidSave").onclick = async () => { if (VC && await postOffset(VC.off)) { toast(`${VC.cam.name}: offset ${VC.off.toFixed(3)} s saved (video/sync.json)`); openRec(D.meta.rel); } };
 $("rvVidReset").onclick = async () => { if (VC && await postOffset(null)) openRec(D.meta.rel); };
 $("rvVidFetch").onclick = () => fetchVideo(D.meta.rel, $("rvVidFetch"));
 
@@ -622,7 +648,7 @@ function play() {
   playing = true; lastTs = performance.now(); $("rvPlay").innerHTML = `<i class="ic ic-pause" aria-hidden="true"></i>`; $("rvPlay").setAttribute("aria-label", "Pause"); $("rvPlay").classList.add("on");
   requestAnimationFrame(tick);
 }
-function pause() { playing = false; $("rvPlay").innerHTML = `<i class="ic ic-play" aria-hidden="true"></i>`; $("rvPlay").setAttribute("aria-label", "Play"); $("rvPlay").classList.remove("on"); vid.pause(); syncVideo(true); }
+function pause() { playing = false; $("rvPlay").innerHTML = `<i class="ic ic-play" aria-hidden="true"></i>`; $("rvPlay").setAttribute("aria-label", "Play"); $("rvPlay").classList.remove("on"); pauseVideos(); }
 function tick(ts) {
   if (!playing) return;
   cur += ((ts - lastTs) / 1000) * speed; lastTs = ts;
@@ -692,7 +718,7 @@ function seg(id, cur0, onSet) {
     b.onclick = () => { for (const x of box.querySelectorAll("button")) x.classList.toggle("on", x === b); onSet(b.dataset.v); };
   }
 }
-seg("rvSpeed", 1, (v) => { speed = +v; vid.playbackRate = speed; });
+seg("rvSpeed", 1, (v) => { speed = +v; eachVid((x) => { x.vid.playbackRate = speed; }); });
 seg("rvImuMode", imuMode, (v) => { imuMode = v; LS.set("imuMode", v); if (D) buildTracks(); });
 seg("rvEmgMode", emgMode, (v) => { emgMode = v; LS.set("emgMode", v); if (D) buildTracks(); });
 seg("rvEmgScale", emgScale, (v) => { emgScale = v; LS.set("emgScale", v); if (D) buildTracks(); });

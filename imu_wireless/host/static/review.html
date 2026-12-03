@@ -89,17 +89,14 @@
         <!-- signals -->
         <div class="rv-plots" id="rvPlots">
           <section class="card rv-videocard hidden" id="rvVideoCard">
-            <div class="fileshead"><h2>Video</h2><span class="hint" id="rvVidHint"></span><div class="spacer"></div>
-              <select id="rvVidCam" title="Camera"></select></div>
-            <div class="rv-vidstage">
-              <video id="rvVideo" preload="metadata" muted playsinline></video>
-              <div class="rv-vidmsg" id="rvVidMsg"></div>
-            </div>
+            <div class="fileshead"><h2>Video</h2><span class="hint" id="rvVidHint"></span></div>
+            <div class="rv-vidrow" id="rvVidRow"></div>
             <div class="rv-vidbar">
-              <span class="mono" id="rvVidTime">—</span>
               <span class="spacer"></span>
-              <label class="rv-vidoff" title="IMU time (s, as on the plots) at video time 0. Video time = IMU time − offset.">Offset
-                <input id="rvVidOff" type="number" step="0.001" class="mono"></label>
+              <label class="rv-vidoff" title="Camera whose offset the controls change (or click its video)">Offset of
+                <select id="rvVidCam"></select></label>
+              <label class="rv-vidoff" title="IMU time (s, as on the plots) at video time 0. Video time = IMU time − offset.">
+                <input id="rvVidOff" type="number" step="0.001" class="mono" aria-label="Offset in seconds"> s</label>
               <button class="btn small ghost" id="rvVidMinus" title="Video one frame later relative to the IMU data">−1 frame</button>
               <button class="btn small ghost" id="rvVidPlus" title="Video one frame earlier relative to the IMU data">+1 frame</button>
               <button class="btn small" id="rvVidSave" title="Keep this offset for this recording (video/sync.json)">Save offset</button>

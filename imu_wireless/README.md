@@ -221,8 +221,8 @@ found from the PC's own address on that network, no setup. Press *Connect* in Se
   camera is recognised by its serial number; the files by the SD paths noted at Stop or, for trials without them, by
   the file creation time closest to the start request (within 30 s; the camera clock may report PC local time or UTC,
   both are tried). Chapters of a long video are copied together.
-- **Review video player** (`/review`, card *Video*): plays the trial's copy in step with the IMU cursor (play, pause,
-  step, speed, drag). Camera menu when there are several. The offset (IMU time at video time 0, in s) comes from, in
+- **Review video player** (`/review`, card *Video*): every camera of the trial side by side in one row, each in step with the IMU cursor (play, pause,
+  step, speed, drag). Each camera has its own offset; the controls act on the camera picked in *Offset of* or clicked. The offset (IMU time at video time 0, in s) comes from, in
   this order: `video/sync.json` (set by hand here: *−1 frame* / *+1 frame* / type it, *Save offset*; *Reset* removes
   it), `video/sync_tap.json` (`tools/gopro_sync.py`), else the middle of the timestamp window. A browser that cannot
   decode the file (HEVC / H.265 without hardware HEVC decoding) gets a message instead; the file plays in any desktop
