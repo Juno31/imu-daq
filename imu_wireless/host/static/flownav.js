@@ -29,14 +29,14 @@
       const s = stepState(st, done);
       const cls = ["fstep", s.done ? "done" : "", st.key === curStep ? "cur" : ""].join(" ").trim();
       return `<a class="${cls}" href="${st.href}" data-key="${st.key}" title="${st.label}${s.part ? " · " + s.part + " done" : ""}">` +
-        `<span class="fn">${s.done ? "✓" : st.n}</span><span class="fl">${st.label}</span>` +
+        `<span class="fn">${s.done ? '<i class="ic ic-check" aria-hidden="true"></i>' : st.n}</span><span class="fl">${st.label}</span>` +
         (s.part && !s.done ? `<span class="fp">${s.part}</span>` : "") + `</a>`;
-    }).join('<i class="fsep">›</i>');
+    }).join('<i class="fsep" aria-hidden="true">›</i>');
   }
   function renderSubs(el, current) {
     const done = read(), st = STEPS.find((s) => s.key === "cal");
     el.innerHTML = st.subs.map(([k, l, name]) =>
-      `<a class="esub${k === current ? " cur" : ""}${done[k] ? " done" : ""}" href="/#${k}"><span class="fn">${done[k] ? "✓" : st.n + l}</span>${name}</a>`).join("");
+      `<a class="esub${k === current ? " cur" : ""}${done[k] ? " done" : ""}" href="/#${k}"><span class="fn">${done[k] ? '<i class="ic ic-check" aria-hidden="true"></i>' : st.n + l}</span>${name}</a>`).join("");
   }
   window.FlowNav = {
     STEPS, read,
