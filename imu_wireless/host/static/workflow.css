@@ -13,10 +13,10 @@
   background: var(--surface); border: 1px solid var(--border-strong); color: var(--text-3); }
 .fstep.done .fn { background: var(--ok); border-color: var(--ok); color: var(--on-accent); }
 .fstep.cur { background: var(--accent); color: var(--on-accent); box-shadow: 0 1px 3px rgba(0, 0, 0, .18); }
-.fstep.cur .fn { background: rgba(255, 255, 255, .2); border-color: rgba(255, 255, 255, .35); color: var(--on-accent); }
-.fstep.cur.done .fn { background: #fff; color: var(--accent); border-color: var(--on-accent); }
+.fstep.cur .fn { background: color-mix(in srgb, var(--on-accent) 20%, transparent); border-color: color-mix(in srgb, var(--on-accent) 35%, transparent); color: var(--on-accent); }
+.fstep.cur.done .fn { background: var(--on-accent); color: var(--accent); border-color: var(--on-accent); }
 .fstep .fp { font: 600 11px var(--mono); color: var(--text-3); }
-.fstep.cur .fp { color: rgba(255, 255, 255, .8); }
+.fstep.cur .fp { color: color-mix(in srgb, var(--on-accent) 80%, transparent); }
 .fsep { color: var(--border-strong); font-style: normal; font-size: 12px; padding: 0 1px; }
 @media (max-width: 1400px) { .fstep .fl { display: none; } .fstep.cur .fl { display: inline; } }
 @media (max-width: 760px) { .topbar { flex-wrap: wrap; } .flownav { order: 10; width: 100%; margin: 0; } }
