@@ -11,8 +11,9 @@
                   rate of new quaternions / accelerometer / gyroscope samples that arrived (rates_hz)
   sd_TRIALnnn.CSV the Teensy's SD copy, when fetched; imu_filled.csv = imu.csv with its gaps filled from it
   session_info.json, participant.json, jig_alignment.json, spine_cal.json   copied in at the start
-  gopro.json      with the GoPro on: camera, shutter times (PC clock, with the IMU frame / board time that had arrived
-                  by then), the video files of this trial and their download state; <name>_gopro_GX......MP4 the videos
+  video/          with GoPros on (host/gopro.py): video.json (cameras, shutter times on the PC clock, files copied or
+                  still on the SD card), <name>_camN[_chNN].mp4, sync_tap.json / sync.json (video <-> IMU offset);
+                  the shutter steps are also gopro_* rows in events.csv with the board time t_us
 """
 import csv
 import glob

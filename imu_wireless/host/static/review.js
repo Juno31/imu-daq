@@ -506,7 +506,7 @@ function loadCam(name) {
   VC = { cam: c, idx: -1, dur: c.files.map(() => null), off: c.offset_s, fps: camFps(c) };
   $("rvVidHint").textContent = [c.model, c.settings ? Object.values(c.settings).join(" · ") : ""].filter(Boolean).join(" · ");
   $("rvVidOff").value = c.offset_s.toFixed(3);
-  $("rvVidSrc").textContent = "Offset from " + c.offset_src + (c.window_s ? `. Timestamp window: ${c.window_s[0].toFixed(3)} … ${c.window_s[1].toFixed(3)} s.` : ".")
+  $("rvVidSrc").textContent = "Offset: " + c.offset_src + (c.window_s ? `. Timestamp window: ${c.window_s[0].toFixed(3)} … ${c.window_s[1].toFixed(3)} s.` : ".")
     + " Tap an IMU in view of the camera for a frame-exact offset, then match the tap here or with tools/gopro_sync.py.";
   const has = c.files.length > 0;
   $("rvVidFetch").classList.toggle("hidden", has);
@@ -519,7 +519,20 @@ function showChapter(i) {
   if (!VC || VC.idx === i) return;
   VC.idx = i;
   vid.src = VC.cam.files[i].url;
-  vid.onloadedmetadata = () => { VC.dur[i] = vid.duration; syncVideo(true); };
+  VC.err = "";
+  vid.onloadedmetadata = () => {
+    VC.dur[i] = vid.duration;
+    if (!vid.videoWidth) return noCodec();           // sound only: the browser has no decoder for the picture
+    syncVideo(true);
+  };
+  vid.onerror = () => noCodec(vid.error && vid.error.code !== 4 ? vid.error.message || "read error" : "");
+}
+function noCodec(why) {                            // e.g. HEVC (H.265) in a browser without HEVC decoding
+  VC.err = why || "codec";
+  vid.pause();
+  $("rvVidMsg").textContent = why ? `The video could not be read: ${why}.`
+    : "This browser cannot decode the video (GoPro HEVC / H.265 needs Edge or Chrome with hardware HEVC decoding). "
+      + "The file is in the trial's video folder and plays in a desktop player.";
 }
 function vidTarget(t) {                          // IMU time -> [chapter, video time in it] or null outside the video
   let vt = t - VC.off;
@@ -532,7 +545,7 @@ function vidTarget(t) {                          // IMU time -> [chapter, video 
   return null;
 }
 function syncVideo(force) {
-  if (!VC || !VC.cam.files.length) return;
+  if (!VC || !VC.cam.files.length || VC.err) return;
   const tg = vidTarget(cur);
   const total = VC.dur.every((d) => d != null) ? VC.dur.reduce((a, b) => a + b, 0) : null;
   if (!tg) {
@@ -609,7 +622,7 @@ function play() {
   playing = true; lastTs = performance.now(); $("rvPlay").innerHTML = `<i class="ic ic-pause" aria-hidden="true"></i>`; $("rvPlay").setAttribute("aria-label", "Pause"); $("rvPlay").classList.add("on");
   requestAnimationFrame(tick);
 }
-function pause() { playing = false; $("rvPlay").innerHTML = `<i class="ic ic-play" aria-hidden="true"></i>`; $("rvPlay").setAttribute("aria-label", "Play"); $("rvPlay").classList.remove("on"); vid.pause(); }
+function pause() { playing = false; $("rvPlay").innerHTML = `<i class="ic ic-play" aria-hidden="true"></i>`; $("rvPlay").setAttribute("aria-label", "Play"); $("rvPlay").classList.remove("on"); vid.pause(); syncVideo(true); }
 function tick(ts) {
   if (!playing) return;
   cur += ((ts - lastTs) / 1000) * speed; lastTs = ts;

@@ -14,6 +14,7 @@ import csv
 import glob
 import json
 import os
+import re
 from urllib.parse import urlencode
 
 import numpy as np
@@ -151,12 +152,11 @@ def _video(folder, rel, events):
     tap = _json(os.path.join(vd, "sync_tap.json")) or {}
     have = sorted(f for f in os.listdir(vd) if f.lower().endswith(".mp4"))
     cams = []
-    for name, r in (vj.get("start") or {}).items():
+    for name, r in sorted((vj.get("start") or {}).items()):
         if not r.get("ok"):
             continue
         files = [{"file": f, "url": "/api/video?" + urlencode({"rel": rel, "f": f}), "bytes": os.path.getsize(os.path.join(vd, f))}
-                 for f in have if f.rsplit(".", 1)[0].split("_")[-1] == name
-                 or f.rsplit(".", 1)[0].split("_")[-2:-1] == [name]]
+                 for f in have if re.search(rf"_{re.escape(name)}(_ch\d\d)?\.mp4$", f, re.I)]
         listed = (vj.get("files") or {}).get(name)
         on_card = [x.get("sd_path") for x in listed if x.get("sd_path")] if isinstance(listed, list) else []
         ev = {e["type"]: e["t"] for e in events if e["detail"].split(" ")[0] == name}

@@ -8,6 +8,11 @@ test_extras.py. Validation criteria V1-V5 of the GoPro feature:
   V4  failures: no camera / a camera that hangs / one that never encodes / one unplugged mid-recording / a cut
       download never stop or spoil the IMU recording; "Require all cameras" refuses to start instead
   V5  the IMU recording itself is unchanged (all frames, none missing)
+  V8  fetch later (Review): a trial recorded with "Download after stop" off is copied from the SD card afterwards,
+      byte for byte, by the SD paths noted at Stop or, without them, by the files' creation times (camera clock in
+      PC local time or UTC); a missing camera / deleted file is an error, never a half file
+  V9  Review: /api/video serves the copy with HTTP ranges (seeking), 416 outside the file, nothing outside video/;
+      review_data gives each camera's files and the video <-> IMU offset (sync.json > sync_tap.json > timestamps)
 
     python -m unittest discover -s host/tests -v        (from imu_wireless/; standard library only)
 """
@@ -230,6 +235,136 @@ class GoProWithRecordings(unittest.TestCase):
         d, r = self.record(body={"task": "jigcal", "extras": True})
         self.assertEqual(r["video"], [])
         self.assertEqual(self.calls(self.cams[0], "/gopro/camera/shutter/start"), [])
+
+    # ---------------- V8: fetch later ----------------
+    def settled(self):
+        """Wait until every camera's after-stop step ended (copied, noted 'on card' or failed)."""
+        self.assertTrue(wait_for(lambda: all((self.app.gopro.downloads.get(f"cam{k + 1}") or {}).get("state")
+                                             in ("done", "on card", "error") for k in range(len(self.cams)))))
+
+    def fetch(self, d):
+        cams = self.app.gopro.fetch_trial(d)
+        self.assertTrue(wait_for(lambda: all((self.app.gopro.downloads.get(n) or {}).get("state") in ("done", "error")
+                                             for n in cams)))
+        return cams
+
+    def test_fetch_later_by_sd_path(self):
+        self.connect(2, chapters=2)
+        self.app.gopro.set_cfg({"download": False})
+        d, _ = self.record()
+        self.settled()
+        vj = json.load(open(os.path.join(d, "video", "video.json")))
+        self.assertEqual([f["state"] for f in vj["files"]["cam1"]], ["on card", "on card"])
+        self.assertEqual(sorted(self.fetch(d)), ["cam1", "cam2"])
+        name = os.path.basename(d)
+        vj = json.load(open(os.path.join(d, "video", "video.json")))
+        for c in ("cam1", "cam2"):
+            self.assertEqual(self.app.gopro.downloads[c]["state"], "done")
+            for k, f in enumerate(vj["files"][c]):
+                self.assertEqual(f["file"], f"{name}_{c}_ch{k + 1:02d}.mp4")
+                with open(os.path.join(d, "video", f["file"]), "rb") as fh:
+                    self.assertEqual(fh.read(), sim_gopro.video_bytes(f["sd_path"], 300_000))
+
+    def test_fetch_later_by_creation_time(self):
+        for off in (0, 9 * 3600):                    # camera reports local time as epoch (e.g. UTC+9) or real UTC
+            with self.subTest(cre_offset=off):
+                self.setUp() if off else None
+                self.connect(1, cre_offset=off)
+                cam = self.cams[0]
+                old = int(time.time()) + off - 3600  # an older video one hour earlier on the same card
+                cam.files["100GOPRO/GX010005.MP4"] = {"s": 1000, "cre": str(old), "mod": str(old)}
+                self.app.gopro.set_cfg({"download": False})
+                d, _ = self.record()
+                self.settled()
+                p = os.path.join(d, "video", "video.json")
+                vj = json.load(open(p))
+                del vj["files"]                      # a trial from before the SD paths were noted
+                json.dump(vj, open(p, "w"))
+                if off:
+                    os.environ["TZ"], tz = "UTC-9", os.environ.get("TZ")
+                    time.tzset()
+                try:
+                    self.fetch(d)
+                finally:
+                    if off:
+                        if tz is None:
+                            os.environ.pop("TZ")
+                        else:
+                            os.environ["TZ"] = tz
+                        time.tzset()
+                self.assertEqual(self.app.gopro.downloads["cam1"]["state"], "done", self.app.gopro.downloads["cam1"])
+                new = [x for x in cam.files if x not in ("100GOPRO/GX010001.MP4", "100GOPRO/GX010005.MP4")]
+                with open(os.path.join(d, "video", f"{os.path.basename(d)}_cam1.mp4"), "rb") as fh:
+                    self.assertEqual(fh.read(), sim_gopro.video_bytes(new[0], cam.chapter_bytes))
+                if off:
+                    self.tearDown()
+
+    def test_fetch_later_errors(self):
+        self.connect(1)
+        self.app.gopro.set_cfg({"download": False})
+        d, _ = self.record()
+        self.settled()
+        cam = self.cams[0]
+        for x in [x for x in cam.files if x != "100GOPRO/GX010001.MP4"]:
+            del cam.files[x]                         # deleted on the camera
+        self.fetch(d)
+        self.assertEqual(self.app.gopro.downloads["cam1"]["state"], "error")
+        self.assertIn("not on the camera", self.app.gopro.downloads["cam1"]["error"])
+        self.assertEqual(os.listdir(os.path.join(d, "video")), ["video.json"])
+        self.app.gopro.request("disconnect")
+        self.assertTrue(wait_for(lambda: not self.app.gopro.online()))
+        with self.assertRaises(RuntimeError):
+            self.app.gopro.fetch_trial(d)
+        with self.assertRaises(RuntimeError):         # a trial without video
+            self.app.gopro.fetch_trial(self.tmp)
+
+    # ---------------- V9: Review serves and aligns the video ----------------
+    def test_review_video_ranges_and_offset(self):
+        import threading
+        import urllib.error
+        import urllib.request
+        import review_data
+        self.connect(1)
+        d, r = self.record()
+        self.assertTrue(wait_for(lambda: (self.app.gopro.downloads.get("cam1") or {}).get("state") == "done"))
+        rel = r["rel"]
+        info = review_data.load(d, self.app.data_dir)["video"]["cams"][0]
+        self.assertEqual(info["name"], "cam1")
+        self.assertEqual(len(info["files"]), 1)
+        lo, hi = info["window_s"]
+        self.assertTrue(lo <= info["offset_s"] <= hi and hi - lo < 1.0, info)
+        self.assertTrue(info["offset_src"].startswith("timestamps"))
+        with open(os.path.join(d, "video", "sync_tap.json"), "w") as f:
+            json.dump({"cam": "cam1", "offset_s": 1.25}, f)
+        self.assertEqual(review_data.load(d, self.app.data_dir)["video"]["cams"][0]["offset_s"], 1.25)
+        server.APP = self.app
+        srv = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        try:
+            post = lambda path, body: json.load(urllib.request.urlopen(urllib.request.Request(
+                base + path, json.dumps(body).encode(), {"Content-Type": "application/json"}), timeout=5))
+            self.assertTrue(post("/api/video/offset", {"rel": rel, "cam": "cam1", "offset_s": -0.5})["ok"])
+            self.assertEqual(review_data.load(d, self.app.data_dir)["video"]["cams"][0]["offset_s"], -0.5)
+            post("/api/video/offset", {"rel": rel, "cam": "cam1", "offset_s": None})
+            self.assertEqual(review_data.load(d, self.app.data_dir)["video"]["cams"][0]["offset_s"], 1.25)
+            full = open(os.path.join(d, "video", info["files"][0]["file"]), "rb").read()
+            url = base + info["files"][0]["url"]
+            get = lambda u, rng=None: urllib.request.urlopen(urllib.request.Request(u, headers={"Range": rng} if rng else {}),
+                                                             timeout=5)
+            self.assertEqual(get(url).read(), full)
+            g = get(url, "bytes=1000-1999")
+            self.assertEqual((g.status, g.headers["Content-Range"], g.read()), (206, f"bytes 1000-1999/{len(full)}", full[1000:2000]))
+            self.assertEqual(get(url, "bytes=-100").read(), full[-100:])
+            for u, rng, code in ((url, f"bytes={len(full)}-", 416),
+                                 (base + "/api/video?rel=" + rel + "&f=../session.json", None, 404),
+                                 (base + "/api/video?rel=../..&f=x.mp4", None, 404)):
+                with self.assertRaises(urllib.error.HTTPError) as e:
+                    get(u, rng)
+                self.assertEqual(e.exception.code, code, u)
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":
