@@ -83,7 +83,7 @@ class SimTrigno:
         none = not self.paired                           # TCU 3.5.9 answers 0 with no sensor paired
         if u in ("BASE SERIAL?", "BASE FIRMWARE?"):        # TCU 3.5.9 ends these two with three <CR><LF>
             return {"BASE SERIAL?": "BID: 0001", "BASE FIRMWARE?": "Firmware: SIMULATED"}[u] + "\r\n"
-        fixed = {"FRAME INTERVAL?": "0.0135", "MAX SAMPLES EMG?": "0" if none else str(EMG_PER_FRAME),
+        fixed = {"FRAME INTERVAL?": "0.0135", "MAX SAMPLES EMG?": "0" if none else "26",   # native rate (TCU 3.5.9), port is 27/frame
                  "MAX SAMPLES AUX?": "0" if none else str(AUX_PER_FRAME),
                  "BACKWARDS COMPATIBILITY?": "YES", "UPSAMPLING?": "UPSAMPLING ON", "ENDIANNESS?": "LITTLE",
                  "BASE SERIAL?": "BID: 0001", "BASE FIRMWARE?": "Firmware: SIMULATED", "TRIGGER?": "START OFF STOP OFF"}

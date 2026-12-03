@@ -250,15 +250,19 @@ class Trigno:
                 self.log("warn", f"Trigno SDK: '{c}' answered '{r}'", "emg")
         fi = _f(self.query("FRAME INTERVAL?"))
         me, ma = _f(self.query("MAX SAMPLES EMG?")), _f(self.query("MAX SAMPLES AUX?"))
-        emg_hz, aux_hz = (round(me / fi, 3) if fi and me else None), (round(ma / fi, 3) if fi and ma else None)
-        src = "MAX SAMPLES / FRAME INTERVAL"
-        if not emg_hz or not aux_hz:                     # TCU 3.5.9 answers 0 while no sensor is paired, yet streams
-            emg_hz, aux_hz = 2000.0, 148.148              # guide 6.1.2: BACKWARDS COMPATIBILITY ON + UPSAMPLE ON
-            src = "guide table 6.1.2 (backwards compatibility on, upsampling on): the base reported 0 samples per frame"
-        self.rates = {"frame_interval_s": fi, "max_samples_emg": me, "max_samples_aux": ma,
+        bc, up = self.query("BACKWARDS COMPATIBILITY?"), self.query("UPSAMPLING?")
+        native = {"emg_hz": round(me / fi, 3) if fi and me else None, "aux_hz": round(ma / fi, 3) if fi and ma else None}
+        if bc.upper().startswith("YES") and up.upper().endswith(" ON"):
+            # Guide 6.1.2: with backwards compatibility and upsampling on, port 50043 carries 2000 Hz and port 50044
+            # 148.148 Hz whatever the sensors' native rates. MAX SAMPLES / FRAME INTERVAL gives the native rate
+            # (26 / 0.0135 = 1925.9 Hz for the lab's sensor, 0 with no sensor paired), not the port's: measured on
+            # TCU 3.5.9 the port delivered 2000.0 Hz on the PC clock (tools/emg_hwcheck.py, 2026-12-04).
+            emg_hz, aux_hz, src = 2000.0, 148.148, "guide table 6.1.2 (backwards compatibility on, upsampling on)"
+        else:                                            # guide 6.1.2: resampled to the fastest native rate on the port
+            emg_hz, aux_hz, src = native["emg_hz"], native["aux_hz"], "MAX SAMPLES / FRAME INTERVAL"
+        self.rates = {"frame_interval_s": fi, "max_samples_emg": me, "max_samples_aux": ma, "native": native,
                       "emg_hz": emg_hz, "aux_hz": aux_hz, "rate_source": src,
-                      "backwards_compatibility": self.query("BACKWARDS COMPATIBILITY?"),
-                      "upsampling": self.query("UPSAMPLING?"), "endianness": self.query("ENDIANNESS?")}
+                      "backwards_compatibility": bc, "upsampling": up, "endianness": self.query("ENDIANNESS?")}
         self.base = {"serial": self.query("BASE SERIAL?"), "firmware": self.query("BASE FIRMWARE?"),
                      "trigger": self.query("TRIGGER?")}
         out = []
