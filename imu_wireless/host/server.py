@@ -24,6 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import link as linkmod                    # noqa: E402
+from gopro import GoProRig                # noqa: E402
 import participants                       # noqa: E402
 import recorder                           # noqa: E402
 
@@ -89,6 +90,10 @@ class App:
         self.settings = {"auto_fill": s.get("auto_fill", True), "last_kind": s.get("last_kind"),
                          "last_addr": s.get("last_addr"), "auto_connect": s.get("auto_connect", True),
                          "record_extras": s.get("record_extras", True)}
+        # GoPros on the USB cable (gopro.py, the IMU DAQ GUI's module): started before and stopped after every trial
+        # (not six-face jig trials). Their settings live in settings.json "gopro" (Settings drawer).
+        self.gopro = GoProRig(lambda level, text, src="gopro": self.log(level, text, src), s.get("gopro"))
+        self.board_hist = collections.deque(maxlen=3000)  # (PC time, frame, board t_us) of the frames that arrived, ~30 s
         # Spine calibration per participant: data/<date>/<subject>/spine_cal.json. The GUI tells the server whose
         # calibration is active (its date / subject); new recordings get a copy of it.
         self.cal_who = s.get("cal_who") or {}
@@ -393,6 +398,7 @@ class App:
                 self.t_off += 1 << 32
                 t += 1 << 32
             self.t_last = t
+            self.board_hist.append((pc, f["frame"], t))
             self.fseq += 1
             n = len(f["q"])
             if len(self.names) != n:
@@ -451,6 +457,23 @@ class App:
                 self.log("warn", note)
         if self.spine_cal:
             recorder.write_json(os.path.join(rec.dir, "spine_cal.json"), self.spine_cal)
+        rec.gopro = None
+        if self.gopro.cfg.get("enabled") and body.get("video", True) and body.get("task") != "jigcal":
+            with self.lock:
+                self.state = "starting"
+            try:                                       # GoPros first: start_all returns once they are encoding,
+                rec.gopro = self.gopro.start_all(time.time, rec.dir)   # so the video covers the first IMU frame
+            except RuntimeError:                       # "Require all cameras" and one did not start
+                with self.lock:
+                    self.state = "idle" if self.link.connected else "connecting"
+                rec.close({"error": "GoPro did not start"})
+                self._remove_empty(rec.dir)
+                raise
+            self._gopro_events(rec, rec.gopro, "start", ("t_send_unix", "t_ack_unix", "t_encoding_unix"))
+            if rec.gopro:
+                rec.meta["gopro"] = {n: {k: r.get(k) for k in ("serial", "model", "ok", "settings", "error")}
+                                     for n, r in rec.gopro.items()}
+                recorder.write_json(os.path.join(rec.dir, "session.json"), rec.meta)
         with self.lock:
             self.rec_evt.clear()
             self.rec_reply = None
@@ -462,6 +485,7 @@ class App:
                 self.rec = None
                 self.state = "idle" if self.link.connected else "connecting"
             self.link.send("E")
+            self._gopro_abort(rec)
             rec.close({"error": "the board did not confirm the start"})
             self._remove_empty(rec.dir)
             raise RuntimeError("the board did not confirm the start (check the link and try again)")
@@ -470,6 +494,7 @@ class App:
             with self.lock:
                 self.rec = None
                 self.state = "idle"
+            self._gopro_abort(rec)
             rec.close({"error": f"unexpected reply {sub}"})
             self._remove_empty(rec.dir)
             raise RuntimeError(f"the board answered '{sub}' instead of starting")
@@ -477,8 +502,41 @@ class App:
             self.log("warn", "the board was already recording; this recording continues its SD file")
         if kv.get("sd") in ("missing", "off"):
             self.log("warn", "no SD card in the Teensy: only the WiFi copy is saved")
-        self.log("ok", f"recording {rec.rel}")
-        return {"ok": True, "rel": rec.rel, "name": rec.name, "sd_file": kv.get("file")}
+        ok = [n for n, r in (rec.gopro or {}).items() if r.get("ok")]
+        self.log("ok", f"recording {rec.rel}" + (f" + video ({', '.join(ok)})" if ok else ""))
+        return {"ok": True, "rel": rec.rel, "name": rec.name, "sd_file": kv.get("file"), "video": ok}
+
+    # ---------------- GoPro timing in events.csv ----------------
+    def board_at(self, pc):
+        """Newest (frame, board t_us) that had arrived at PC time pc, or (None, None)."""
+        with self.lock:
+            for t, fr, tu in reversed(self.board_hist):
+                if t <= pc:
+                    return fr, tu
+        return None, None
+
+    def _gopro_events(self, rec, res, what, keys):
+        """One events.csv row per camera and step (command sent, answered, encoding seen), at that PC time, with the
+        IMU frame / board time that had arrived by then: kind gopro_<what>_sent / _ack / _encoding, text = camera."""
+        for name, r in (res or {}).items():
+            for k in keys:
+                t = r.get(k)
+                if t is None:
+                    continue
+                fr, tu = self.board_at(t)
+                step = k.replace("t_", "").replace("_unix", "").replace("send", "sent")
+                note = f"{name}" + (f" +{1000 * (t - r['t_send_unix']):.0f} ms" if k != "t_send_unix" else "")
+                rec.event(f"gopro_{what}_{step}", note, pc=t, frame=fr, t_us=tu, after_close=True)
+            if not r.get("ok"):
+                rec.event(f"gopro_{what}_error", f"{name}: {r.get('error')}", after_close=True)
+
+    def _gopro_abort(self, rec):
+        """The IMU recording did not start: stop the cameras again (their clips stay on the SD cards)."""
+        if rec.gopro:
+            try:
+                self.gopro.stop_all(time.time)
+            except Exception as e:  # noqa: BLE001
+                self.log("warn", f"GoPro stop failed: {e}", "gopro")
 
     def _remove_empty(self, d):
         try:
@@ -517,6 +575,12 @@ class App:
             summ = rec.close(extra)
             self.last_summary = dict(summ, rel=rec.rel)
             self.state = "idle" if self.link.connected else ("connecting" if self.link.want else "disconnected")
+        if rec.gopro:                                  # GoPros last, so the video covers the last IMU frame
+            try:
+                gp = self.gopro.stop_all(time.time)
+                self._gopro_events(rec, gp, "stop", ("t_send_unix", "t_ack_unix"))
+            except Exception as e:  # noqa: BLE001
+                self.log("warn", f"GoPro stop failed: {e}", "gopro")
         if rec.extras and self.link.connected:
             threading.Thread(target=self.set_extras, args=(False,), daemon=True).start()   # back to the lighter stream
         msg = f"saved {rec.rel}: {summ['frames']} frames, {summ['missing']} missing"
@@ -705,7 +769,7 @@ class App:
                 "last_dump": getattr(self, "last_dump", None), "stop_pending": self.stop_pending,
                 "last_summary": self.last_summary, "data_dir": self.data_dir, "settings": self.settings,
                 "spine_cal_rev": self.spine_cal_rev, "spine_cal_stale": self.cal_stale(), "spine_cal_who": self.cal_who,
-                "extras": self.extras_on,
+                "extras": self.extras_on, "gopro": self.gopro.snapshot(),
                 "accel": ({"acc": self.last_x["acc"], "gyr": self.last_x["gyr"]}
                           if self.extras_on and self.last_x and time.time() - self.last_x["t"] < 1 else None),
                 "conn": {"pod_diag": self.pod_diag, "scan_t": self.scan_t, "now": time.time(),
@@ -874,6 +938,7 @@ class App:
             except Exception:  # noqa: BLE001
                 pass
         self.link.close()
+        self.gopro.shutdown()
 
 
 APP = None
@@ -1026,6 +1091,27 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": APP.link.send(c)})
             if path == "/api/reset":                   # hardware resets (firmware 2.1 '#' commands, bridge 'Z')
                 return self._json(APP.reset(b))
+            if path == "/api/gopro":                   # Settings drawer: Record video / Download after stop / Require
+                if APP.state in ("recording", "starting", "stopping"):
+                    raise RuntimeError("stop the recording first")
+                c = APP.gopro.set_cfg(b)
+                if not getattr(APP, "sim_gopro", False):
+                    save_settings({"gopro": c})
+                APP.log("info", "GoPro: " + ("on" if c["enabled"] else "off") + (", download after stop" if c["download"]
+                        else ", keep on SD card") + (", required" if c["require"] else ""), "user")
+                return self._json({"ok": True, "cfg": c})
+            if path == "/api/gopro/action":            # "connect" / "disconnect" / "settings"
+                if APP.state in ("recording", "starting", "stopping"):
+                    raise RuntimeError("stop the recording first")
+                APP.gopro.request(str(b.get("action", "")))
+                return self._json({"ok": True})
+            if path == "/api/gopro/video":             # resolution / frame rate / lens / HyperSmooth for all cameras
+                if APP.state in ("recording", "starting", "stopping"):
+                    raise RuntimeError("stop the recording first")
+                c = APP.gopro.set_video(b.get("values") or {})
+                if not getattr(APP, "sim_gopro", False):
+                    save_settings({"gopro": c})
+                return self._json({"ok": True})
             if path == "/api/fetch_sd":
                 return self._json(APP.fetch_sd(b.get("rel")))
             if path == "/api/settings":
@@ -1095,6 +1181,8 @@ def main():
     ap.add_argument("--sim-drop", type=float, default=0.0, help="simulator: fraction of frames lost on the link")
     ap.add_argument("--sim-port", type=int, default=3333, help="simulator: TCP port")
     ap.add_argument("--sim-jig", action="store_true", help="simulator: IMUs sit in a jig; with extras on it rests on its 6 faces")
+    ap.add_argument("--sim-gopro", type=int, default=0, metavar="N",
+                    help="also N simulated GoPros (sim_gopro.py) instead of cameras on USB")
     ap.add_argument("--sim-fault", default="", help="simulator faults, e.g. imu:T7,busB,rx (see sim_board.py)")
     a = ap.parse_args()
     url = f"http://127.0.0.1:{a.port}/"
@@ -1105,6 +1193,11 @@ def main():
                 webbrowser.open(url)
             return
     APP = App(os.path.abspath(a.data))
+    if a.sim_gopro:                                  # not saved: the real cameras' settings stay as they were
+        import sim_gopro
+        APP.sim_gopro = True
+        addrs = [sim_gopro.start_background()[1] for _ in range(a.sim_gopro)]
+        APP.gopro.cfg.update(enabled=True, manual_ips=addrs)
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     srv.daemon_threads = True
     print(f"IMU Wireless {APP_VERSION}: {url}  (data: {APP.data_dir})")

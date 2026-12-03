@@ -148,7 +148,7 @@ spine panel (left, wide screens), the live IMU cards, Saved recordings (right) a
 
 | Step | What you do |
 |---|---|
-| **1 · Connect & check** | Bridges announce themselves every second and are listed; click *Connect*, or type the address (`192.168.4.1` on the bridge's own network). *Connect USB* uses the Teensy's cable instead (same protocol). The **connection check** (below) shows every wire live. |
+| **1 · Connect & check** | Bridges announce themselves every second and are listed; click *Connect*, or type the address (`192.168.4.1` on the bridge's own network). *Connect USB* uses the Teensy's cable instead (same protocol). The **connection check** (below) shows every wire live. Recording options and GoPro cameras: ⚙ *Settings*. |
 | **2 · Sensor calibration** | **Six-face jig calibration, per board**, before or apart from a session. Boards in the jig, all facing the same way, warm up 10–15 min (the page shows how long the board has been on). *Record six-face trial*, hold each of the 6 faces still ≥ 15 s (a live table ticks off each face), *Stop*: the analysis runs by itself and gives each IMU's accelerometer bias, scale and axis alignment and gyroscope bias (`jig_calibration.json`). The board streams accelerometer + gyroscope (50 Hz) during this recording. |
 | **3 · Session** | test date, subject, times, protocol, IRB, location and climate, team and roles, notes → `data/<date>/<subject>/session_info.json` |
 | **4 · Participant** | age, sex, height, weight (BMI), dominant side, group, back pain, history, consent → `participant.json`. The height scales the spine model. |
@@ -174,12 +174,53 @@ They feed packets built as the firmware builds them through the link parser into
 | `sd_TRIALnnn.CSV` | the Teensy's SD copy (fetched over the link) |
 | `imu_filled.csv` | `imu.csv` with every missing frame taken from the SD copy (`src` = `link` or `sd`) |
 | `spine_cal.json`, `session_info.json`, `participant.json` | calibration and info at the time of recording |
+| `video/` | with GoPros on: `<trial>_cam1.mp4` (`_cam1_ch01.mp4`, … for long videos split into chapters on the card), and `video.json`: each camera's model, serial, video settings, PC times of the start request / answer / first "encoding" state and of the stop, and the copied files. `sync_tap.json` from `tools/gopro_sync.py` |
 | `imu_corrected.csv` · `imu_corrected.json` | optional, from `python host/sensor_correction.py <recording>`: every source column unchanged plus per IMU `ax_c … gz_c` (accelerometer / gyroscope corrected with the newest valid six-face jig calibration); the JSON names the calibration file (path, SHA-256) and the parameters used. The accelerometer is corrected only where a leave-one-face-out check shows the correction helps; the quaternions are not corrected. |
+
+### Settings (⚙ in the top bar, key `S`)
+
+A drawer on the right, as in the IMU DAQ GUI:
+
+- **GoPro cameras:** *Record video*, *Download after stop*, *Require all cameras* (refuse to start when a camera does
+  not start), *Connect* / *Disconnect*, the cameras found (battery, SD card, recording, copy progress) and their video
+  settings (resolution, frame rate, lens, HyperSmooth: same on all cameras, applied again whenever a camera connects).
+- **IMU recording:** record accelerometer + gyroscope in every trial, fill missing frames from the SD copy, reconnect
+  to the last board at start; frame and accelerometer rates, firmware, IMUs streaming; *Restart IMUs*. The IMU rates
+  themselves are firmware constants (`FRAME_PERIOD_US`, `EXTRAS_US`).
+
+### GoPro cameras (USB)
+
+`host/gopro.py` is the IMU DAQ GUI's module (`host/gopro.py` at the repository root), USB only here. HERO9 Black and
+newer (Open GoPro; tested on HERO13 Black). On each camera: *Preferences → Connections → USB Connection → GoPro
+Connect*, and *Auto Power Down → Never*: over USB a camera cannot be switched on or woken up. Each camera on USB-C is
+its own network adapter; the camera is at `172.2X.1YZ.51:8080` (X Y Z = last three digits of its serial number) and is
+found from the PC's own address on that network, no setup. Press *Connect* in Settings once per session.
+
+- **Start:** the cameras are switched to video, then started; the GUI waits until each one reports *encoding*
+  (Open GoPro status 10), at most 3 s, and only then starts the IMUs. **Stop:** IMUs first, then the cameras. So the
+  video always covers the whole IMU recording. Six-face jig trials and the calibration trials (still hold, bend) have
+  no video.
+- **Timing:** `events.csv` gets `gopro_start_sent`, `gopro_start_ack`, `gopro_start_encoding`, `gopro_stop_sent`,
+  `gopro_stop_ack` per camera (text = camera, ms after the request), at the PC time of each step, with the board time
+  `t_us` of the newest IMU frame that had arrived by then. Use `t_us` (or `pc_time_s`) to place them on the IMU time axis;
+  the `frame` of the start rows is the live stream's numbering, which restarts at 0 with the recording.
+- **What the timestamps can and cannot do:** the first video frame lies between the start request and the first
+  *encoding* state (~0.3 s apart on the simulator; measure your camera with `tools/gopro_sync.py --summary data`).
+  GoPro does not publish where in that window recording begins, and the camera clock (file times) has 1 s steps.
+  For frame-accurate alignment tap one IMU sharply where the camera sees it, right after Start, and run
+  `python tools/gopro_sync.py <trial folder> --imu L5 --video-tap <s>`: it finds the tap in that IMU's accelerometer
+  (±10 ms at 50 Hz) and writes `video/sync_tap.json` with the offset (video time + offset = IMU time) and how far the
+  timestamps alone were from it.
+- **Failures:** no camera, a camera that does not answer (3 s) or does not start recording: the trial is recorded
+  without video, with a warning and a `gopro_start_error` event, unless *Require all cameras* is on (then it does not
+  start). A camera unplugged during a trial: `gopro_stop_error`, the IMU recording is unaffected. A copy that breaks
+  leaves no half file; the video stays on the SD card.
+- **Without a camera:** `start.bat --sim --sim-gopro 2` adds two simulated cameras (`host/sim_gopro.py`).
 
 ### When the WiFi drops
 
 - **The SD card always has every frame.** When frames go missing on the link, the GUI fetches the SD file after
-  *Stop* and fills the gaps (option in step 1, on by default; or *Fetch SD* per recording). Only the newest recording's
+  *Stop* and fills the gaps (option in ⚙ Settings → IMU recording, on by default; or *Fetch SD* per recording). Only the newest recording's
   SD file can be fetched over the link; older ones are on the card as `TRIAL001.CSV`, …
 - **A recording keeps going if the link is lost.** The GUI reconnects by itself. If *Stop* is pressed while the
   link is down, the PC files are closed and the board is told to stop as soon as the link is back.

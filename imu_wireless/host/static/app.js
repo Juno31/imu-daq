@@ -114,6 +114,7 @@
   }
   for (const t of document.querySelectorAll(".stile[data-go]")) t.onclick = () => {
     const g = t.dataset.go;
+    if (g === "drawerGopro") { openDrawer(true); setTimeout(() => $("goproCard").scrollIntoView({ behavior: "smooth", block: "start" }), 150); return; }
     if (VIEWS.includes(g)) location.hash = g;
     else { const el = $(g); if (el) { el.classList.add("open"); el.scrollIntoView({ behavior: "smooth", block: "start" }); } }
   };
@@ -520,11 +521,138 @@
       for (const x of $("banners").querySelectorAll("[data-b]")) x.onclick = () => tryApi("/api/stop", {});
     }
     renderLinkTables();
+    renderGopro();
+    renderImuCard();
     renderReset();
     renderTransport();
     renderPods();
     renderJigRec(); renderCalRec();
     if (window.connRender) window.connRender(S, { api, toast });
+  }
+
+  // ---------------- settings drawer (as in the IMU DAQ GUI): GoPro cameras, IMU recording ----------------
+  function openDrawer(open) {
+    $("drawer").classList.toggle("open", open);
+    $("drawer").setAttribute("aria-hidden", String(!open));
+    $("scrim").classList.toggle("hidden", !open);
+    if (open) $("btnCloseDrawer").focus();
+  }
+  $("btnSettings").onclick = () => openDrawer(!$("drawer").classList.contains("open"));
+  $("btnCloseDrawer").onclick = () => openDrawer(false);
+  $("scrim").onclick = () => openDrawer(false);
+  $("linkSettings").onclick = (e) => { e.preventDefault(); openDrawer(true); };
+  $("linkConnCheck").onclick = () => openDrawer(false);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("drawer").classList.contains("open")) openDrawer(false); });
+  $("btnImuRestart").onclick = () => tryApi("/api/command", { cmd: "r" }).then((j) => j && toast("Restarting the IMUs…"));
+  function renderImuCard() {
+    const conn = S.link && S.link.connected, inf = S.info || {}, E = S.expected_hz || 100;
+    const set = (id, t, cls) => { const el = $(id); if (el.textContent !== t) el.textContent = t; el.className = cls || ""; };
+    set("imuRate", conn ? `${S.rate_hz.toFixed(0)} / ${E.toFixed(0)} Hz` : "—", !conn ? "" : S.rate_hz > 0.9 * E ? "good" : "warn");
+    const us = +inf.extras_us;
+    set("imuExtras", us ? `${(1e6 / us).toFixed(0)} Hz · ${S.extras ? "on" : "off"}` : conn ? (S.extras ? "on" : "off") : "—");
+    set("imuFw", inf.fw ? `${inf.fw} ${inf.ver || ""}` : "—", "ellip");
+    const okN = S.pods.filter((p) => p.ok).length;
+    set("imuOk", conn && S.pods.length ? `${okN} / ${S.pods.length}` : "—", !conn || !S.pods.length ? "" : okN === S.pods.length ? "good" : "bad");
+    $("btnImuRestart").disabled = !conn || !!S.rec;
+    $("imuHint").textContent = conn ? (S.port || "") : "no board";
+  }
+  $("btnGpRead").onclick = () => tryApi("/api/gopro/action", { action: "settings" });
+  $("btnGpApply").onclick = async () => {
+    const values = {};
+    for (const sel of $("gpVideo").querySelectorAll("select")) values[sel.dataset.sid] = +sel.value;
+    const j = await tryApi("/api/gopro/video", { values });
+    if (j) { for (const sel of $("gpVideo").querySelectorAll("select")) delete sel.dataset.dirty; toast("Applying camera settings…"); }
+  };
+  $("btnGpRescan").onclick = async () => { if (await tryApi("/api/gopro/action", { action: "connect" })) toast("Looking for cameras on USB…"); };
+  $("btnGpDisconnect").onclick = async () => { if (await tryApi("/api/gopro/action", { action: "disconnect" })) toast("Disconnecting cameras…"); };
+  for (const id of ["gpEnabled", "gpDownload", "gpRequire"])
+    $(id).addEventListener("change", () => tryApi("/api/gopro", { enabled: $("gpEnabled").checked,
+      download: $("gpDownload").checked, require: $("gpRequire").checked }));
+  const setTxt = (id, t) => { const el = $(id); if (el.textContent !== t) el.textContent = t; };
+  function renderGopro() {                         // ported from the IMU DAQ GUI (applyGopro / applyGpVideo), USB only
+    const g = S.gopro;
+    if (!g) return;
+    const cfg = g.cfg || {}, cams = g.cams || [], st = S.state;
+    const lock = !!S.rec || st === "starting" || st === "stopping";
+    for (const [id, k] of [["gpEnabled", "enabled"], ["gpDownload", "download"], ["gpRequire", "require"]]) {
+      if (document.activeElement !== $(id)) $(id).checked = !!cfg[k];
+      $(id).disabled = lock;
+    }
+    $("btnGpRescan").disabled = lock || !cfg.enabled || !!g.action;
+    $("btnGpDisconnect").disabled = lock || !!g.action || (!g.connected && !cams.length);
+    setTxt("btnGpRescan", g.action === "connect" ? "Connecting…" : g.connected ? "↻ Rescan" : "Connect");
+    // video settings: one select per setting; per-camera current values under it
+    const v = g.video || { settings: [], errors: {} }, box = $("gpVideo");
+    const names = cams.filter((c) => c.online).map((c) => c.name);
+    const sig = v.settings.map((x) => x.id + ":" + x.options.map((o) => o.v).join(",")).join("|");
+    if (box.dataset.sig !== sig) {
+      box.dataset.sig = sig;
+      box.innerHTML = v.settings.map((x) => `<label>${esc(x.name)}<select data-sid="${x.id}">` +
+        x.options.map((o) => `<option value="${o.v}">${esc(o.label)}</option>`).join("") +
+        `</select><span class="gpcur" data-cur="${x.id}"></span></label>`).join("");
+      for (const sel of box.querySelectorAll("select")) sel.addEventListener("change", () => { sel.dataset.dirty = "1"; });
+    }
+    for (const x of v.settings) {
+      const sel = box.querySelector(`select[data-sid="${x.id}"]`), cur = box.querySelector(`[data-cur="${x.id}"]`);
+      const vals = names.map((n) => x.current[n]).filter((y) => y != null);
+      const same = vals.length && vals.every((y) => y === vals[0]);
+      if (!sel.dataset.dirty && document.activeElement !== sel) {
+        const want = x.wanted != null ? x.wanted : same ? vals[0] : null;
+        if (want != null && [...sel.options].some((o) => +o.value === want)) sel.value = String(want);
+      }
+      sel.disabled = lock || !!g.action || !names.length;
+      const lab = (y) => (x.options.find((o) => o.v === y) || { label: y == null ? "?" : "#" + y }).label;
+      cur.textContent = !vals.length ? "" : same ? `now: ${lab(vals[0])}` : "now: " + names.map((n) => `${n} ${lab(x.current[n])}`).join(", ");
+      cur.className = "gpcur" + (vals.length && !same ? " warn" : "");
+    }
+    $("btnGpApply").disabled = $("btnGpRead").disabled = lock || !!g.action || !names.length;
+    setTxt("btnGpApply", g.action === "apply" ? "Applying…" : "Apply to all cameras");
+    const errs = Object.entries(v.errors || {}).map(([n, e]) => `${n}: ${e}`);
+    setTxt("gpVideoNote", !names.length ? "Connect the cameras to change their settings."
+      : errs.length ? "Could not read: " + errs.join(" · ")
+      : "Frame rates offered depend on the resolution: apply the resolution first, then pick the frame rate.");
+    const cell = (c) => {
+      const dl = c.download;
+      let state, cls;
+      if (!c.online) { state = c.error ? "offline" : "connecting"; cls = "bad"; }
+      else if (c.encoding) { state = "REC" + (c.video_s ? " " + c.video_s + " s" : ""); cls = "rec"; }
+      else if (dl && dl.state === "downloading") { state = "↓ " + (dl.total ? Math.round(100 * dl.done / dl.total) + "%" : (dl.done / 1e6).toFixed(0) + " MB"); cls = "busy"; }
+      else if (dl && dl.state === "waiting") { state = "closing file"; cls = "busy"; }
+      else if (dl && dl.state === "error") { state = "download failed"; cls = "warn"; }
+      else { state = "ready"; cls = "ok"; }
+      const bat = c.battery != null ? `${c.battery}%` : "—";
+      const sd = c.sd_free_gb != null ? `${c.sd_free_gb} GB` : "—";
+      const tip = `${c.model || "GoPro"} · ${c.ip}${c.serial ? " · serial " + c.serial : ""}${c.error ? " · " + c.error : ""}${dl && dl.error ? " · " + dl.error : ""}`;
+      return { state, cls, bat, sd, tip };
+    };
+    let html;
+    if (!cfg.enabled) html = `<span class="camnote">Video off (⚙ Settings → GoPro cameras)</span>`;
+    else if (!g.connected && !cams.length) html = `<span class="camnote warn">Cameras not connected: ⚙ Settings → GoPro cameras → Connect</span>`;
+    else if (!cams.length) html = `<span class="camnote warn">No GoPro found over USB: plug in each camera by USB-C and set USB Connection → GoPro Connect</span>`;
+    else html = cams.map((c) => { const x = cell(c);
+      return `<span class="cam ${x.cls}" title="${esc(x.tip)}"><i></i><b>${esc(c.name)}</b><span>${esc(x.state)}</span><span class="mono">bat ${x.bat}</span><span class="mono">SD ${x.sd}</span></span>`; }).join("");
+    const strip = $("camStrip");
+    if (strip.dataset.h !== html) { strip.dataset.h = html; strip.innerHTML = html; }
+    const lh = cams.map((c) => { const x = cell(c);
+      return `<div class="camrow ${x.cls}" title="${esc(x.tip)}"><i></i><b>${esc(c.name)}</b><span>${esc(c.model || "GoPro")}</span><span class="mono">${esc(c.ip)}</span><span>${esc(x.state)}</span></div>`; }).join("")
+      || (g.connected ? `<div class="camrow bad"><i></i><span>No camera found</span></div>`
+                      : `<div class="camrow"><i></i><span>Not connected: press Connect</span></div>`);
+    if ($("gpList").dataset.h !== lh) { $("gpList").dataset.h = lh; $("gpList").innerHTML = lh; }
+    // status tile
+    const on = cams.filter((x) => x.online), off = cams.filter((x) => !x.online).map((x) => x.name);
+    const low = on.filter((x) => (x.battery != null && x.battery < 20) || (x.sd_free_gb != null && x.sd_free_gb < 5))
+      .map((x) => `${x.name} ${x.battery != null && x.battery < 20 ? "battery " + x.battery + "%" : "SD " + x.sd_free_gb + " GB"}`);
+    const recN = on.filter((x) => x.encoding).length;
+    const bats = on.map((x) => x.battery).filter((x) => x != null), sds = on.map((x) => x.sd_free_gb).filter((x) => x != null);
+    const info = ["USB", bats.length ? `min battery ${Math.min(...bats)}%` : "", sds.length ? `SD ≥${Math.min(...sds).toFixed(0)} GB` : ""].filter(Boolean).join(" · ");
+    if (!cfg.enabled) tile("stCam", "", "Off", "trials without video");
+    else if (g.action) tile("stCam", "warn", g.action === "disconnect" ? "Disconnecting…" : "Connecting…", "USB");
+    else if (!g.connected) tile("stCam", "warn", "Not connected", "Settings → GoPro cameras → Connect");
+    else if (!cams.length) tile("stCam", "bad", "None found", "plug in USB-C (GoPro Connect)");
+    else if (off.length) tile("stCam", "bad", `${on.length} / ${cams.length} on`, `offline: ${off.join(", ")}`);
+    else if (recN) tile("stCam", "ok live", `${recN} REC`, info);
+    else if (low.length) tile("stCam", "warn", `${on.length} connected`, low.join(" · "));
+    else tile("stCam", "ok", `${on.length} connected`, info);
   }
 
   // ---------------- transport bar ----------------
@@ -573,7 +701,7 @@
       const w = who();
       const t = TASKS.find((x) => x.key === taskKey());
       const j = await tryApi("/api/start", { ...w, task: taskKey(), task_name: t ? t.name : taskKey(), trial: +$("trial").value || 1, note: $("notes").value });
-      if (j) { toast(`Recording ${j.name}`); loadFiles(); }
+      if (j) { toast(`Recording ${j.name}` + (j.video && j.video.length ? ` + video (${j.video.join(", ")})` : "")); loadFiles(); }
     }
   }
   $("tpRec").onclick = toggleRec;
@@ -786,7 +914,8 @@
   const DESC = { "imu.csv": "frames received over the link", "imu_filled.csv": "imu.csv with gaps filled from the SD copy",
     "events.csv": "start, stop, markers, link drops", "summary.json": "frames, missing frames, SD file", "session.json": "what, who, when",
     "spine_cal.json": "static calibration at the time", "jig_alignment.json": "jig alignment of the subject", "jig_calibration.json": "six-face result",
-    "jig_calibration.csv": "six-face result (table)", "session_info.json": "session information", "participant.json": "participant information" };
+    "jig_calibration.csv": "six-face result (table)", "session_info.json": "session information", "participant.json": "participant information",
+    "video/video.json": "GoPro: start / stop times, settings, copied files" };
   function renderFiles() {
     const q = $("filesSearch").value.trim().toLowerCase();
     const list = FILES.filter((s) => !q || `${s.rel} ${s.subject} ${s.task} ${s.notes}`.toLowerCase().includes(q));
@@ -807,7 +936,7 @@
       el.innerHTML = `<div class="sh"><span class="who">${esc(title)} · trial ${String(s.trial_n).padStart(2, "0")}</span>${tag}` +
         `<span class="meta">${esc((s.started || "").slice(11, 16))} · ${s.duration_s ?? 0} s · ${(s.frames ?? 0).toLocaleString()} frames · ${fmtB(s.bytes)}</span></div>` +
         `<div class="fl">${s.files.map((f) => `<div class="f${f.name === (hasFilled ? "imu_filled.csv" : "imu.csv") ? " main" : ""}">` +
-          `<span class="nm">${esc(f.name)}</span><span class="sz">${fmtB(f.bytes)}</span><span class="ds">${esc(DESC[f.name] || (f.name.startsWith("sd_") ? "the Teensy's SD copy" : ""))}</span></div>`).join("")}` +
+          `<span class="nm">${esc(f.name)}</span><span class="sz">${fmtB(f.bytes)}</span><span class="ds">${esc(DESC[f.name] || (f.name.startsWith("sd_") ? "the Teensy's SD copy" : f.name.startsWith("video/") ? "GoPro video" : ""))}</span></div>`).join("")}` +
         `<div class="acts">${fetching ? `<span class="hint">fetching SD ${Math.round(100 * dump.got / (dump.size || 1))} %</span>` :
           s.sd_file && !s.files.some((f) => f.name.startsWith("sd_")) ? `<button class="btn small" data-fetch="1">Fetch SD copy</button>` : ""}` +
         `<button class="btn small ghost" data-open="1">Open folder</button><a class="btn small ghost" href="/review">Review</a></div></div>`;
@@ -1007,7 +1136,7 @@
     if (!(S && S.link && S.link.connected) || S.state !== "idle") { toast("No board connected (step 1)", true); return; }
     const w = who();
     const tr = await api(`/api/next_trial?date=${encodeURIComponent(w.date)}&subject=${encodeURIComponent(w.subject)}&task=${c.task}`).catch(() => ({ trial: 1 }));
-    const j = await tryApi("/api/start", { ...w, task: c.task, task_name: c.name, trial: tr.trial });
+    const j = await tryApi("/api/start", { ...w, task: c.task, task_name: c.name, trial: tr.trial, video: false });
     if (j) toast(kind === "still" ? `Recording ${j.name}: stand still, then Stop` : `Recording ${j.name}: bend forward slowly and come back up, then Stop`);
   }
   function renderCalRec() {
@@ -1222,6 +1351,7 @@
     else if (e.key === "1") $("foldImu").querySelector(".foldhead").click();
     else if (e.key === "2") $("foldLog").querySelector(".foldhead").click();
     else if (e.key === "?") $("keysHelp").classList.toggle("hidden");
+    else if (e.key === "s" || e.key === "S") { e.preventDefault(); openDrawer(!$("drawer").classList.contains("open")); }
   });
   $("btnKeys").onclick = () => $("keysHelp").classList.toggle("hidden");
   $("keysHelp").onclick = (e) => { if (e.target === $("keysHelp")) $("keysHelp").classList.add("hidden"); };

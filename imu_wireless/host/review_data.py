@@ -35,6 +35,10 @@ def sessions(root, limit=300):
         summ = _json(s) or {}
         meta = _json(os.path.join(d, "session.json")) or {}
         files = [{"name": e.name, "bytes": e.stat().st_size} for e in sorted(os.scandir(d), key=lambda e: e.name) if e.is_file()]
+        vd = os.path.join(d, "video")                    # GoPro videos and video.json (gopro.py)
+        if os.path.isdir(vd):
+            files += [{"name": "video/" + e.name, "bytes": e.stat().st_size}
+                      for e in sorted(os.scandir(vd), key=lambda e: e.name) if e.is_file() and not e.name.endswith(".part")]
         out.append({"name": os.path.basename(d), "dir": d, "rel": os.path.relpath(d, root).replace(os.sep, "/"),
                     "files": files, "bytes": sum(f["bytes"] for f in files),
                     "started": meta.get("created"), "date": meta.get("date", ""), "subject": meta.get("subject", ""),

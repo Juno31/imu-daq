@@ -11,6 +11,8 @@
                   rate of new quaternions / accelerometer / gyroscope samples that arrived (rates_hz)
   sd_TRIALnnn.CSV the Teensy's SD copy, when fetched; imu_filled.csv = imu.csv with its gaps filled from it
   session_info.json, participant.json, jig_alignment.json, spine_cal.json   copied in at the start
+  gopro.json      with the GoPro on: camera, shutter times (PC clock, with the IMU frame / board time that had arrived
+                  by then), the video files of this trial and their download state; <name>_gopro_GX......MP4 the videos
 """
 import csv
 import glob
@@ -193,11 +195,20 @@ class Recording:
             self.f.flush()
             self.flush_t = pc
 
-    def event(self, kind, text=""):
-        if self.closed:
+    def event(self, kind, text="", pc=None, frame=None, t_us=None, after_close=False):
+        """One events.csv row. pc / frame / t_us default to now and the last recorded frame; the GoPro events pass the
+        PC time of the request and the newest frame that had arrived by then (also before the IMU recording began)."""
+        if self.closed and not after_close:
             return
-        self.ew.writerow([f"{time.time():.4f}", self.last_frame if self.last_frame is not None else "",
-                          self.last_t if self.last_t is not None else "", kind, text])
+        frame = self.last_frame if frame is None else frame
+        t_us = self.last_t if t_us is None else t_us
+        row = [f"{(time.time() if pc is None else pc):.4f}", frame if frame is not None else "",
+               t_us if t_us is not None else "", kind, text]
+        if self.closed:                                  # the GoPro stops after the IMU recording is closed
+            with open(os.path.join(self.dir, "events.csv"), "a", newline="", encoding="utf-8") as f:
+                csv.writer(f).writerow(row)
+            return
+        self.ew.writerow(row)
         self.ef.flush()
         if kind == "marker":
             self.markers += 1
