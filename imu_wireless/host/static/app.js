@@ -548,8 +548,15 @@
     const conn = S.link && S.link.connected, inf = S.info || {}, E = S.expected_hz || 100;
     const set = (id, t, cls) => { const el = $(id); if (el.textContent !== t) el.textContent = t; el.className = cls || ""; };
     set("imuRate", conn ? `${S.rate_hz.toFixed(0)} / ${E.toFixed(0)} Hz` : "—", !conn ? "" : S.rate_hz > 0.9 * E ? "good" : "warn");
-    const us = +inf.extras_us;
-    set("imuExtras", us ? `${(1e6 / us).toFixed(0)} Hz · ${S.extras ? "on" : "off"}` : conn ? (S.extras ? "on" : "off") : "—");
+    // The board streams accelerometer + gyroscope only during a recording (switched on at Start, off after Stop).
+    // Firmware 2.2 reports their interval (extras_us); older firmware runs them at the frame rate and slows the quaternions.
+    const us = +inf.extras_us, every = !!(S.settings && S.settings.record_extras);
+    const when = S.extras ? "streaming" : every ? "on in trials" : "jig trials only";
+    if (!conn) set("imuExtras", "—");
+    else if (!us && inf.fw) set("imuExtras", `${when} · fw ${inf.ver || "?"}: reflash 2.2`, "warn");
+    else set("imuExtras", us ? `${(1e6 / us).toFixed(0)} Hz · ${when}` : when);
+    $("imuExtras").title = !us && inf.fw ? "This firmware does not set the accelerometer / gyroscope interval: they run at the frame rate and "
+      + "slow the quaternions to ~64 Hz with six IMUs. Upload teensy_imu_wifi 2.2." : "";
     set("imuFw", inf.fw ? `${inf.fw} ${inf.ver || ""}` : "—", "ellip");
     const okN = S.pods.filter((p) => p.ok).length;
     set("imuOk", conn && S.pods.length ? `${okN} / ${S.pods.length}` : "—", !conn || !S.pods.length ? "" : okN === S.pods.length ? "good" : "bad");
