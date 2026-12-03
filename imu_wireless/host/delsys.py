@@ -94,6 +94,7 @@ class TrialWriter:
         self.first = {"emg": None, "aux": None}
         self.t0_latest = {"emg": None, "aux": None}
         self.fs = {"emg": None, "aux": None}
+        self.arrivals = {"emg": [], "aux": []}           # (PC time, samples so far) per data block
         self.closed = False
         self.lock = threading.Lock()
 
@@ -115,6 +116,7 @@ class TrialWriter:
                 w.writerow([k, ts] + [repr(v) for v in (row if idx is None else (row[j] for j in idx))])
             self.n[port.name] = k0 + n
             self.wt.writerow([port.name, f"{t:.6f}", k0 + n])
+            self.arrivals[port.name].append((t, k0 + n))
             if self.first[port.name] is None:
                 self.first[port.name] = t
             if fs:
@@ -188,9 +190,9 @@ class Trigno:
                     raise RuntimeError("Trigno SDK closed the connection")
                 self.cmd_buf += chunk
 
-    def query(self, text):
+    def query(self, text, timeout=5.0):
         try:
-            return self._send(text)
+            return self._send(text, timeout)
         except RuntimeError:
             raise
         except OSError as e:
@@ -248,8 +250,13 @@ class Trigno:
                 self.log("warn", f"Trigno SDK: '{c}' answered '{r}'", "emg")
         fi = _f(self.query("FRAME INTERVAL?"))
         me, ma = _f(self.query("MAX SAMPLES EMG?")), _f(self.query("MAX SAMPLES AUX?"))
+        emg_hz, aux_hz = (round(me / fi, 3) if fi and me else None), (round(ma / fi, 3) if fi and ma else None)
+        src = "MAX SAMPLES / FRAME INTERVAL"
+        if not emg_hz or not aux_hz:                     # TCU 3.5.9 answers 0 while no sensor is paired, yet streams
+            emg_hz, aux_hz = 2000.0, 148.148              # guide 6.1.2: BACKWARDS COMPATIBILITY ON + UPSAMPLE ON
+            src = "guide table 6.1.2 (backwards compatibility on, upsampling on): the base reported 0 samples per frame"
         self.rates = {"frame_interval_s": fi, "max_samples_emg": me, "max_samples_aux": ma,
-                      "emg_hz": round(me / fi, 3) if fi and me else None, "aux_hz": round(ma / fi, 3) if fi and ma else None,
+                      "emg_hz": emg_hz, "aux_hz": aux_hz, "rate_source": src,
                       "backwards_compatibility": self.query("BACKWARDS COMPATIBILITY?"),
                       "upsampling": self.query("UPSAMPLING?"), "endianness": self.query("ENDIANNESS?")}
         self.base = {"serial": self.query("BASE SERIAL?"), "firmware": self.query("BASE FIRMWARE?"),
@@ -323,6 +330,8 @@ class Trigno:
         """Open the files and START; returns once the first EMG data arrived. Raises RuntimeError on failure."""
         if not self.connected:
             self.connect()
+        else:
+            self.read_setup()                            # sensors may have been paired / switched since Connect
         w = TrialWriter(folder, self.sensors, self.cfg.get("names") or {})
         w.fs = {"emg": self.rates.get("emg_hz"), "aux": self.rates.get("aux_hz")}
         res = {"t_start_sent": None, "t_start_ack": None, "t_first_emg": None, "reply": None}
@@ -332,7 +341,7 @@ class Trigno:
         self.writer, self.streaming = w, True
         res["t_start_sent"] = time.time()
         try:
-            r = self.query("START")
+            r = self.query("START", timeout=10.0)        # TCU 3.5.9: answers 1.5-2.7 s later, data follows
         except RuntimeError as e:
             self._abort(w)
             res["error"] = str(e)
@@ -342,7 +351,7 @@ class Trigno:
             self._abort(w)
             raise RuntimeError(f"EMG did not start: Trigno SDK answered '{r}'")
         end = time.time() + 3.0
-        while w.first["emg"] is None and time.time() < end:
+        while w.first["emg"] is None and time.time() < end:  # 3 s after the answer
             time.sleep(0.002)
         if w.first["emg"] is None:
             try:
@@ -372,7 +381,7 @@ class Trigno:
             return None
         w, res = tk["writer"], {"t_stop_sent": time.time(), "t_stop_ack": None, "reply": None}
         try:
-            res["reply"] = self.query("STOP")
+            res["reply"] = self.query("STOP", timeout=10.0)
             res["t_stop_ack"] = time.time()
         except RuntimeError as e:
             res["error"] = str(e)
@@ -385,16 +394,28 @@ class Trigno:
         self.streaming, self.writer, self.take = False, None, None
         w.close()
         st = tk["start"]
+        measured = {}
+        for k in ("emg", "aux"):                         # sample rate on the PC clock, after the first second
+            a = w.arrivals[k]
+            if len(a) > 10:
+                t1 = a[0][0] + 1.0
+                b = [x for x in a if x[0] >= t1] or a
+                if b[-1][0] > b[0][0]:
+                    measured[k + "_hz"] = round((b[-1][1] - b[0][1]) / (b[-1][0] - b[0][0]), 3)
         meta = {"source": "Trigno SDK (Trigno Control Utility), MAN-025-3-5", "host": self.cfg.get("host"),
                 "sdk_version": self.version, "base": self.base, "rates": self.rates, "sensors": self.sensors,
                 "names": self.cfg.get("names") or {}, "aux_slots": w.aux_slots,
-                "samples": dict(w.n), "start": st, "stop": res, "stop_trigger": self.stop_trigger,
+                "samples": dict(w.n), "measured_on_pc_clock": measured, "start": st, "stop": res, "stop_trigger": self.stop_trigger,
                 "sync": {"clock": "PC time (s), as events.csv pc_time_s",
                          "emg_t0_window": [st["t_start_sent"], w.t0_latest["emg"]],
                          "emg_t0_window_ms": (round(1000 * (w.t0_latest["emg"] - st["t_start_sent"]), 2)
                                               if w.t0_latest["emg"] is not None else None),
+                         "emg_t0_latest_after_ack_ms": (round(1000 * (w.t0_latest["emg"] - st["t_start_ack"]), 2)
+                                                        if w.t0_latest["emg"] is not None and st.get("t_start_ack") else None),
                          "aux_t0_window": [st["t_start_sent"], w.t0_latest["aux"]],
-                         "note": "EMG sample 0 was taken inside emg_t0_window; t_s columns count from it"}}
+                         "note": "EMG sample 0 was taken inside emg_t0_window; t_s columns count from it. The SDK "
+                                 "answers START only after the hardware started (guide 6.3), so the window is as wide "
+                                 "as that answer took (1.5-2.7 s on TCU 3.5.9); use tools/emg_sync.py (tap) for the offset"}}
         with open(os.path.join(tk["folder"], "emg.json"), "w", encoding="utf-8") as f:
             json.dump(meta, f, indent=1)
         return {"res": res, "samples": dict(w.n), "sync": meta["sync"]}

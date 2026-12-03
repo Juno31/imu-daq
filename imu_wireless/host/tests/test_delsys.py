@@ -137,6 +137,21 @@ class EmgWithRecordings(unittest.TestCase):
         self.assertLess(hi - lo, 0.04 + 0.0135 + 0.01)
         self.assertGreater(hi - lo, 0.035, "a 40 ms link latency must show in the window width")
 
+    def test_slow_start_answer_and_no_sensors(self):
+        """As TCU 3.5.9: START / STOP answered ~2 s late, MAX SAMPLES 0 without sensors (rates from the guide)."""
+        self.use_sim(start_delay_s=1.5, paired=())
+        self.assertEqual(self.app.emg.rates["emg_hz"], 2000.0)
+        self.assertIn("guide", self.app.emg.rates["rate_source"])
+        d, r = self.record(secs=0.5)
+        self.assertTrue(r["emg"])
+        meta = json.load(open(os.path.join(d, "emg.json")))
+        lo, hi = meta["sync"]["emg_t0_window"]
+        self.assertTrue(lo <= self.sim.t_sample0 <= hi)
+        self.assertGreater(hi - lo, 1.4, "the window must include the slow START answer")
+        self.assertEqual(meta["samples"]["emg"], self.sim.k_emg)
+        self.assertLess(self.board.times["E"], self.cmd_time("STOP")[0])
+        self.imu_ok(d)
+
     def test_two_trials_in_a_row(self):
         self.use_sim()
         d1, _ = self.record(secs=0.3)

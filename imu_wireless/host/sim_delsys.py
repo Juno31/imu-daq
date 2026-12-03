@@ -7,7 +7,8 @@ Speaks the subset of MAN-025-3-5 that delsys.py uses: command port (replies end 
 (2000 / 148.148 Hz). The greeting text is made up: the guide only says the server returns its version.
 
 pattern=True: EMG channel c (1..16) of sample k = (k % 65536) + c / 16, AUX index j of sample k = (k % 65536) + j / 256
-(exact in float32), so a test can check every value. Otherwise: EMG-like noise bursts and a 1 g accelerometer.
+(exact in float32), so a test can check every value. Reply framing, the 3.5.9 greeting, the
+answer delay of START / STOP (start_delay_s) and MAX SAMPLES = 0 without sensors copy a real TCU 3.5.9 (2026-12-04). Otherwise: EMG-like noise bursts and a 1 g accelerometer.
 t_sample0 is the PC time the first sample was "taken"; latency_s delays every frame on the wire.
 """
 import math
@@ -21,9 +22,10 @@ FRAME_S, EMG_PER_FRAME, AUX_PER_FRAME = 0.0135, 27, 2
 
 
 class SimTrigno:
-    def __init__(self, base_port=0, paired=(1, 2, 3, 4), pattern=False, latency_s=0.0):
+    def __init__(self, base_port=0, paired=(1, 2, 3, 4), pattern=False, latency_s=0.0, start_delay_s=0.0):
         self.paired = set(paired)
         self.pattern, self.latency_s = pattern, latency_s
+        self.start_delay_s = start_delay_s                # as TCU 3.5.9: START / STOP answered 1.5-2.7 s later
         self.running = False
         self.t_sample0 = None
         self.k_emg = self.k_aux = 0
@@ -67,16 +69,22 @@ class SimTrigno:
         if u == "START":
             if self.refuse_start or self.running:
                 return "CANNOT COMPLETE"
+            time.sleep(self.start_delay_s)
             self.k_emg = self.k_aux = 0
             self.t_sample0 = time.time()
             self.running = True
             return "OK"
         if u == "STOP":
             self.running = False
+            time.sleep(self.start_delay_s)
             return "OK"
         if u in ("ENDIAN LITTLE", "BACKWARDS COMPATIBILITY ON", "UPSAMPLE ON"):
             return "CANNOT COMPLETE" if self.running else "OK"
-        fixed = {"FRAME INTERVAL?": "0.0135", "MAX SAMPLES EMG?": str(EMG_PER_FRAME), "MAX SAMPLES AUX?": str(AUX_PER_FRAME),
+        none = not self.paired                           # TCU 3.5.9 answers 0 with no sensor paired
+        if u in ("BASE SERIAL?", "BASE FIRMWARE?"):        # TCU 3.5.9 ends these two with three <CR><LF>
+            return {"BASE SERIAL?": "BID: 0001", "BASE FIRMWARE?": "Firmware: SIMULATED"}[u] + "\r\n"
+        fixed = {"FRAME INTERVAL?": "0.0135", "MAX SAMPLES EMG?": "0" if none else str(EMG_PER_FRAME),
+                 "MAX SAMPLES AUX?": "0" if none else str(AUX_PER_FRAME),
                  "BACKWARDS COMPATIBILITY?": "YES", "UPSAMPLING?": "UPSAMPLING ON", "ENDIANNESS?": "LITTLE",
                  "BASE SERIAL?": "BID: 0001", "BASE FIRMWARE?": "Firmware: SIMULATED", "TRIGGER?": "START OFF STOP OFF"}
         if u in fixed:
@@ -92,7 +100,7 @@ class SimTrigno:
         return "INVALID COMMAND"
 
     def _serve_cmd(self, c):
-        c.sendall(b"Delsys Trigno System Digital Protocol Version 3.6.0 (simulated)\r\n\r\n")
+        c.sendall(b"Delsys Trigno System Digital Protocol Version 3.5.9 \r\n\r\n")   # as TCU 3.5.9 (simulated)
         buf = b""
         while True:
             try:
