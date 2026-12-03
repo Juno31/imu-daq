@@ -369,14 +369,14 @@
     if (!st) { box.classList.add("hidden"); box.dataset.h = ""; return; }
     box.classList.remove("hidden");
     const html = `<div class="cx-dh"><b>${esc(st.title)}</b><span class="pill ${st.s === "ok" ? "good" : st.s === "unk" ? "" : st.s}">${esc(st.badge || st.s)}</span>` +
-      `<button class="btn small ghost" id="connDetailX" title="Close">✕</button></div>` +
+      `<button class="btn small ghost" id="connDetailX" title="Close" aria-label="Close"><i class="ic ic-x" aria-hidden="true"></i></button></div>` +
       `<ul>${st.facts.map((f) => `<li class="mono">${esc(f)}</li>`).join("")}</ul>` + (st.fix ? `<p class="cx-fix">${esc(st.fix)}</p>` : "") + actHtml(st);
     if (box.dataset.h !== html) { box.dataset.h = html; box.innerHTML = html; $("connDetailX").onclick = () => select(null); }
   }
   function actHtml(st) {
     const conn = S && S.link && S.link.connected;
     return st.acts && st.acts.length && conn ? `<div class="cx-acts">${st.acts.map(([w, t, l]) =>
-      `<button class="btn small ghost" data-rst="${w}" data-tgt="${esc(t)}" data-label="${esc(l)}">↻ ${esc(l)}</button>`).join("")}</div>` : "";
+      `<button class="btn small ghost" data-rst="${w}" data-tgt="${esc(t)}" data-label="${esc(l)}"><i class="ic ic-reset" aria-hidden="true"></i>${esc(l)}</button>`).join("")}</div>` : "";
   }
   function onAct(e) {
     const b = e.target.closest("[data-rst]"); if (!b) return false;

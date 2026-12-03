@@ -9,12 +9,13 @@
 <link rel="stylesheet" href="/static/workflow.css">
 <link rel="stylesheet" href="/static/connections.css">
 <link rel="stylesheet" href="/static/wl.css">
+<link rel="stylesheet" href="/static/ui.css">
 </head>
 <body data-route="connect">
 <!-- Layout follows the IMU DAQ GUI (host/static/index.html): step strip in the top bar, one view per step,
      Task recording with the spine panel (left), live sections, saved recordings (right) and the transport bar. -->
 <header class="topbar">
-  <div class="brand"><span class="logo">◆</span> IMU Wireless</div>
+  <div class="brand"><i class="logo" aria-hidden="true"></i>IMU Wireless</div>
   <div class="chip" id="connChip"><span class="dot" id="connDot"></span><span id="connText">Connecting…</span></div>
   <nav class="flownav" id="flowNav" aria-label="Experiment steps"></nav>
   <div class="spacer"></div>
@@ -22,7 +23,7 @@
   <div class="chip mono" id="rateChip" title="Frames per second arriving at the PC">— Hz</div>
   <div class="rstnav">
     <button class="btn small ghost" id="btnRst" type="button" aria-haspopup="true" aria-expanded="false"
-      title="Hardware reset: IMUs, I2C buses, muxes, bus power, Teensy, bridge (from any step)" aria-label="Hardware reset">⟲ Reset</button>
+      title="Hardware reset: IMUs, I2C buses, muxes, bus power, Teensy, bridge (from any step)" aria-label="Hardware reset"><i class="ic ic-reset" aria-hidden="true"></i>Reset</button>
     <div class="rstmenu card hidden" id="rstMenu" role="dialog" aria-label="Hardware reset">
       <div class="rstmenu-h"><b>Hardware reset</b><span class="pill" id="rstMenuPill">—</span><span class="spacer"></span>
         <a href="#connect" id="rstMenuMore">recent resets and details ›</a></div>
@@ -30,8 +31,8 @@
       <p class="cap">A reset restarts the IMU's heading: capture the jig alignment again after one.</p>
     </div>
   </div>
-  <a class="chip" href="/spine" target="_blank" style="text-decoration:none;color:inherit" title="Calibrated 3D spine view">Spine view</a>
-  <button class="btn small ghost" id="btnKeys" title="Keyboard shortcuts (?)">⌨ Keys</button>
+  <a class="btn small ghost" href="/spine" target="_blank" style="text-decoration:none" title="Calibrated 3D spine view (new tab)">Spine view<i class="ic ic-external" aria-hidden="true"></i></a>
+  <button class="btn small ghost" id="btnKeys" title="Keyboard shortcuts (?)"><i class="ic ic-keyboard" aria-hidden="true"></i>Keys</button>
 </header>
 
 <div id="banners"></div>
@@ -129,7 +130,7 @@
       <section class="card stepcard cx-card">
         <h2>Connection check · live pin-out <span class="pill" id="connPill">—</span><span class="spacer"></span>
           <span class="hint" id="connScan"></span>
-          <button class="btn small" id="btnConnScan" title="Restart the IMUs: each one reports OK or why not (r)">↻ Re-scan IMUs</button></h2>
+          <button class="btn small" id="btnConnScan" title="Restart the IMUs: each one reports OK or why not (r)"><i class="ic ic-refresh" aria-hidden="true"></i>Re-scan IMUs</button></h2>
         <div class="ctiles" id="connTiles"></div>
         <div class="cx-grid">
           <div class="cx-map" id="connMap"></div>
@@ -191,7 +192,7 @@
           <li><b>Stop</b>, then <b>Analyse</b>. The result is saved with the recording (jig_calibration.json).</li>
         </ol>
         <div class="row">
-          <button class="btn" id="btnJigRec">● Record six-face trial</button>
+          <button class="btn" id="btnJigRec"><i class="ic ic-rec" aria-hidden="true"></i>Record six-face trial</button>
           <button class="btn ghost" id="btnJigAnalyze">Analyse latest</button>
         </div>
         <p class="cap mono" id="jigRecInfo"></p>
@@ -280,7 +281,7 @@
           <input class="filesearch" id="ppSearch" placeholder="Filter by ID, group, sex…" autocomplete="off">
           <button class="btn small" id="btnPpNew" type="button" title="Next free Subject ID, empty form">+ New participant</button>
           <button class="btn small ghost" id="btnPpExcel" type="button" title="Open participants.xlsx in Excel">Open Excel</button>
-          <button class="btn small ghost" id="btnPpRefresh" type="button" title="Reload the list">↻</button>
+          <button class="btn small ghost iconly" id="btnPpRefresh" type="button" title="Reload the list" aria-label="Reload the list"><i class="ic ic-refresh" aria-hidden="true"></i></button>
         </div>
         <div class="pp-list" id="ppList"></div>
         <p class="cap" id="ppFoot">Select a participant to record them: it sets the Subject ID (step 3) and fills the form below.</p>
@@ -379,7 +380,7 @@
           <label class="inl">Reference<select id="jigRef"></select></label>
           <div class="seg" id="jigSecs" title="Capture duration">
             <button data-s="3">3 s</button><button data-s="5" class="on">5 s</button><button data-s="10">10 s</button></div>
-          <button class="btn calbtn" id="btnJigCap">◎ Capture jig alignment</button>
+          <button class="btn calbtn" id="btnJigCap"><i class="ic ic-target" aria-hidden="true"></i>Capture jig alignment</button>
         </div>
         <div class="calprog hidden" id="jigProg"><div class="bar"><i id="jigBar"></i></div><span id="jigLeft">Keep the jig still…</span></div>
         <div class="restable" id="jigRes"></div>
@@ -393,15 +394,15 @@
             (upright, looking ahead, arms relaxed). Record it here after the jig alignment: press Record, stand still ~10 s, Stop.</p>
           <div class="calrow">
             <select id="calSrcStill" title="Static trial of this participant"></select>
-            <button class="btn calbtn" id="btnCalRec" disabled>◎ Use this trial</button>
-            <button class="btn ghost recbtn" id="btnCalRecNew" title="Record a Static (quiet standing) trial now and use it">● Record</button>
+            <button class="btn calbtn" id="btnCalRec" disabled><i class="ic ic-target" aria-hidden="true"></i>Use this trial</button>
+            <button class="btn ghost recbtn" id="btnCalRecNew" title="Record a Static (quiet standing) trial now and use it"><i class="ic ic-rec" aria-hidden="true"></i>Record</button>
           </div>
           <details class="calalt"><summary>or capture live</summary>
             <div class="calrow">
               <div class="seg" id="calSecs" title="Hold duration">
                 <button data-s="3">3 s</button><button data-s="5" class="on">5 s</button><button data-s="10">10 s</button>
               </div>
-              <button class="btn ghost" id="btnCal" title="Record a still hold and save it as the calibration (shortcut: C)">◎ Calibrate live <kbd class="k">C</kbd></button>
+              <button class="btn ghost" id="btnCal" title="Record a still hold and save it as the calibration (shortcut: C)"><i class="ic ic-target" aria-hidden="true"></i>Calibrate live <kbd class="k">C</kbd></button>
             </div>
             <div class="calprog hidden" id="calProg"><div class="bar"><i id="calBar"></i></div><span id="calLeft">Hold still…</span></div>
           </details>
@@ -413,11 +414,11 @@
             participant (bend forward 40° or more without turning the feet). Press Record, bend forward slowly and come back up, Stop.</p>
           <div class="calrow">
             <select id="calSrcBend" title="Flexion trial of this participant"></select>
-            <button class="btn bendbtn" id="btnBendRec" disabled>↓ Use this trial</button>
-            <button class="btn ghost recbtn" id="btnBendRecNew" title="Record an Upper Body Flexion trial now and use it">● Record</button>
+            <button class="btn bendbtn" id="btnBendRec" disabled><i class="ic ic-down" aria-hidden="true"></i>Use this trial</button>
+            <button class="btn ghost recbtn" id="btnBendRecNew" title="Record an Upper Body Flexion trial now and use it"><i class="ic ic-rec" aria-hidden="true"></i>Record</button>
           </div>
           <details class="calalt"><summary>or capture live</summary>
-            <button class="btn ghost" id="btnBend" title="Capture a forward bend for 6 s (shortcut: B)">↓ Forward bend live · 6 s <kbd class="k">B</kbd></button>
+            <button class="btn ghost" id="btnBend" title="Capture a forward bend for 6 s (shortcut: B)"><i class="ic ic-down" aria-hidden="true"></i>Forward bend live · 6 s <kbd class="k">B</kbd></button>
             <div class="calprog hidden" id="bendProg"><div class="bar"><i id="bendBar"></i></div><span id="bendLeft"></span></div>
           </details>
           <div class="calres" id="bendRes"></div>
@@ -460,7 +461,7 @@
   <div class="fileshead">
     <h2>Saved recordings</h2><span class="hint" id="filesCount"></span>
     <div class="spacer"></div>
-    <button class="btn small ghost" id="btnRefreshFiles" title="Reload the list">↻</button>
+    <button class="btn small ghost iconly" id="btnRefreshFiles" title="Reload the list" aria-label="Reload the list"><i class="ic ic-refresh" aria-hidden="true"></i></button>
     <button class="btn small ghost" id="btnOpenData" title="Open the data folder in Explorer">Open folder</button>
   </div>
   <input class="filesearch" id="filesSearch" placeholder="Filter by subject, trial or date" autocomplete="off">
@@ -480,7 +481,7 @@
     <span class="tp-tc mono" id="tpTc" title="Recording time (hh:mm:ss.mmm)">00:00:00.000</span>
     <span class="tp-fr mono" id="tpFrames" title="IMU frames recorded">000000</span>
     <button class="tp-rec" id="tpRec" title="Start / stop recording (Space)" aria-label="Start recording"><i></i></button>
-    <button class="tp-mark" id="tpMark" title="Event marker (M)" aria-label="Add marker">⚑</button>
+    <button class="tp-mark" id="tpMark" title="Event marker (M)" aria-label="Add marker"><i class="ic ic-flag" aria-hidden="true"></i></button>
     <span class="tp-keys"><kbd>Space</kbd> rec · <kbd>M</kbd> mark</span>
   </div>
   <div class="tp-right">

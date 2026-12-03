@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="/static/app.css">
 <link rel="stylesheet" href="/static/workflow.css">
 <link rel="stylesheet" href="/static/review.css">
+<link rel="stylesheet" href="/static/ui.css">
 <script type="importmap">
 { "imports": {
   "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -17,18 +18,18 @@
 </head>
 <body>
 <header class="topbar">
-  <div class="brand"><span class="logo">◆</span> IMU Wireless · Review</div>
+  <div class="brand"><i class="logo" aria-hidden="true"></i> IMU Wireless · Review</div>
   <span class="hint" id="rvTitle">Pick a recording on the left</span>
   <nav class="flownav" id="flowNav" aria-label="Experiment steps"></nav>
   <div class="spacer"></div>
-  <a class="chip linkchip" href="/spine" title="Live spine view">Spine view</a>
+  <a class="btn small ghost linkchip" href="/spine" title="Live spine view">Spine view</a>
 </header>
 
 <div class="rv-shell">
   <!-- recordings -->
   <aside class="card rv-list">
     <div class="fileshead"><h2>Recordings</h2><span class="hint" id="rvCount"></span><div class="spacer"></div>
-      <button class="btn small ghost" id="rvRefresh" title="Reload the list">↻</button></div>
+      <button class="btn small ghost iconly" id="rvRefresh" title="Reload the list" aria-label="Reload the list"><i class="ic ic-refresh" aria-hidden="true"></i></button></div>
     <input class="filesearch" id="rvSearch" placeholder="Filter by subject, task, trial or date" autocomplete="off">
     <label class="rv-check"><input type="checkbox" id="rvShowCal"> Show jig calibrations</label>
     <div class="rv-sessions" id="rvSessions"></div>
@@ -54,7 +55,7 @@
 
       <!-- transport -->
       <section class="card rv-transport">
-        <button class="rv-play" id="rvPlay" title="Play / pause (Space)" aria-label="Play">▶</button>
+        <button class="rv-play" id="rvPlay" title="Play / pause (Space)" aria-label="Play"><i class="ic ic-play" aria-hidden="true"></i></button>
         <div class="seg" id="rvSpeed" title="Playback speed">
           <button data-v="0.25">¼×</button><button data-v="0.5">½×</button><button data-v="1" class="on">1×</button><button data-v="2">2×</button>
         </div>
@@ -75,7 +76,7 @@
             <div class="rv-three" id="rvThree"></div>
             <div class="overlay" id="rvLoad3d">Loading 3D…</div>
             <div class="calgate hidden" id="rvGate" role="status">
-              <div class="cg-icon">◎</div>
+              <div class="cg-icon"><i class="ic ic-target" aria-hidden="true"></i></div>
               <b id="rvGateTitle">No calibration in this recording</b>
               <p id="rvGateText"></p>
               <button class="btn small" id="rvGateAnyway">Show anyway</button>
