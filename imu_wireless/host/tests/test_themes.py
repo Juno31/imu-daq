@@ -47,6 +47,14 @@ class ThemeTests(unittest.TestCase):
             for t in PALETTE_TOKENS:
                 self.assertNotRegex(src, r"--%s\s*:" % re.escape(t), f"{css.name} redefines --{t}")
 
+    def test_default_is_graphite_sidlab_dark(self):
+        js = (STATIC / "theme.js").read_text(encoding="utf-8")
+        pal = json.loads(re.search(r"const PALETTES = (\[.*?\]); //", js).group(1))
+        self.assertEqual(pal[0]["key"], "e")
+        self.assertEqual(THEMES["e"]["name"], "Graphite + SIDLAB orange")
+        self.assertIn('DEFAULT = PALETTES[0].key', js)
+        self.assertIn('DEFAULT_MODE = "dark"', js)
+
     def test_pages_apply_theme_before_styles(self):
         for page in ("index.html", "review.html", "spine.html"):
             head = (STATIC / page).read_text(encoding="utf-8").split("</head>")[0]
