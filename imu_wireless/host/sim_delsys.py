@@ -42,6 +42,8 @@ class SimTrigno:
         self.commands = []                               # (PC time, command) as received
         self.data_conns = {"emg": [], "aux": []}
         self.refuse_start = False                        # answer START with CANNOT COMPLETE
+        self.slow = {}                                   # command -> seconds its answer is held back (once)
+        self.mute = False                                # hung utility: accepts connections, sends nothing
         self.silent = False                              # START is OK but no data comes
         self.shape = None                                # shape(k, c, t) -> EMG value in V (t = PC time sample k was taken)
         self.socks = []
@@ -149,6 +151,8 @@ class SimTrigno:
         return "INVALID COMMAND"
 
     def _serve_cmd(self, c):
+        if self.mute:
+            return
         c.sendall(b"Delsys Trigno System Digital Protocol Version 3.5.9 \r\n\r\n")   # as TCU 3.5.9 (simulated)
         buf = b""
         while True:
@@ -165,6 +169,7 @@ class SimTrigno:
                 if not cmd:
                     continue
                 self.commands.append((time.time(), cmd))
+                time.sleep(self.slow.pop(cmd.upper(), 0))            # a late answer (the base busy with a sensor)
                 try:
                     c.sendall(self.reply(cmd, c).encode() + b"\r\n\r\n")
                 except OSError:
@@ -218,6 +223,10 @@ class SimTrigno:
     def close(self):
         self.running = False
         for s in self.socks:
+            try:
+                s.shutdown(socket.SHUT_RDWR)             # wakes a thread blocked in accept(): the port really closes
+            except OSError:
+                pass
             try:
                 s.close()
             except OSError:

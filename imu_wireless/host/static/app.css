@@ -1015,3 +1015,7 @@ body[data-route="record"] .recmain .tpick svg { width: 28px; height: 28px; }
 @media (min-width: 1280px) and (max-width: 1799px) {
   body[data-route="record"] .fold .pods { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* Settings > Delsys EMG: Exclude / Include a sensor slot (a pairing on the base that is not used) */
+.camrow .emgexcl { flex: none; margin-left: auto; }
+.camrow.excl { opacity: .75; }

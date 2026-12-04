@@ -373,6 +373,10 @@
           : `Nothing answers at ${host}: is the Trigno Control Utility running on that PC, and port 50040 open in its firewall?`)
           : "Not connected yet.");
       emgAct("emgsdk", "Connect EMG");
+      if (m.tcu_hung && local && m.tcu_found !== false) {
+        ST.emgsdk.fix = "The Trigno Control Utility is open but does not answer. Restart utility closes it, starts it again and connects.";
+        ST.emgsdk.acts.push(["emgrestart", "", "Restart utility"]);
+      }
     }
     const bf = m.connected ? [m.base.serial, m.base.firmware, m.rates && m.rates.emg_hz ? `EMG ${m.rates.emg_hz} Hz · AUX ${m.rates.aux_hz} Hz` : ""].filter(Boolean)
       : ["not connected"];
@@ -389,8 +393,12 @@
         m.running ? "base streaming: state from the last check before it started" : age != null ? `checked ${age.toFixed(0)} s ago (SENSOR ${x.slot} ACTIVE?)` : ""].filter(Boolean);
       if (!m.connected) set(k, "unk", "—", title, f);
       else if (x.active) set(k, "ok", m.running ? "LIVE" : "ON", title, f);
-      else set(k, "bad", "NOT ACTIVE", title, f, `Sensor ${x.slot} is paired but not active: switch it on (lift it off the charger / magnet), check its battery, and keep it in range of the base. This updates every 3 s.`);
+      else set(k, "bad", "NOT ACTIVE", title, f, `Sensor ${x.slot} is paired but not active: switch it on (lift it off the charger / magnet), check its battery, and keep it in range of the base. This updates every 3 s. Not using sensor ${x.slot} (for example an old pairing left on the base)? Exclude it: it is then no longer expected. Settings → Delsys EMG brings it back.`);
+      // a sensor that is not used can be taken out of the check (settings delsys.exclude); own action name, see onAct
+      if (m.connected) ST[k].acts = [["emgexclude", String(x.slot), `Exclude sensor ${x.slot}`]];
     }
+    const exN = (cfg.exclude || []).length;
+    if (exN && ST.emgbase) ST.emgbase.facts = ST.emgbase.facts.concat([`excluded (not expected): slot ${(cfg.exclude || []).join(", ")} · Settings → Delsys EMG to include`]);
   }
 
   // ---------------- paint ----------------
@@ -476,12 +484,12 @@
     if (box.dataset.h !== html) { box.dataset.h = html; box.innerHTML = html; $("connDetailX").onclick = () => select(null); }
   }
   function actHtml(st) {
-    const conn = (S && S.link && S.link.connected) || (st.acts && st.acts[0] && st.acts[0][0] === "emgconnect");
-    const soft = (w) => w === "exclude" || w === "include";      // a setting, not a board command: also with no board connected
+    const soft = (w) => w === "exclude" || w === "include" || /^emg/.test(w);   // settings / EMG actions: also with no board connected
+    const conn = S && S.link && S.link.connected;
     const list = (st.acts || []).filter(([w]) => conn || soft(w));
     return list.length ? `<div class="cx-acts">${list.map(([w, t, l]) =>
       `<button class="btn small ghost" data-rst="${w}" data-tgt="${esc(t)}" data-label="${esc(l)}">` +
-      `<i class="ic ${w === "exclude" ? "ic-x" : w === "include" ? "ic-check" : "ic-reset"}" aria-hidden="true"></i>${esc(l)}</button>`).join("")}</div>` : "";
+      `<i class="ic ${w === "exclude" || w === "emgexclude" ? "ic-x" : w === "include" ? "ic-check" : "ic-reset"}" aria-hidden="true"></i>${esc(l)}</button>`).join("")}</div>` : "";
   }
   function onAct(e) {
     const b = e.target.closest("[data-rst]"); if (!b) return false;
@@ -489,6 +497,19 @@
     if (b.dataset.rst === "emgconnect") {
       b.disabled = true;
       H_.api("/api/emg/action", { action: "connect" }).then(() => H_.toast("Connected to the Trigno SDK"))
+        .catch((er) => H_.toast(er.message, "bad")).finally(() => { b.disabled = false; });
+      return true;
+    }
+    if (b.dataset.rst === "emgrestart") {
+      b.disabled = true;
+      H_.api("/api/emg/action", { action: "restart_tcu" }).then(() => H_.toast("Trigno Control Utility restarted and connected"))
+        .catch((er) => H_.toast(er.message, "bad")).finally(() => { b.disabled = false; });
+      return true;
+    }
+    if (b.dataset.rst === "emgexclude") {
+      b.disabled = true;
+      H_.api("/api/emg/exclude", { slot: +b.dataset.tgt, exclude: true })
+        .then(() => { H_.toast(`Sensor ${b.dataset.tgt} excluded: no longer expected or recorded (Settings → Delsys EMG to include it again)`); select(null); })
         .catch((er) => H_.toast(er.message, "bad")).finally(() => { b.disabled = false; });
       return true;
     }
