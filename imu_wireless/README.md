@@ -39,7 +39,7 @@ Pin-level drawing: [hardware/wiring.html](hardware/wiring.html) (regenerate with
 ## Firmware (once per board, Arduino IDE 2)
 
 **Teensy 4.1:** board *Teensy 4.1*, USB Type *Serial* (Teensy package tested 1.62.0). No library to install.
-Upload `firmware/teensy_imu_wifi/teensy_imu_wifi.ino` (version 2.2, written for the Adafruit PCA9546A + BNO085).
+Upload `firmware/teensy_imu_wifi/teensy_imu_wifi.ino` (version 2.3, written for the Adafruit PCA9546A + BNO085).
 
 How the Teensy firmware runs the IMUs (`bno085.cpp`, `pca9546a.h`):
 - **One state machine per IMU:** switch the mux channel (the mux register is read back to check it switched), find
@@ -291,8 +291,12 @@ external start / stop is the hardware Trigger Module). Tested so far against the
 ### When the WiFi drops
 
 - **The SD card always has every frame.** When frames go missing on the link, the GUI fetches the SD file after
-  *Stop* and fills the gaps (option in ⚙ Settings → IMU recording, on by default; or *Fetch SD* per recording). Only the newest recording's
-  SD file can be fetched over the link; older ones are on the card as `TRIAL001.CSV`, …
+  *Stop* and fills the gaps (option in ⚙ Settings → IMU recording, on by default; or *Fetch SD* per recording).
+  *Fetch SD* works for any recording whose file is still on the card, not only the newest: the PC asks for the file
+  by its number (`#F007` → `TRIAL007.CSV`, the name in `summary.json`). This needs firmware 2.3 (`@info … fetch=1`).
+  With older firmware the PC falls back to `D`, which sends only the last closed file. Every board recording makes
+  a new file (each task trial, each calibration hold, each jig recording), so there only the most recent one can be
+  fetched; the GUI then says to flash 2.3 or to copy the file from the card.
 - **A recording keeps going if the link is lost.** The GUI reconnects by itself. If *Stop* is pressed while the
   link is down, the PC files are closed and the board is told to stop as soon as the link is back.
 - No SD card: recordings are saved on the PC only (the GUI warns).
@@ -308,7 +312,7 @@ Packets in both directions: `A5 | type | length u16 | payload | Fletcher-16`.
 | `T` | Teensy → PC | a text line: `#…` log, `@info`, `@stat` (every second), `@pod` (IMU scan result), `@pong`, `@rec start/stop`, `@dump …`, `@reset …` |
 | `D` | Teensy → PC | SD file bytes: offset u32 + data (the PC confirms every 4 KB with `n`) |
 | `B` | bridge → PC | `@bridge name=… mode=sta/ap ip=… rssi=…` every second |
-| `C` | PC → Teensy | command letters: `i` info, `p` ping, `s` status, `h` header, `r` restart IMUs, `S` start, `E` end, `D` send last SD file, `n` / `x` download ack / abort, `#…` resets (see *Hardware reset*) |
+| `C` | PC → Teensy | command letters: `i` info, `p` ping, `s` status, `h` header, `r` restart IMUs, `S` start, `E` end, `D` send last SD file, `#Fnnn` send `TRIALnnn.CSV` (firmware 2.3), `n` / `x` download ack / abort, `#…` resets (see *Hardware reset*) |
 | `Z` | PC → bridge | for the XIAO itself, not passed on: `restart` |
 
 The bridge reads the Teensy's stream packet by packet, so its own `B` packets never split one. Commands are framed,
