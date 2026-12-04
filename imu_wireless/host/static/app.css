@@ -943,7 +943,7 @@ body[data-route="record"] .recmain .tpick svg { width: 28px; height: 28px; }
   body[data-route="record"] { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
   body[data-route="record"] .shell {
     flex: 1; min-height: 0; display: grid; gap: 14px; padding: 12px 16px 10px;
-    grid-template-columns: minmax(380px, 1fr) minmax(0, 2fr) minmax(270px, .72fr);
+    grid-template-columns: minmax(310px, .745fr) minmax(0, 2fr) minmax(270px, .72fr);   /* column 1 = 80 % of its first width (user) */
     grid-template-rows: auto minmax(0, 1fr);
   }
   body[data-route="record"] .shell > .layout,
@@ -959,7 +959,7 @@ body[data-route="record"] .recmain .tpick svg { width: 28px; height: 28px; }
   body[data-route="record"] .rec-left .statusrow { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   body[data-route="record"] .recmain .rm-task { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   body[data-route="record"] .recmain .taskrow { grid-row: auto; }
-  body[data-route="record"] .recmain .taskpick { grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); }
+  body[data-route="record"] .recmain .taskpick { grid-template-columns: repeat(auto-fill, minmax(66px, 1fr)); }
   body[data-route="record"] .rec-mid .divider { display: none; }
   body[data-route="record"] .view[data-view="record"] > .viewnext { display: none; }   /* the step strip in the top bar does this */
   /* column 3: saved recordings, event log under it */
@@ -1001,6 +1001,11 @@ body[data-route="record"] .recmain .tpick svg { width: 28px; height: 28px; }
   /* short screens (e.g. 1366x768): the spine keeps a usable height and the three columns scroll together */
   body[data-route="record"] .shell { overflow-y: auto; grid-template-rows: auto minmax(300px, auto); }
   body[data-route="record"] .rec-mid, body[data-route="record"] .files { overflow: visible; min-height: max-content; }   /* one scroll bar (the columns'), not two */
+}
+@media (min-width: 1280px) and (max-width: 2100px) {
+  /* narrow column 1: five task buttons per row, labels a touch smaller so two-line names are not cut */
+  body[data-route="record"] .recmain .tpick { padding: 6px 1px 5px; }
+  body[data-route="record"] .recmain .tpick span { font-size: 11.5px; letter-spacing: -.01em; }
 }
 @media (min-width: 1280px) and (max-width: 1799px) {
   body[data-route="record"] .fold .pods { grid-template-columns: repeat(2, minmax(0, 1fr)); }
