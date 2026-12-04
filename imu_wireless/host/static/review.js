@@ -667,10 +667,18 @@ function updateSpine() {
     return;
   }
   const i = idxAt(D.imu.t, cur), B = cs.B || [1, 0, 0, 0];
-  const seg = (n) => (n && D.imu.pods[n] && D.cal.q0[n] ? segment(D.imu.pods[n].q[i], D.cal.q0[n], B) : null);
+  const segAt = (n, k) => (n && D.imu.pods[n] && D.cal.q0[n] ? segment(D.imu.pods[n].q[k], D.cal.q0[n], B) : null);
+  const seg = (n) => segAt(n, i);
   const segQ = Object.fromEntries(SENSOR_SEGS.map((s) => [s, seg(cs.map[s])]));
   const a = segQ[UP], b = segQ[LO];
-  if (spine) spine.pose(a && b ? segQ : null);
+  // IMU trails: each sensor's path over the TRAIL_S seconds of the recording before the cursor (at most 120 poses)
+  let hist = null;
+  if (a && b && $("rvTrails").checked) {
+    const i0 = idxAt(D.imu.t, cur - TRAIL_S), step = Math.max(1, Math.ceil((i - i0) / 120));
+    hist = [];
+    for (let k = i0; k < i; k += step) hist.push(Object.fromEntries(SENSOR_SEGS.map((s) => [s, segAt(cs.map[s], k)])));
+  }
+  if (spine) spine.pose(a && b ? segQ : null, 0.7, hist);
   angleBox(anglesAt(cs, i));
 }
 // key angles at frame i: joint matrix (each region's upper sensor relative to its lower one) + kyphosis / lordosis
@@ -809,6 +817,9 @@ seg("rvImuMode", imuMode, (v) => { imuMode = v; LS.set("imuMode", v); if (D) bui
 seg("rvEmgMode", emgMode, (v) => { emgMode = v; LS.set("emgMode", v); if (D) buildTracks(); });
 seg("rvEmgScale", emgScale, (v) => { emgScale = v; LS.set("emgScale", v); if (D) buildTracks(); });
 seg("rvView", "side", (v) => spine && spine.setView(v));
+const TRAIL_S = 3;                               // seconds of path shown behind the cursor
+$("rvTrails").checked = !!LS.get("trails", false);
+$("rvTrails").onchange = () => { LS.set("trails", $("rvTrails").checked); updateSpine(); };
 $("rvGateAnyway").onclick = () => { anyway = true; derive(); buildTracks(); };
 $("rvSearch").oninput = renderList;
 $("rvShowCal").onchange = renderList;

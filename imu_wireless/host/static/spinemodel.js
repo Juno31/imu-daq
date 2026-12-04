@@ -40,6 +40,72 @@ export function jointsFromSensors(segQ, share = 0.7) {
   return J;
 }
 
+// Sensor path trails: one colour per sensor level of the current layout, in SENSOR_SEGS order (top to bottom).
+// Eight colours cover the 8-IMU brace; the legend in the 3D view names them.
+export const TRAIL_COLORS = [0x4e9af1, 0xea7a1a, 0x3ccf91, 0xe5c84b, 0xc77dff, 0xff6b8a, 0x5ad8e6, 0xb0b7c3];
+export const trailColor = (k) => TRAIL_COLORS[k % TRAIL_COLORS.length];
+// legend overlay in the 3D stage (top left); update(on) redraws it for the current layout
+export function trailLegend(host) {
+  const el = document.createElement("div");
+  el.className = "trail-legend";
+  el.style.cssText = "position:absolute;left:8px;top:8px;display:flex;flex-direction:column;gap:2px;font:600 11px ui-monospace,monospace;pointer-events:none;z-index:2";
+  if (getComputedStyle(host).position === "static") host.style.position = "relative";
+  host.appendChild(el);
+  let sig = "";
+  return (on) => {
+    const now = on ? SENSOR_SEGS.join() : "";
+    if (now === sig) return;
+    sig = now;
+    el.innerHTML = on ? SENSOR_SEGS.map((n, k) => `<span style="display:flex;align-items:center;gap:5px;color:#${trailColor(k).toString(16).padStart(6, "0")}">` +
+      `<i style="width:14px;height:2px;background:currentColor;display:block"></i>${n}</span>`).join("") : "";
+  };
+}
+// world position of every sensor box, per SENSOR_SEGS entry -> ring buffers drawn as lines
+export function makeTrails(scene, boxOf, n) {
+  const wp = new THREE.Vector3();
+  let lines = [], sig = "", count = 0;
+  function build() {
+    for (const l of lines) { scene.remove(l.line); l.line.geometry.dispose(); l.line.material.dispose(); }
+    lines = SENSOR_SEGS.map((sgm, k) => {
+      const pos = new Float32Array(n * 3), geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+      const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: trailColor(k) }));
+      line.frustumCulled = false; line.visible = false; scene.add(line);
+      return { sgm, pos, line };
+    });
+    sig = SENSOR_SEGS.join(); count = 0;
+  }
+  const read = (l) => { const b = boxOf(l.sgm); if (!b) return null; b.updateWorldMatrix(true, false); return wp.setFromMatrixPosition(b.matrixWorld); };
+  return {
+    clear() { count = 0; for (const l of lines) l.line.visible = false; },
+    // live: append the current pose's sensor positions (the first sample fills the whole buffer)
+    push() {
+      if (sig !== SENSOR_SEGS.join()) build();
+      for (const l of lines) {
+        const w = read(l); if (!w) { l.line.visible = false; continue; }
+        if (count === 0) for (let k = 0; k < n; k++) l.pos.set([w.x, w.y, w.z], k * 3);
+        else { l.pos.copyWithin(0, 3); l.pos.set([w.x, w.y, w.z], (n - 1) * 3); }
+        l.line.geometry.attributes.position.needsUpdate = true; l.line.visible = true;
+      }
+      count++;
+    },
+    // replay: the whole trail from a list of poses (oldest first); apply(k) poses the model for sample k
+    fill(m, apply) {
+      if (sig !== SENSOR_SEGS.join()) build();
+      m = Math.min(m, n);
+      for (let k = 0; k < m; k++) {
+        apply(k);
+        for (const l of lines) { const w = read(l); if (w) l.pos.set([w.x, w.y, w.z], k * 3); }
+      }
+      for (const l of lines) {
+        l.line.geometry.setDrawRange(0, m); l.line.geometry.attributes.position.needsUpdate = true;
+        l.line.visible = m > 1 && !!boxOf(l.sgm);
+      }
+      count = m;
+    },
+  };
+}
+
 export async function createSpine(host) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
@@ -99,6 +165,10 @@ export async function createSpine(host) {
 
   let scale = 1, view = "side", dirty = true;
   markSensors();
+  const TRAIL_N = 400;
+  const trails = makeTrails(scene, (sgm) => { const b = bones.find((x) => x.seg === nodeOf(sgm)); return b && b.box; }, TRAIL_N);
+  const legend = trailLegend(host);
+  const setPose = (segQ, share) => { const J = jointsFromSensors(segQ, share); nodes.forEach((nd, i) => nd.node.quaternion.copy(toOs(J[i]))); };
   function resize() {
     const w = host.clientWidth, h = host.clientHeight;
     renderer.setSize(w, h, false); renderer.domElement.style.width = w + "px"; renderer.domElement.style.height = h + "px";
@@ -123,9 +193,14 @@ export async function createSpine(host) {
     setView, markSensors,
     setHeight(cm) { scale = cm >= 100 && cm <= 230 ? cm / MODEL_HEIGHT_CM : 1; root.scale.setScalar(scale); setView(view); },
     setRibs(on) { for (const r of ribs) r.visible = on; dirty = true; },
-    pose(segQ, share = 0.7) {               // {segment: q}; null = neutral standing pose
-      const J = jointsFromSensors(segQ, share);
-      nodes.forEach((nd, i) => nd.node.quaternion.copy(toOs(J[i])));
+    // {segment: q}; null = neutral standing pose. history: earlier poses (oldest first) drawn as each sensor's
+    // path trail, ending at this pose; null / empty = no trails
+    pose(segQ, share = 0.7, history = null) {
+      const h = segQ && history ? history.filter(Boolean).slice(-(TRAIL_N - 1)) : [];
+      if (h.length) trails.fill(h.length + 1, (k) => setPose(k < h.length ? h[k] : segQ, share));
+      else trails.clear();
+      legend(h.length > 0);
+      setPose(segQ, share);
       dirty = true;
     },
   };
