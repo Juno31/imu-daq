@@ -1,7 +1,7 @@
 // Experiment workflow strip in the top bar of every page (same look and API as the IMU DAQ GUI's nav.js):
 // 1 Connect & check · 2 Sensor calibration (six-face jig, per board) · 3 Session · 4 Participant ·
-// 5 Calibration (per participant: a jig alignment, b still hold, c forward bend) · 6 Task recording · 7 Data review.
-// Steps 1-6 are views of the main page (/#route), 7 is its own page. Each page writes what is done into
+// 5 MVC / RVC (EMG only, mvc.js) · 6 Calibration (per participant: a jig alignment, b still hold, c forward bend) ·
+// 7 Task recording · 8 Data review. Steps 1-7 are views of the main page (/#route), 8 is its own page. Each page writes what is done into
 // localStorage "imuwl.flow"; every page shows it.
 (function () {
   const STEPS = [
@@ -9,9 +9,10 @@
     { key: "sensorcal", n: 2, label: "Sensor calibration", href: "/#sensorcal" },
     { key: "session", n: 3, label: "Session", href: "/#session" },
     { key: "participant", n: 4, label: "Participant", href: "/#participant" },
-    { key: "cal", n: 5, label: "Calibration", href: "/#cal", subs: [["cal-jig", "a", "Jig alignment"], ["cal-still", "b", "Still hold"], ["cal-bend", "c", "Forward bend"]] },
-    { key: "record", n: 6, label: "Task recording", href: "/#record" },
-    { key: "review", n: 7, label: "Data review", href: "/review" },
+    { key: "mvc", n: 5, label: "MVC / RVC", href: "/#mvc" },
+    { key: "cal", n: 6, label: "Calibration", href: "/#cal", subs: [["cal-jig", "a", "Jig alignment"], ["cal-still", "b", "Still hold"], ["cal-bend", "c", "Forward bend"]] },
+    { key: "record", n: 7, label: "Task recording", href: "/#record" },
+    { key: "review", n: 8, label: "Data review", href: "/review" },
   ];
   const read = () => { try { return JSON.parse(localStorage.getItem("imuwl.flow") || "{}") || {}; } catch { return {}; } };
 

@@ -1,7 +1,7 @@
 """Data for the Review page (static/review.js, the IMU DAQ GUI's review page): same JSON as host/review.py, IMU only.
 
 sessions(root)      -> the recordings list ({"sessions": [...]}, newest first)
-load(folder, root)  -> {"ok", "meta", "imu", "emg": None, "events", "cal", "video"}
+load(folder, root)  -> {"ok", "meta", "imu", "emg", "events", "cal", "video"}
   imu   t (s, board clock from the first frame), frame, clock "board",
         pods {name: {ok, q [[w,x,y,z]...], acc / gyr when the recording has them (jig recordings)}}
   The SD-filled copy (imu_filled.csv) is used when there is one.
@@ -9,6 +9,12 @@ load(folder, root)  -> {"ok", "meta", "imu", "emg": None, "events", "cal", "vide
         the GoPro videos of the trial (video/), with offset_s = IMU time (s, as imu.t) of video time 0 from, in order:
         video/sync.json (set in Review), video/sync_tap.json (tools/gopro_sync.py), or the start events in
         events.csv (middle of request .. encoding seen; window_s = that interval)
+  emg   None, or the trial's Delsys EMG (emg.json + its EMG csv, delsys.py): t0 (IMU time of EMG sample 0), n_samples,
+        rate_hz, bin_s, channels [{name, muscle, side, min, max (mV per bin), rms (mV, moving 100 ms), ref_mv, ref_kind}],
+        t0_src, norm_source, norm_saved. t0 from, in order: emg_sync_tap.json (tools/emg_sync.py tap), else the PC
+        clock: emg.json emg_t0_window[1] mapped to IMU time through imu.csv pc_time_s (smallest arrival delay).
+        ref_mv: the MVC (else RVC) reference of that sensor from emg_normalization.json (copied in at the start) or
+        the participant's mvc_rvc/normalization.json (step 5).
 """
 import csv
 import glob
@@ -184,6 +190,96 @@ def _cal(folder):
     return None
 
 
+EMG_BIN_S = 0.005             # Review envelope bins (min / max / RMS per bin)
+EMG_RMS_S = 0.1               # moving RMS shown in Review
+
+
+def _pc_to_imu(folder):
+    """(a, n): IMU time = PC time - a, from the imu.csv rows (a = smallest pc_time_s - board time: the frame that
+    arrived fastest), and the number of rows used; (None, 0) without pc_time_s."""
+    try:
+        with open(_imu_path(folder), newline="") as f:
+            rd = csv.reader(f)
+            head = next(rd)
+            it, ip = head.index("t_us"), head.index("pc_time_s")
+            t0, best, n = None, None, 0
+            for r in rd:
+                try:
+                    tu, pc = int(r[it]), float(r[ip])
+                except (ValueError, IndexError):
+                    continue
+                t0 = tu if t0 is None else t0
+                d = pc - (tu - t0) / 1e6
+                best = d if best is None or d < best else best
+                n += 1
+            return best, n
+    except (OSError, StopIteration, ValueError):
+        return None, 0
+
+
+def _emg(folder):
+    ej = _json(os.path.join(folder, "emg.json"))
+    if not ej:
+        return None
+    fs = float((ej.get("rates") or {}).get("emg_hz") or 0)
+    path = os.path.join(folder, (ej.get("files") or {}).get("emg") or "emg.csv")
+    if not fs or not os.path.isfile(path):
+        return None
+    with open(path, newline="") as f:
+        rd = csv.reader(f)
+        head = next(rd, [])
+        cols = [i for i, h in enumerate(head) if h.endswith("_emg")]
+        rows = [[r[i] for i in cols] for r in rd if len(r) >= len(head)]
+    if not cols or not rows:
+        return None
+    x = np.array(rows, dtype=float) * 1000.0                 # V -> mV
+    x -= x.mean(axis=0)
+    per = max(1, int(round(EMG_BIN_S * fs)))
+    nb = len(x) // per
+    if not nb:
+        return None
+    xb = x[:nb * per].reshape(nb, per, -1)
+    ss = (xb ** 2).sum(axis=1)                               # per bin and channel
+    k = max(1, int(round(EMG_RMS_S / EMG_BIN_S)))
+    cs = np.cumsum(np.vstack([np.zeros((1, ss.shape[1])), ss]), axis=0)
+    lo = np.maximum(np.arange(nb) - k // 2, 0)
+    hi = np.minimum(np.arange(nb) + (k - k // 2), nb)
+    rms = np.sqrt((cs[hi] - cs[lo]) / ((hi - lo)[:, None] * per))
+    tap = _json(os.path.join(folder, "emg_sync_tap.json"))
+    if tap and tap.get("offset_s") is not None:
+        t0, src = float(tap["offset_s"]), "sync tap (emg_sync_tap.json)"
+    else:
+        win = (ej.get("sync") or {}).get("emg_t0_window") or [None, None]
+        pc0 = win[1] if win[1] is not None else win[0]
+        a, n = _pc_to_imu(folder)
+        if pc0 is None or a is None:
+            t0, src = 0.0, "unknown (no PC times): EMG drawn from IMU time 0"
+        else:
+            t0 = pc0 - a
+            w = (ej.get("sync") or {}).get("emg_t0_window_ms")
+            src = f"PC clock (EMG start window {w} ms wide; a sync tap gives the true offset)"
+    # normalization references: copied into the trial at its start, else the participant's current file
+    ref = _json(os.path.join(folder, "emg_normalization.json"))
+    ref_src = "emg_normalization.json (saved with this trial)"
+    if not ref:
+        ref = _json(os.path.join(os.path.dirname(folder), "mvc_rvc", "normalization.json"))
+        ref_src = "mvc_rvc/normalization.json (this participant)"
+    names = [head[i][:-4] for i in cols]
+    chans = []
+    for j, nm in enumerate(names):
+        r = ((ref or {}).get("sensors") or {}).get(nm) or {}
+        ref_mv, ref_kind = r.get("mvc_mV"), "MVC"
+        if not ref_mv and r.get("rvc"):
+            key = sorted(r["rvc"])[0]
+            ref_mv, ref_kind = r["rvc"][key].get("mean_mV"), f"RVC {key}"
+        chans.append({"name": nm, "muscle": "", "side": "", "min": _round(xb[:, :, j].min(axis=1), 4),
+                      "max": _round(xb[:, :, j].max(axis=1), 4), "rms": _round(rms[:, j], 5),
+                      "ref_mv": ref_mv or None, "ref_kind": ref_kind if ref_mv else None})
+    return {"t0": round(t0, 4), "t0_src": src, "n_samples": int(len(x)), "rate_hz": fs, "bin_s": per / fs,
+            "channels": chans, "norm_source": ref_src if any(c["ref_mv"] for c in chans) else None,
+            "norm_saved": (ref or {}).get("created"), "file": os.path.basename(path)}
+
+
 def load(folder, root):
     imu = _imu(folder)
     summ = _json(os.path.join(folder, "summary.json")) or {}
@@ -204,5 +300,10 @@ def load(folder, root):
                  "rel": os.path.relpath(folder, root).replace(os.sep, "/")})
     rel = meta["rel"]
     events = _events(folder, imu)
-    return {"ok": True, "meta": meta, "imu": imu, "emg": None, "events": events, "cal": _cal(folder),
+    try:
+        emg = _emg(folder)
+    except (OSError, ValueError) as e:
+        emg = None
+        meta["emg_error"] = str(e)
+    return {"ok": True, "meta": meta, "imu": imu, "emg": emg, "events": events, "cal": _cal(folder),
             "video": _video(folder, rel, events)}

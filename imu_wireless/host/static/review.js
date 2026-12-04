@@ -1,6 +1,6 @@
 // Review page: open a finished recording, plot its IMU signals, replay the spine model.
 // Copy of the IMU DAQ GUI's review.js (same layout); data come from /api/review (imu_wireless/host/review_data.py).
-// IMU Wireless has no EMG: the EMG card stays hidden and D.emg is null.
+// EMG: the trial's Delsys Trigno EMG (review_data.py _emg); the card stays hidden when D.emg is null.
 import { createSpine, segment, eulerXYZ, qmul, qconj, SENSOR_SEGS, UP, LO, useBrace } from "/static/spinemodel.js";
 
 const $ = (id) => document.getElementById(id);
@@ -387,16 +387,8 @@ function chanMax(ch, k) {                     // robust full-scale: 99.9th perce
 
 function buildTracks() {
   tracks = [];
-  for (const id of ["rvSpineTracks", "rvImuTracks", "rvEmgTracks"]) $(id).innerHTML = "";
-  // spine angles
-  const cs = D.imu ? calState() : null;
-  if (emgOnly) { /* hidden for EMG normalization captures */ }
-  else if (D.imu && der.rel) {
-    seriesTrack($("rvSpineTracks"), `${UP}–${LO}`, cs.B ? "body axes" : "sensor axes", (k) => der.rel[k], "°", (v) => isFinite(v) ? v.toFixed(1) + "°" : "—", 10);
-    axisTrack($("rvSpineTracks"));
-  } else {
-    $("rvSpineTracks").innerHTML = `<div class="emgempty">Needs the static calibration with a forward bend: see the spine model.</div>`;
-  }
+  for (const id of ["rvImuTracks", "rvEmgTracks"]) $(id).innerHTML = "";
+  const cs = D.imu ? calState() : null;          // (no spine-angle card in IMU Wireless: removed 2026-12-04)
   // IMU
   if (emgOnly) { /* hidden */ }
   else if (D.imu) {
@@ -415,7 +407,8 @@ function buildTracks() {
     axisTrack($("rvImuTracks"));
     $("rvImuHint").textContent = imuMode === "ang" ? "flexion / lat. bend / axial rot. (X-Y-Z)" : `${D.imu.t.length.toLocaleString()} frames · ${D.imu.clock === "daq" ? "DAQ clock" : D.imu.clock === "pc" ? "aligned by PC clock" : "board clock"}`;
   } else $("rvImuTracks").innerHTML = `<div class="emgempty">No IMU data in this recording.</div>`;
-  // EMG
+  // EMG (Delsys Trigno, emg.json): the card shows only for trials that recorded EMG
+  $("rvEmgCard").classList.toggle("hidden", !(D.emg && D.emg.channels.length));
   if (D.emg && D.emg.channels.length) {
     const gmax = {
       raw: Math.max(...D.emg.channels.map((c) => chanMax(c, "raw"))),
@@ -425,8 +418,8 @@ function buildTracks() {
     axisTrack($("rvEmgTracks"));
     const hasNorm = D.emg.channels.some((c) => c.ref_mv);
     $("rvEmgNorm").disabled = !hasNorm;
-    $("rvEmgNorm").title = hasNorm ? `RMS as % of the MVC / RVC (${D.emg.norm_source}, saved ${D.emg.norm_saved})` : "No EMG normalization for this subject: make one on the EMG norm page";
-    $("rvEmgHint").textContent = `DC removed · envelope ${(D.emg.bin_s * 1000).toFixed(1)} ms bins · RMS 100 ms, 20–450 Hz` + (emgMode === "norm" && hasNorm ? " · % of " + D.emg.norm_source : "");
+    $("rvEmgNorm").title = hasNorm ? `RMS as % of the MVC / RVC (${D.emg.norm_source}, saved ${D.emg.norm_saved})` : "No MVC / RVC reference for this participant: record one in step 5 · MVC / RVC";
+    $("rvEmgHint").textContent = `${D.emg.file} · ${D.emg.rate_hz} Hz · mean removed, no filter · ${(D.emg.bin_s * 1000).toFixed(0)} ms bins · RMS 100 ms · time: ${D.emg.t0_src}` + (emgMode === "norm" && hasNorm ? " · % of " + D.emg.norm_source : "");
   } else { $("rvEmgTracks").innerHTML = `<div class="emgempty">No EMG (DAQ) data in this recording.</div>`; $("rvEmgHint").textContent = ""; }
   drawAll();
 }

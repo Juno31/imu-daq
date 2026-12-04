@@ -27,6 +27,7 @@ sys.path.insert(0, HERE)
 import link as linkmod                    # noqa: E402
 from gopro import GoProRig                # noqa: E402
 from delsys import Trigno                  # noqa: E402
+import mvc                                # noqa: E402
 import participants                       # noqa: E402
 import recorder                           # noqa: E402
 
@@ -102,6 +103,9 @@ class App:
         # Delsys Trigno EMG through the Trigno SDK (delsys.py): started after the GoPros and before the IMUs, stopped
         # after the IMUs. Settings in settings.json "delsys" (Settings drawer).
         self.emg = Trigno(lambda level, text, src="emg": self.log(level, text, src), s.get("delsys"))
+        # Step 5 MVC / RVC: EMG-only cued contractions for normalization (mvc.py); settings.json "mvc"
+        self.mvc = mvc.MvcRunner(self.emg, self.data_dir, lambda level, text, src="mvc": self.log(level, text, src),
+                                 s.get("mvc"), save=lambda c: save_settings({"mvc": c}), busy=self._mvc_busy)
         self.board_hist = collections.deque(maxlen=3000)  # (PC time, frame, board t_us) of the frames that arrived, ~30 s
         # Spine calibration per participant: data/<date>/<subject>/spine_cal.json. The GUI tells the server whose
         # calibration is active (its date / subject); new recordings get a copy of it.
@@ -433,6 +437,8 @@ class App:
             raise RuntimeError("no board connected")
         if self.rec is not None and not self.rec.closed:
             raise RuntimeError("already recording")
+        if self.mvc.active:
+            raise RuntimeError("an MVC / RVC trial is running (step 5): wait for it to finish")
         if self.dump:
             raise RuntimeError("an SD download is running; wait for it to finish")
         extras = (bool(body.get("extras")) or body.get("task") == "jigcal"      # jig recordings need accelerometer + gyroscope;
@@ -503,6 +509,8 @@ class App:
                     raise
             if rec.emg:
                 self._emg_events(rec, rec.emg, "start", ("t_start_sent", "t_start_ack", "t_first_emg"))
+                if mvc.copy_into_trial(self.data_dir, rec.meta.get("date"), rec.meta.get("subject"), rec.dir):
+                    rec.event("emg_normalization", "MVC / RVC references of this participant: emg_normalization.json")
                 rec.meta["emg"] = {"source": "Trigno SDK", "host": self.emg.cfg.get("host"), "rates": self.emg.rates,
                                    "sensors": [x["slot"] for x in self.emg.sensors if x.get("paired") and x.get("active")]}
                 recorder.write_json(os.path.join(rec.dir, "session.json"), rec.meta)
@@ -539,6 +547,12 @@ class App:
         ok = [n for n, r in (rec.gopro or {}).items() if r.get("ok")]
         self.log("ok", f"recording {rec.rel}" + (f" + video ({', '.join(ok)})" if ok else "") + (" + EMG" if rec.emg else ""))
         return {"ok": True, "rel": rec.rel, "name": rec.name, "sd_file": kv.get("file"), "video": ok, "emg": bool(rec.emg)}
+
+    def _mvc_busy(self):
+        """Why an MVC / RVC trial cannot start now (an IMU trial is starting / running / stopping), or None."""
+        if self.state in ("recording", "starting", "stopping") or (self.rec is not None and not self.rec.closed):
+            return "a task recording is running: stop it first"
+        return None
 
     # ---------------- GoPro timing in events.csv ----------------
     def board_at(self, pc):
@@ -852,6 +866,7 @@ class App:
                 "last_summary": self.last_summary, "data_dir": self.data_dir, "settings": self.settings,
                 "spine_cal_rev": self.spine_cal_rev, "spine_cal_stale": self.cal_stale(), "spine_cal_who": self.cal_who,
                 "extras": self.extras_on, "gopro": self.gopro.snapshot(), "emg": self.emg.snapshot(),
+                "mvc": self.mvc.snapshot(),
                 "accel": ({"acc": self.last_x["acc"], "gyr": self.last_x["gyr"]}
                           if self.extras_on and self.last_x and time.time() - self.last_x["t"] < 1 else None),
                 "conn": {"pod_diag": self.pod_diag, "scan_t": self.scan_t, "now": time.time(),
@@ -1021,6 +1036,8 @@ class App:
                 pass
         self.link.close()
         self.gopro.shutdown()
+        if self.mvc.active:
+            self.mvc.abort()
         self.emg.shutdown()
 
 
@@ -1141,6 +1158,8 @@ class Handler(BaseHTTPRequestHandler):
                 out = participants.list_participants(APP.data_dir)
                 out["next_id"] = participants.next_subject_id(out["items"])
                 return self._json(out)
+            if path == "/api/mvc":                     # step 5: protocol, this participant's trials, references
+                return self._json(mvc.overview(APP.data_dir, q.get("date"), q.get("subject"), APP.mvc))
             if path == "/api/next_trial":
                 return self._json({"trial": recorder.next_trial(APP.data_dir, q.get("date"), q.get("subject"), q.get("task"))})
             if path == "/api/recordings":
@@ -1231,6 +1250,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/emg":                     # Settings drawer: Record EMG / Require / SDK host / sensor names
                 if APP.state in ("recording", "starting", "stopping"):
                     raise RuntimeError("stop the recording first")
+                if APP.mvc.active:
+                    raise RuntimeError("wait for the MVC / RVC trial to finish")
                 was = APP.emg.cfg.get("enabled")
                 c = APP.emg.set_cfg(b)
                 if not getattr(APP, "sim_delsys", False):
@@ -1238,9 +1259,20 @@ class Handler(BaseHTTPRequestHandler):
                 if c.get("enabled") and not was:
                     APP.emg_autoconnect()
                 return self._json({"ok": True, "cfg": c})
+            if path == "/api/mvc/start":               # step 5: one cued EMG-only repetition
+                return self._json(APP.mvc.start(b))
+            if path == "/api/mvc/abort":
+                return self._json(APP.mvc.abort())
+            if path == "/api/mvc/cfg":                 # protocol table / analysis parameters
+                return self._json({"ok": True, "cfg": APP.mvc.set_cfg(b)})
+            if path == "/api/mvc/exclude":             # leave a rep out of the references (or back in)
+                return self._json({"ok": True, "references": mvc.set_excluded(APP.data_dir, str(b.get("rel", "")),
+                                                                             bool(b.get("excluded")), APP.mvc.params)})
             if path == "/api/emg/live":                # live view between trials: keep the base streaming
                 if APP.state in ("starting", "stopping"):
                     raise RuntimeError("wait for the recording to start / stop")
+                if APP.mvc.active and not b.get("on"):
+                    raise RuntimeError("wait for the MVC / RVC trial to finish")
                 APP.emg.busy = True
                 try:
                     return self._json({"ok": True, "live": APP.emg.preview(bool(b.get("on")))})
@@ -1249,6 +1281,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/emg/action":              # "connect" (also re-reads the sensors) / "disconnect"
                 if APP.state in ("recording", "starting", "stopping"):
                     raise RuntimeError("stop the recording first")
+                if APP.mvc.active:
+                    raise RuntimeError("wait for the MVC / RVC trial to finish")
                 act = str(b.get("action", ""))
                 if act == "connect":
                     return self._json({"ok": True, "emg": APP.emg.connect()})
@@ -1386,6 +1420,20 @@ def main():
         sim = sim_delsys.start_background()
         APP.emg.ports = sim.ports
         APP.emg.cfg.update(enabled=True, host="127.0.0.1")
+        import random
+
+        def mvc_demo(phase, cues):                   # MVC / RVC page demo: the simulated muscles contract on "go"
+            if phase != "go":
+                sim.shape = None if phase == "idle" else (lambda k, c, t: random.gauss(0, 8e-6))
+                return
+            kind = APP.mvc.run["kind"] if APP.mvc.run else ""
+            if kind == "REST":                       # resting baseline: noise floor only
+                sim.shape = lambda k, c, t: random.gauss(0, (3 + c) * 1e-6)
+                return
+            gain = 1.0 if kind == "MVC" else 0.4
+            t_go = cues["go"] + 0.25                     # a reaction time of 0.25 s after the cue
+            sim.shape = lambda k, c, t: random.gauss(0, (0.12 + 0.05 * c) * 1e-3 * gain if t >= t_go else 8e-6)
+        APP.mvc.on_phase = mvc_demo
         try:
             APP.emg.connect()
         except RuntimeError as e:

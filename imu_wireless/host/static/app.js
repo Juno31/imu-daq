@@ -1,6 +1,7 @@
 // IMU Wireless main page, laid out like the IMU DAQ GUI (host/static/index.html + workflow.js):
 //   1 Connect & check · 2 Sensor calibration (six-face jig, per board) · 3 Session · 4 Participant ·
-//   5 Calibration (per participant: a jig alignment, b still hold, c forward bend) · 6 Task recording · 7 Review (own page).
+//   5 MVC / RVC (EMG only, mvc.js) · 6 Calibration (per participant: a jig alignment, b still hold, c forward bend) ·
+//   7 Task recording · 8 Review (own page).
 // Live data: /api/stream (one connection shared by all tabs, stream.js). Rows: [t_us, "F", frame, then per IMU
 // ok, fresh, w, x, y, z]; while the board streams accelerometer + gyroscope (recordings) each row then has per IMU
 // ax ay az [m/s^2] gx gy gz [rad/s]. "s" = server status, "log" = new log lines.
@@ -16,7 +17,7 @@
   const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
   let S = null;                                   // last server status
   let names = [];                                 // IMU names (board order)
-  const VIEWS = ["connect", "sensorcal", "session", "participant", "cal", "record"];
+  const VIEWS = ["connect", "sensorcal", "session", "participant", "mvc", "cal", "record"];
   let ROUTE = "connect";
 
   // ---------------- quaternions ----------------
@@ -515,7 +516,7 @@
     // on different participants take turns forever (each select is a new revision), so the calibration flickered.
     if (S.spine_cal_rev != null && calRev !== S.spine_cal_rev) { calRev = S.spine_cal_rev; if (calRev > 1) readSpineCal(); }
     if (st.length) bn.push(["warn", `${st.join(", ")} restarted after the spine calibration: its heading changed. ` +
-      "Redo step 5 (jig alignment, then still hold and forward bend) before recording."]);
+      "Redo step 6 (jig alignment, then still hold and forward bend) before recording."]);
     const html = bn.map(([c, t, x]) => `<div class="banner ${c}">${esc(t)}${x ? `<button class="btn small" data-b="${esc(x)}">${esc(x)}</button>` : ""}</div>`).join("");
     if ($("banners").dataset.h !== html) {
       $("banners").innerHTML = html; $("banners").dataset.h = html;
@@ -1262,7 +1263,7 @@
     b.onclick = () => { calSecs = +b.dataset.s; LS.set("calSecs", calSecs); for (const x of $("calSecs").querySelectorAll("button")) x.classList.toggle("on", x === b); };
   }
   // The calibration belongs to the participant (data/<date>/<subject>/spine_cal.json): tell the server whose it is.
-  // Jig alignment (5a) puts every IMU into the reference IMU's world frame: q_aligned = conj(offset) * q.
+  // Jig alignment (6a) puts every IMU into the reference IMU's world frame: q_aligned = conj(offset) * q.
   let JIG = null, CAL_STALE = [], calRev = null;
   window.addEventListener("hashchange", () => { if (location.hash === "#cal") loadCalSources(); });
   const alignQ = (al, n, q) => (al && al[n] ? qmul(qconj(al[n]), q) : q);
@@ -1304,9 +1305,9 @@
     $("btnBend").disabled = !still || !!capture; $("btnBendRec").disabled = !still || !$("calSrcBend").value;
     $("calStale").classList.toggle("hidden", !stale);
     if (stale) $("calStale").innerHTML = `<b>${esc(CAL_STALE.join(", "))} restarted after this calibration</b>: its heading changed, so ` +
-      `the spine view is wrong. Capture the jig alignment again (5a), then redo the still hold and forward bend.`;
+      `the spine view is wrong. Capture the jig alignment again (6a), then redo the still hold and forward bend.`;
     $("calAlign").textContent = !c.q0 ? "" : c.align ? `Headings aligned with the jig alignment of ${c.align_when ? new Date(c.align_when).toLocaleTimeString() : "?"}.`
-      : "No jig alignment was used: the IMUs' headings are not aligned (do 5a first, then the still hold).";
+      : "No jig alignment was used: the IMUs' headings are not aligned (do 6a first, then the still hold).";
     $("calAlign").className = "cap " + (c.q0 && !c.align ? "warn" : "");
     markFlow("cal-still", still); markFlow("cal-bend", bend);
     const h = $("spineHint");
@@ -1596,6 +1597,7 @@
         if (pods.join() !== names.join()) { names = pods; buildPods(); jigRefOptions(); }
         if (first) route();
         renderStatus();
+        window.dispatchEvent(new CustomEvent("imustate", { detail: S }));   // mvc.js (step 5)
         const dj = JSON.stringify(S.last_dump);
         if (dj !== lastDump) { if (lastDump !== null) loadFiles(); lastDump = dj; }
         if (wasRec !== !!S.rec) { refreshTrial(); loadFiles(); }
