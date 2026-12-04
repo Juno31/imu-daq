@@ -967,17 +967,24 @@ body[data-route="record"] .recmain .tpick svg { width: 28px; height: 28px; }
   body[data-route="record"] .rec-log .log { height: 150px; }
 }
 @media (min-width: 1280px) and (min-height: 960px) {
-  /* column 2 = IMU + EMG only, over the whole column height (2026-12-04, user). A closed fold keeps its own height. Canvases follow through the ResizeObserver in app.js. */
-  body[data-route="record"] .shell { grid-template-rows: auto minmax(0, 1fr) auto; }
-  body[data-route="record"] .rec-mid { grid-row: 1 / 4; overflow: hidden; }
-  body[data-route="record"] .spinepanel { grid-row: 2 / 4; }
-  body[data-route="record"] .files, body[data-route="record"] .files.card { grid-row: 1 / 3; }
-  body[data-route="record"] .rec-mid .slot { flex: none; min-height: 0; }
-  /* IMU = a third of the window height (2026-12-04, user: "too big in height", first 1/2, then "make IMU view 1/3");
-     EMG takes the rest of the column, streaming or not */
-  body[data-route="record"] .rec-mid .slot:has(> #foldImu.open) { flex: 0 0 33.333vh; flex-basis: 33.333dvh; }
-  body[data-route="record"] .rec-mid .slot:has(> #foldEmg.open) { flex: 1 1 0; }
-  body[data-route="record"] .rec-mid .slot:has(> #foldEmg[hidden]) { flex: none; }
+  /* One grid for all three columns (2026-12-04, user: "align component height like grid"):
+       row 1  devices + trial setup | IMU  | saved recordings
+       row 2  spine view            | EMG  | event log
+     Row 1 is as tall as the devices + trial setup block, and at least a third of the window (user: "make IMU view
+     1/3"). IMU and the recordings list take that height without adding to it (contain: size). Canvases follow
+     through the ResizeObserver in app.js. */
+  body[data-route="record"] .shell { grid-template-rows: minmax(33.333vh, auto) minmax(0, 1fr); }
+  body[data-route="record"] .rec-mid { display: contents; }
+  body[data-route="record"] .rec-mid .slot { min-height: 0; grid-column: 2; }
+  body[data-route="record"] .rec-mid .slot[data-slot="imu"] { grid-row: 1; contain: size; }
+  body[data-route="record"] .rec-mid .slot[data-slot="emg"] { grid-row: 2; }
+  body[data-route="record"]:has(#foldEmg[hidden]) .rec-mid .slot[data-slot="imu"] { grid-row: 1 / 3; }   /* EMG off in Settings */
+  body[data-route="record"] .spinepanel { grid-row: 2; }
+  body[data-route="record"] .files, body[data-route="record"] .files.card { grid-row: 1; contain: size; }
+  body[data-route="record"] .rec-log { grid-row: 2; min-height: 0; }
+  body[data-route="record"] .rec-log #foldLog.open { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+  body[data-route="record"] .rec-log #foldLog.open > .foldbody { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+  body[data-route="record"] .rec-log .log { flex: 1 1 auto; height: auto; min-height: 0; }
   body[data-route="record"] .rec-mid .fold.open { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
   body[data-route="record"] .rec-mid .fold.open > .foldbody { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
   body[data-route="record"] .rec-mid .pods { flex: 1 1 auto; min-height: 0; grid-auto-rows: minmax(0, 1fr); }
