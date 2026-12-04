@@ -51,7 +51,7 @@
 <div id="banners"></div>
 
 <div class="shell">
-<!-- Spine rendering (left side on wide screens, Task recording page only) -->
+<!-- Spine rendering (Task recording only, screens >= 1280 px: under the devices + trial setup column) -->
 <aside class="spinepanel card" id="spinePanel">
   <div class="fileshead"><h2>Spine</h2><span class="hint" id="spineHint"></span><div class="spacer"></div>
     <a class="btn small ghost" href="#cal" title="Jig alignment, still hold, forward bend">Calibrate</a></div>
@@ -409,6 +409,9 @@
 
   <!-- ================= 4 · Task recording ================= -->
   <section class="view" data-view="record">
+    <!-- Three columns on screens >= 1280 px (2026-12-04, user): 1 devices + trial setup over the spine view (the spine
+         panel is a sibling in .shell, placed under this column by CSS), 2 live signals, 3 saved recordings (#filesPanel). -->
+    <div class="rec-left">
     <div class="slot" data-slot="tiles"></div>
     <section class="card stepcard recmain">
       <h2><span class="stepn">4</span>Record trials</h2>
@@ -427,10 +430,14 @@
         </div>
       </div>
     </section>
+    </div>
+    <div class="rec-mid">
     <div class="divider"><span>Live signals</span></div>
     <div class="slot" data-slot="imu"></div>
     <div class="slot" data-slot="emg"></div>
-    <div class="slot" data-slot="log"></div>
+    </div>
+    <!-- three-column layout: the event log sits under the saved recordings, so IMU + EMG fill column 2 -->
+    <div class="slot rec-log" data-slot="log"></div>
     <div class="viewnext"><a class="btn ghost" href="#cal">‹ 3 · Calibration</a><a class="btn" href="#mvc">Next: 5 · MVC / RVC ›</a></div>
   </section>
 

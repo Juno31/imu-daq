@@ -1145,6 +1145,12 @@
     }
   }
   window.addEventListener("resize", sizeEmg);
+  // Task recording, three columns: the IMU and EMG plots stretch with their panels (app.css), so the canvases follow
+  // every change of the panels' size (EMG rows appear, a fold closes), not only window resizes.
+  if (window.ResizeObserver) {
+    const ro = new ResizeObserver(() => { sizeCanvases(); sizeEmg(); });
+    ro.observe($("pods")); ro.observe($("emgTraces"));
+  }
   function onEmg(bins) {
     if (!EMG.slots.length) return;
     const last = EMG.bins.length ? EMG.bins[EMG.bins.length - 1][0] : -1;
@@ -1764,7 +1770,7 @@
   }
 
   // ---------------- spine panel (left, wide screens, Task recording only) ----------------
-  const mq = matchMedia("(min-width: 1500px)"), fr = $("spineFrame");
+  const mq = matchMedia("(min-width: 1280px)"), fr = $("spineFrame");   // = the three-column Task recording layout (app.css)
   function spineApply() {
     const want = mq.matches && ROUTE === "record";
     if (want && fr.dataset.on !== "1") { fr.dataset.on = "1"; fr.src = "/spine?embed=1"; }
