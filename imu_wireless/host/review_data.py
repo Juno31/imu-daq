@@ -230,6 +230,7 @@ def _cal(folder):
 
 
 EMG_BIN_S = 0.005             # Review envelope bins (min / max / RMS per bin)
+EMG_MIN_BINS = 4000           # short recordings: finer bins, so the plot has more bins than pixels
 EMG_RMS_S = 0.1               # moving RMS shown in Review
 
 
@@ -273,13 +274,15 @@ def _emg(folder, subject_dir=None):
         return None
     x = np.array(rows, dtype=float) * 1000.0                 # V -> mV
     x -= x.mean(axis=0)
-    per = max(1, int(round(EMG_BIN_S * fs)))
+    # 5 ms bins, finer for a short recording (down to single samples) so its trace is as dense as the live view's:
+    # the page gets at least EMG_MIN_BINS bins when the recording has that many samples
+    per = max(1, min(int(round(EMG_BIN_S * fs)), len(x) // EMG_MIN_BINS))
     nb = len(x) // per
     if not nb:
         return None
     xb = x[:nb * per].reshape(nb, per, -1)
     ss = (xb ** 2).sum(axis=1)                               # per bin and channel
-    k = max(1, int(round(EMG_RMS_S / EMG_BIN_S)))
+    k = max(1, int(round(EMG_RMS_S * fs / per)))
     cs = np.cumsum(np.vstack([np.zeros((1, ss.shape[1])), ss]), axis=0)
     lo = np.maximum(np.arange(nb) - k // 2, 0)
     hi = np.minimum(np.arange(nb) + (k - k // 2), nb)

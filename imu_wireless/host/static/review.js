@@ -362,7 +362,7 @@ function emgTrack(parent, ch, gmax) {
       const X = (i) => ((e.t0 + (i + 0.5) * b - view[0]) / (view[1] - view[0])) * W;
       emgPhases(g, W, H);
       timeGrid(g, W, H);
-      const span = `${+(view[1] - view[0]).toFixed(1)} s`;
+      const sp = view[1] - view[0], span = sp < 1 ? `${(sp * 1000).toFixed(0)} ms` : `${+sp.toFixed(1)} s`;
       let label;
       if (emgMode === "norm" && ch.ref_mv) {           // % of the saved MVC / RVC
         const pct = ch.rms.map((v) => (v / ch.ref_mv) * 100);
@@ -386,15 +386,22 @@ function emgTrack(parent, ch, gmax) {
         label = `±${m} mV · ${span}`;
         g.strokeStyle = css("--border"); g.lineWidth = 1; g.beginPath(); g.moveTo(0, H / 2); g.lineTo(W, H / 2); g.stroke();
         g.strokeStyle = css("--roll"); g.lineWidth = 1; g.beginPath();
-        // one vertical stroke per pixel column (min..max of the bins in it)
-        let px = -1, lo = 0, hi = 0;
-        const flush = () => { if (px >= 0) { const ya = Y(hi); g.moveTo(px + 0.5, ya); g.lineTo(px + 0.5, Math.max(Y(lo), ya + 1)); } };
+        // envelope per pixel column (min..max of the bins in it), drawn as one filled band: continuous at any zoom,
+        // like the live view, also when a bin is wider than a pixel
+        const cols = []; let px = null, lo = 0, hi = 0;
+        const flush = () => { if (px != null) cols.push([px, lo, hi]); };
         for (let i = i0; i <= i1; i++) {
           const x = Math.floor(X(i));
           if (x !== px) { flush(); px = x; lo = ch.min[i]; hi = ch.max[i]; }
           else { lo = Math.min(lo, ch.min[i]); hi = Math.max(hi, ch.max[i]); }
         }
-        flush(); g.stroke();
+        flush();
+        if (cols.length) {
+          g.fillStyle = css("--roll"); g.lineJoin = "round"; g.beginPath();
+          cols.forEach(([x, , h], j) => { const y = Y(h); if (j) g.lineTo(x + 0.5, y); else g.moveTo(x + 0.5, y); });
+          for (let j = cols.length - 1; j >= 0; j--) g.lineTo(cols[j][0] + 0.5, Y(cols[j][1]));
+          g.closePath(); g.fill(); g.stroke();
+        }
       }
       emgLabel(g, label);
     },
@@ -450,7 +457,7 @@ function buildTracks() {
     const hasNorm = D.emg.channels.some((c) => c.ref_mv);
     $("rvEmgNorm").disabled = !hasNorm;
     $("rvEmgNorm").title = hasNorm ? `RMS as % of the MVC / RVC (${D.emg.norm_source}, saved ${D.emg.norm_saved})` : "No MVC / RVC reference for this participant: record one in step 5 · MVC / RVC";
-    $("rvEmgHint").textContent = `${D.emg.file} · ${D.emg.rate_hz} Hz · mean removed, no filter · ${(D.emg.bin_s * 1000).toFixed(0)} ms bins · RMS 100 ms · time: ${D.emg.t0_src}` + (emgMode === "norm" && hasNorm ? " · % of " + D.emg.norm_source : "");
+    $("rvEmgHint").textContent = `${D.emg.file} · ${D.emg.rate_hz} Hz · mean removed, no filter · ${+(D.emg.bin_s * 1000).toFixed(1)} ms bins · RMS 100 ms · time: ${D.emg.t0_src}` + (emgMode === "norm" && hasNorm ? " · % of " + D.emg.norm_source : "");
   } else { $("rvEmgTracks").innerHTML = `<div class="emgempty">No EMG (DAQ) data in this recording.</div>`; $("rvEmgHint").textContent = ""; }
   drawAll();
 }
