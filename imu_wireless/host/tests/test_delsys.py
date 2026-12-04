@@ -21,6 +21,10 @@
       error when it never answers
   D12 sensor watch: between trials the paired / active state of every slot is re-read (a sensor switched off, a
       sensor paired later), not while the base streams; a closed utility is noticed and shown as disconnected
+  D13 sampling rates: a sensor's mode (SETMODE) is set, kept in the settings and set again on Connect after the sensor
+      lost it; its channels' native rates are read back; "sensors' own rate" (backwards compatibility off) records at
+      the fastest sensor's rate (2148.1 Hz in mode 40) with t_s and the PC-clock rate agreeing; fixed stays 2000 Hz;
+      the GUI takes master back when another program holds it (START refused "CONNECTION NOT MASTER" otherwise)
   D8  tools/emg_sync.py: on a synthetic trial with a known IMU <-> EMG offset and a tap in both, the tap offset is
       within the tap accuracy (10 ms + 3.4 ms) of the truth and inside the timestamp window (error_ms 0)
 
@@ -471,6 +475,101 @@ class SensorWatch(unittest.TestCase):
         self.sim.close()
         self.assertTrue(self.wait(lambda: not self.t.connected))
         self.assertRegex(self.t.snapshot()["error"], "lost the Trigno SDK|Trigno SDK closed")   # command or data port
+
+
+class Rates(unittest.TestCase):
+    """D13"""
+
+    def setUp(self):
+        import delsys
+        self.delsys = delsys
+        self.tmp = tempfile.mkdtemp(prefix="imu_rate_test_")
+        self.logs = []
+        self.sim = sim_delsys.SimTrigno(pattern=True, paired=(1, 2))
+        self.t = delsys.Trigno(lambda lvl, txt, src="emg": self.logs.append((lvl, txt)),
+                               {"enabled": True, "tcu_auto": False}, ports=self.sim.ports)
+        self.t.connect()
+
+    def tearDown(self):
+        self.t.shutdown()
+        self.sim.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def sensor(self, n):
+        return next(x for x in self.t.sensors if x["slot"] == n)
+
+    def trial(self, name, secs=1.0):
+        d = os.path.join(self.tmp, name)
+        os.makedirs(d)
+        self.t.start(d)
+        time.sleep(secs)
+        self.t.stop()
+        return d, json.load(open(os.path.join(d, "emg.json")))
+
+    def test_mode_and_native_rate(self):
+        self.assertEqual(self.sensor(1)["mode"], "0")
+        self.assertEqual([c["rate_hz"] for c in self.sensor(1)["channels"]], [1925.926, 148.148, 148.148, 148.148])
+        self.t.set_mode(1, 40)
+        self.assertEqual(self.sim.modes[1], 40)
+        self.assertEqual(self.t.cfg["modes"], {"1": 40})
+        self.assertEqual(self.sensor(1)["mode"], "40")
+        self.assertEqual([(c["rate_hz"], c["units"]) for c in self.sensor(1)["channels"]], [(2148.148, "V")])
+        d, meta = self.trial("fixed")
+        self.assertEqual(meta["rates"]["emg_hz"], 2000.0)
+        self.t.set_cfg({"rate_mode": "native"})
+        self.t.read_setup()
+        self.assertFalse(self.sim.bc)
+        self.assertAlmostEqual(self.t.rates["emg_hz"], 29 / 0.0135, places=2)
+        d, meta = self.trial("native")
+        fs = meta["rates"]["emg_hz"]
+        self.assertAlmostEqual(fs, 2148.148, places=2)
+        self.assertLess(abs(meta["measured_on_pc_clock"]["emg_hz"] - fs) / fs, 0.03)
+        with open(os.path.join(d, "emg.csv"), newline="") as f:
+            rows = list(csv.reader(f))[1:]
+        self.assertEqual(len(rows), meta["samples"]["emg"])
+        self.assertAlmostEqual(float(rows[100][1]), 100 / fs, places=6)
+        self.assertEqual(float(rows[100][2]), 100.0 + 1 / 16)     # pattern: sample index + channel / 16, nothing lost
+
+    def test_mode_set_again_on_connect(self):
+        self.t.set_mode(2, 4)
+        self.sim.modes.clear()                         # e.g. the sensor was re-paired: back to mode 0
+        self.t.connect()
+        self.assertEqual(self.sim.modes.get(2), 4)
+        self.assertEqual(self.sensor(2)["mode"], "4")
+        with self.assertRaises(ValueError):
+            self.t.set_cfg({"rate_mode": "fast"})
+        self.t.set_cfg({"modes": {"1": "7", "x": 1, "3": "-1"}})
+        self.assertEqual(self.t.cfg["modes"], {"1": 7})
+
+    def test_master_taken_back(self):
+        import socket
+        other = socket.create_connection(("127.0.0.1", self.sim.ports[0]))
+        other.recv(1024)
+        other.sendall(b"MASTER\r\n\r\n")
+        other.recv(1024)
+        try:
+            d, meta = self.trial("master", 0.5)
+        finally:
+            other.close()
+        self.assertGreater(meta["samples"]["emg"], 500)   # Start re-reads the setup, which sends MASTER first
+
+    def test_master_lost_just_before_start(self):
+        import socket
+        orig = self.t.read_setup
+        other = socket.create_connection(("127.0.0.1", self.sim.ports[0]))
+        other.recv(1024)
+
+        def setup_then_lose_master():
+            orig()
+            other.sendall(b"MASTER\r\n\r\n")
+            other.recv(1024)
+        self.t.read_setup = setup_then_lose_master
+        try:
+            d, meta = self.trial("master2", 0.5)
+        finally:
+            other.close()
+        self.assertGreater(meta["samples"]["emg"], 500)
+        self.assertTrue(any("master" in t for _, t in self.logs))
 
 
 class TapTool(unittest.TestCase):

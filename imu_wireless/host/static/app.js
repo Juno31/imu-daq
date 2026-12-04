@@ -610,6 +610,31 @@
     for (const x of $("emgList").querySelectorAll("input[data-slot]")) if (x.value.trim()) names[x.dataset.slot] = x.value.trim();
     emgCfg({ names });
   });
+  function emgRates(s) {                            // "1925.9 Hz V · 3 × 148.1 Hz g" from SENSOR n CHANNEL k RATE? / UNITS?
+    const g = [];
+    for (const c of s.channels || []) {
+      if (!c.rate_hz) continue;
+      const k = `${(+c.rate_hz).toFixed(1)} Hz ${c.units || ""}`.trim(), x = g.find((y) => y.k === k);
+      if (x) x.n++; else g.push({ k, n: 1 });
+    }
+    return g.map((x) => (x.n > 1 ? `${x.n} × ` : "") + x.k).join(" · ");
+  }
+  function emgModeSel(s, modes) {                  // Avanti modes (guide table 7.1) + the sensor's current mode
+    const cur = String(s.mode ?? "").trim(), list = s.type === "O" ? modes.slice() : [];
+    if (cur !== "" && !list.some(([n]) => String(n) === cur)) list.push([cur, s.type === "O" ? "other mode" : `type ${s.type || "?"}`]);
+    if (!list.length) return "";
+    return `<select class="emgmode" data-mode="${s.slot}" title="Sensor mode (SENSOR ${s.slot} SETMODE): sets its EMG and accelerometer / gyroscope rates" aria-label="Mode of sensor ${s.slot}">` +
+      list.map(([n, t]) => `<option value="${n}"${String(n) === cur ? " selected" : ""}>${n} · ${esc(t)}</option>`).join("") + "</select>";
+  }
+  $("emgList").addEventListener("change", async (e) => {
+    const sel = e.target.closest("select[data-mode]");
+    if (!sel) return;
+    sel.disabled = true;
+    const j = await tryApi("/api/emg/mode", { slot: +sel.dataset.mode, mode: +sel.value });
+    if (j) toast(`Sensor ${sel.dataset.mode}: mode ${sel.value}`);
+    $("emgList").dataset.sig = "";               // redraw with the rates the utility reports now
+  });
+  $("emgRateMode").addEventListener("change", () => emgCfg({ rate_mode: $("emgRateMode").value }));
   function renderEmg() {
     const m = S.emg;
     if (!m) return;
@@ -628,6 +653,8 @@
     if (document.activeElement !== $("emgTcuAuto")) $("emgTcuAuto").checked = cfg.tcu_auto !== false;
     if (document.activeElement !== $("emgTcuPath")) $("emgTcuPath").value = cfg.tcu_path || "";
     $("emgTcuAuto").disabled = $("emgTcuPath").disabled = lock;
+    if (document.activeElement !== $("emgRateMode")) $("emgRateMode").value = cfg.rate_mode || "fixed";
+    $("emgRateMode").disabled = lock || m.running;
     $("emgTcuMissing").hidden = m.tcu_found !== false || cfg.tcu_auto === false || !/^(127\.0\.0\.1|localhost|::1)$/i.test(cfg.host || "127.0.0.1");
     emgPreview();
     $("btnEmgConnect").disabled = lock || m.busy;
@@ -643,7 +670,7 @@
     set("emgVer", m.connected ? (m.version || "?") : "—", "ellip");
     $("emgHint").textContent = m.connected ? `Trigno SDK · ${cfg.host}` : "Trigno SDK";
     const names = cfg.names || {}, act = (m.sensors || []).filter((s) => s.paired);
-    const sig = JSON.stringify([m.connected, act.map((s) => [s.slot, s.active, s.type, s.mode])]);
+    const sig = JSON.stringify([m.connected, act.map((s) => [s.slot, s.active, s.type, s.mode, s.channels])]);
     const box = $("emgList");
     if (box.dataset.sig !== sig || !box.contains(document.activeElement)) {
       if (box.dataset.sig !== sig) {
@@ -652,9 +679,9 @@
           : !act.length ? `<div class="camrow warn"><i></i><span>No sensor paired: pair them in the Trigno Control Utility, then Reconnect</span></div>`
           : act.map((s) => `<div class="camrow ${s.active ? "ok" : "warn"}" title="type ${esc(s.type || "?")} · ${esc(s.mode || "")} · EMG ch ${esc(s.emg_channels || "?")} · AUX ch ${esc(s.aux_channels || "?")}">` +
               `<i></i><b>Slot ${s.slot}</b><input class="emgname" data-slot="${s.slot}" maxlength="16" placeholder="S${s.slot}" aria-label="Name of sensor ${s.slot}" value="${esc(names[s.slot] || "")}">` +
-              `<span>${s.active ? "active" : "not active"}</span></div>`).join("");
+              `<span>${s.active ? "active" : "not active"}</span>${emgModeSel(s, m.avanti_modes || [])}<span class="emgrates mono">${esc(emgRates(s))}</span></div>`).join("");
       }
-      for (const x of box.querySelectorAll("input[data-slot]")) x.disabled = lock;
+      for (const x of box.querySelectorAll("input[data-slot], select[data-mode]")) x.disabled = lock || m.running || m.busy;
     }
     // status tile
     const nAct = act.filter((s) => s.active).length;

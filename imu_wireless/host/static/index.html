@@ -544,6 +544,9 @@
     </div>
     <p class="cap warn" id="emgTcuMissing" hidden>SensorBaseControl.exe is not at this path.</p>
     <div class="camlist" id="emgList"></div>
+    <div class="row">
+      <label class="f-host" title="Rate of the EMG / AUX data the GUI records. Fixed: the utility resamples every sensor to 2000 Hz EMG and 148.148 Hz AUX (Trigno SDK guide 6.1.2, backwards compatibility on). Sensor rate: no resampling to 2000 Hz; all EMG channels at the fastest sensor's own rate (backwards compatibility off), set by each sensor's mode above.">EMG rate<select id="emgRateMode"><option value="fixed">2000 Hz, resampled (fixed)</option><option value="native">Sensors' own rate (mode)</option></select></label>
+    </div>
     <h3 class="gpsub">Files <span class="hint">in each trial folder</span></h3>
     <div class="row">
       <label class="f-host f-emgfile" title="Name of the trial's EMG files, without .csv. Fields: {trial} (the trial folder name), {subject}, {task}, {date}, {trialno}. Letters, digits, _ - . only.">File name<input id="emgFile" class="mono" autocomplete="off" spellcheck="false" placeholder="emg"></label>
@@ -562,7 +565,7 @@
     </dl>
     <p class="note">Runs through the Trigno Control Utility (Delsys Trigno SDK, license-free), not EMGworks: close EMGworks,
       start the Trigno Control Utility, pair the sensors there, then Connect. The EMG starts before the IMUs and stops
-      after them; each trial gets the EMG (2000 Hz) and AUX (148 Hz, the sensors' accelerometer etc.) files named above,
+      after them; each trial gets the EMG (2000 Hz, or the sensors' own rate: EMG rate above) and AUX (148 Hz, the sensors' accelerometer etc.; set by each sensor's mode) files named above,
       emg.json with the sync window, and emg_* rows in events.csv. Name a sensor (e.g. ESL) to name its columns.</p>
   </section>
 
