@@ -90,6 +90,16 @@
 .rv-val { font-size: 12px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rv-cvwrap { position: relative; height: 110px; background: var(--surface-2); border-radius: 6px; overflow: hidden; cursor: crosshair; touch-action: none; }
 .rv-track.emg .rv-cvwrap { height: 56px; }
+/* EMG rows: the panel of the live EMG graph (app.css .emgrow, step 5 · MVC / RVC) */
+#rvEmgTracks { gap: 8px; }
+.rv-track.emg { grid-template-columns: 96px minmax(0, 1fr); gap: 10px; align-items: center;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 6px 10px; }
+.rv-track.emg .rv-tl { gap: 2px; padding: 0; }
+.rv-track.emg .rv-tl b { font-family: inherit; font-weight: 700; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rv-track.emg .rv-tl small:empty { display: none; }
+.rv-track.emg .rv-val { font-size: 11px; color: var(--text-3); }
+.rv-track.emg .rv-cvwrap { background: transparent; border-radius: 0; }
+#rvEmgTracks .rv-track.axis { grid-template-columns: 96px minmax(0, 1fr); gap: 10px; padding: 0 11px; }
 .rv-track.axis .rv-cvwrap { height: 16px; background: transparent; cursor: default; }
 .rv-track.axis .rv-tl { visibility: hidden; }
 .rv-cvwrap canvas { width: 100%; height: 100%; display: block; }

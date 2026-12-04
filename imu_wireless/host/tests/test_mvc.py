@@ -239,7 +239,9 @@ class Mvc(unittest.TestCase):
         self.assertEqual([c["name"] for c in e["channels"]], ["ESL", "ESR"])
         self.assertEqual(e["n_samples"], jload(os.path.join(d, "emg.json"))["samples"]["emg"])
         self.assertEqual(e["channels"][0]["ref_mv"], ref["sensors"]["ESL"]["mvc_mV"])
-        self.assertEqual(len(e["channels"][0]["rms"]), e["n_samples"] // 10)
+        per = round(e["bin_s"] * e["rate_hz"])                 # short recording: finer than 5 ms, >= 4000 bins if it can
+        self.assertEqual(per, max(1, min(10, e["n_samples"] // review_data.EMG_MIN_BINS)))
+        self.assertEqual(len(e["channels"][0]["rms"]), e["n_samples"] // per)
         self.assertIn("PC clock", e["t0_src"])
         # a task trial without EMG: no EMG card
         self.app.emg.cfg["enabled"] = False
