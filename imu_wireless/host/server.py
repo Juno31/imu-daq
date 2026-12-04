@@ -1258,10 +1258,10 @@ class Handler(BaseHTTPRequestHandler):
                     save_settings({"delsys": c})
                 if c.get("enabled") and not was:
                     APP.emg_autoconnect()
-                if "rate_mode" in b and APP.emg.connected and not APP.emg.running:
+                if "rate_mode" in b and APP.emg.connected and not APP.emg.streaming:
                     APP.emg.busy = True
-                    try:
-                        APP.emg.read_setup()                # BACKWARDS COMPATIBILITY ON / OFF now, rates read back
+                    try:                                    # BACKWARDS COMPATIBILITY ON / OFF now, rates read back
+                        APP.emg.pausing_live(APP.emg.read_setup)
                     finally:
                         APP.emg.busy = False
                     APP.log("ok", f"EMG rate: {APP.emg.rates.get('emg_hz')} Hz EMG, {APP.emg.rates.get('aux_hz')} Hz AUX "
@@ -1283,8 +1283,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise RuntimeError("wait for the MVC / RVC trial to finish")
                 APP.emg.busy = True
                 try:
-                    snap = (APP.emg.set_imu(b.get("slot"), bool(b.get("imu"))) if "imu" in b
-                            else APP.emg.set_mode(b.get("slot"), b.get("mode")))
+                    snap = APP.emg.pausing_live(lambda: APP.emg.set_imu(b.get("slot"), bool(b.get("imu"))) if "imu" in b
+                                                else APP.emg.set_mode(b.get("slot"), b.get("mode")))
+                    snap = APP.emg.snapshot()
                 finally:
                     APP.emg.busy = False
                 if not getattr(APP, "sim_delsys", False):

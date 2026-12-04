@@ -682,6 +682,23 @@ class Trigno:
                 self._end_stream()
         return self.live_meta()
 
+    def pausing_live(self, fn):
+        """Run a setup change (sensor mode, EMG rate) between trials: the live view's stream is stopped for it and
+        started again after it (configuration commands are refused while data streams, guide 6.4)."""
+        if self.streaming or self.take:
+            raise RuntimeError("stop the recording first")
+        was = self.monitor and self.running
+        if was:
+            self.preview(False)
+        try:
+            return fn()
+        finally:
+            if was:
+                try:
+                    self.preview(True)
+                except RuntimeError as e:
+                    self.log("warn", str(e), "emg")
+
     def live_rates(self):
         """Samples per second over the last ~2 s of snapshots (the GUI polls about every 0.5 s)."""
         now = time.time()

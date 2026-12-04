@@ -548,6 +548,19 @@ class Rates(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.t.set_imu(9, False)
 
+    def test_mode_change_during_live_view(self):
+        self.t.preview(True)
+        time.sleep(0.3)
+        n0 = self.t.stream["total"]["emg"]
+        self.assertGreater(n0, 0)
+        self.t.pausing_live(lambda: self.t.set_imu(1, False))
+        self.assertEqual(self.sim.modes[1], 40)
+        self.assertTrue(self.t.monitor and self.t.running, "the live view runs again")
+        time.sleep(0.3)
+        self.assertGreater(self.t.stream["total"]["emg"], 0)
+        self.assertIn("STOP", [c for _, c in self.sim.commands])
+        self.t.preview(False)
+
     def test_mode_set_again_on_connect(self):
         self.t.set_mode(2, 4)
         self.sim.modes.clear()                         # e.g. the sensor was re-paired: back to mode 0
