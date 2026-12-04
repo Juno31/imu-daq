@@ -427,9 +427,10 @@
     <div class="divider"><span>Live signals</span></div>
     <div class="slot" data-slot="imu"></div>
     <div class="slot" data-slot="emg"></div>
-    <div class="slot" data-slot="log"></div>
-    <div class="viewnext"><a class="btn ghost" href="#cal">‹ 3 · Calibration</a><a class="btn" href="#mvc">Next: 5 · MVC / RVC ›</a></div>
     </div>
+    <!-- three-column layout: the event log sits under the saved recordings, so IMU + EMG fill column 2 -->
+    <div class="slot rec-log" data-slot="log"></div>
+    <div class="viewnext"><a class="btn ghost" href="#cal">‹ 3 · Calibration</a><a class="btn" href="#mvc">Next: 5 · MVC / RVC ›</a></div>
   </section>
 
   <section class="view" data-view="mvc">

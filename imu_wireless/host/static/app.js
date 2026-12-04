@@ -1139,6 +1139,12 @@
     }
   }
   window.addEventListener("resize", sizeEmg);
+  // Task recording, three columns: the IMU and EMG plots stretch with their panels (app.css), so the canvases follow
+  // every change of the panels' size (EMG rows appear, a fold closes), not only window resizes.
+  if (window.ResizeObserver) {
+    const ro = new ResizeObserver(() => { sizeCanvases(); sizeEmg(); });
+    ro.observe($("pods")); ro.observe($("emgTraces"));
+  }
   function onEmg(bins) {
     if (!EMG.slots.length) return;
     const last = EMG.bins.length ? EMG.bins[EMG.bins.length - 1][0] : -1;
