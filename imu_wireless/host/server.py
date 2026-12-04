@@ -1111,8 +1111,6 @@ class App:
         if manual and not self.link.connected:
             return {"state": "waiting", "stale": stale, "msg": "the board is not connected"}
         names = [n for n in cal["q0"] if n in self.names]
-        if len(names) == len(stale) or not [n for n in names if n not in stale]:
-            return {"state": "unavailable", "stale": stale, "msg": "every IMU restarted: redo the jig alignment, still hold and forward bend"}
         settle = max(self.imu_started.get(n, 0) for n in stale) + self.REZERO_SETTLE_S
         with self.lock:
             hist = list(self.board_hist)

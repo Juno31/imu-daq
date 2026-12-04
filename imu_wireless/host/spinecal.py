@@ -178,16 +178,21 @@ def wrap_deg(a):
 def rezero_headings(means, q0, align, restarted):
     """means {imu: mean aligned quaternion in the new still stand (with the current, stale offsets)};
     q0 {imu: still-hold quaternion}; align {imu: jig offset}; restarted [imu]. Returns the new offsets and per-IMU
-    numbers. Raises when no IMU that did not restart is available as the reference."""
+    numbers.
+    mode "partial": the IMUs that did not restart are the reference (phi = their mean heading change = the body turn).
+    mode "all" (every IMU restarted): no IMU kept its heading, so phi = 0: each IMU's heading is set so the stand matches
+    its own still hold, i.e. the participant is taken as facing the way they faced in the still hold. Any real turn
+    becomes one heading shared by every IMU, which cancels in the joint angles and kyphosis / lordosis (relative
+    rotations) and in B (q * q0^-1 picks it up on the left, as when the participant turns). A twist between two
+    sensors that differs from the still hold goes into their relative heading 1:1, now for every pair."""
     ref = [n for n in means if n in q0 and n not in restarted]
     todo = [n for n in restarted if n in means and n in q0]
-    if not ref:
-        raise RuntimeError("every IMU restarted: no IMU kept its heading to re-zero against, redo the jig alignment, still hold and forward bend")
     if not todo:
         raise RuntimeError("none of the restarted IMUs ran during this recording")
+    mode = "partial" if ref else "all"
     D = {n: qmul(np.asarray(means[n], float), qconj(np.asarray(q0[n], float))) for n in list(ref) + todo}
     yt = {n: yaw_tilt(D[n]) for n in D}
-    phi = float(np.arctan2(np.mean([np.sin(yt[n][0]) for n in ref]), np.mean([np.cos(yt[n][0]) for n in ref])))
+    phi = 0.0 if mode == "all" else float(np.arctan2(np.mean([np.sin(yt[n][0]) for n in ref]), np.mean([np.cos(yt[n][0]) for n in ref])))
     out, imus = dict(align or {}), {}
     for n in ref:
         imus[n] = {"role": "reference", "heading_deg": round(wrap_deg(np.degrees(yt[n][0] - phi)), 2),
@@ -206,7 +211,7 @@ def rezero_headings(means, q0, align, restarted):
         imus[n] = {"role": "re-zeroed", "heading_deg": round(wrap_deg(np.degrees(psi)), 2), "tilt_mismatch_deg": round(yt[n][1], 2)}
     worst = max(v["tilt_mismatch_deg"] for v in imus.values())
     spread = max((abs(v["heading_deg"]) for v in imus.values() if v["role"] == "reference"), default=0.0)
-    return {"align": out, "imus": imus, "body_turn_deg": round(wrap_deg(np.degrees(phi)), 2),
+    return {"align": out, "imus": imus, "mode": mode, "body_turn_deg": round(wrap_deg(np.degrees(phi)), 2) if mode == "partial" else None,
             "tilt_mismatch_deg": round(worst, 2), "reference_spread_deg": round(spread, 2),
             "ok": bool(worst < REZERO_TILT_WARN_DEG and spread < REZERO_TILT_WARN_DEG)}
 

@@ -7,7 +7,7 @@ Synthetic, yaw-scrambled restarts. Criteria set before the code:
   Z3 posture differs from the still hold by a 5 deg twist at the restarted sensor: heading off by 5 deg (degree for
      degree, the documented caveat); by a 5 deg forward tilt: heading still right, tilt mismatch ~5 deg and ok=False.
   Z4 0.5 deg noise on every IMU: heading error < 1.5 deg.
-  Z5 refused when every IMU restarted, or when the calibration has no jig alignment.
+  Z5 refused when none of the restarted IMUs is in the stand, or when the calibration has no jig alignment.
   Z6 server: re-zero from a saved recording clears the restart flag only for the re-zeroed IMU, and rewrites the
      spine_cal.json of trials started after the restart (not earlier ones).
 """
@@ -127,9 +127,72 @@ class TestRezeroMaths(unittest.TestCase):
         S = Scene()
         q0 = S.aligned(S.raw(S.true(0)))
         with self.assertRaises(RuntimeError):
-            sc.rezero_headings(q0, q0, S.off, NAMES)
+            sc.rezero_headings({n: q0[n] for n in NAMES if n != "T1"}, q0, S.off, ["T1"])
         with self.assertRaises(RuntimeError):
             sc.rezero_from_recording("/nonexistent", {"q0": q0, "align": None}, ["T1"])
+
+
+class TestRezeroAll(unittest.TestCase):
+    """Every IMU restarted: each IMU's heading from its own still hold (mode "all", no jig). Criteria set before the code:
+      R1 random new headings on all 6 IMUs, participant facing 75 deg away from the still hold, same posture ->
+         every IMU equals the truth up to ONE shared heading (error < 0.01 deg), so every pairwise relative rotation
+         (joint angles, kyphosis / lordosis) is exact
+      R2 segment joint angles B^-1 (q q0^-1) B with a forward-bend B from before the restart: error < 0.01 deg
+      R3 a 5 deg twist between sensors in the stand -> 5 deg relative heading error for the pairs with that sensor
+         (the stated limit; reported tilt mismatch stays 0)
+      R4 5 deg tilt at one sensor -> tilt mismatch 5 deg reported, ok False
+    """
+
+    def setUp(self):
+        self.S = Scene()
+        self.q0 = self.S.aligned(self.S.raw(self.S.true(30)))
+        self.restart = {n: float(rng.uniform(-180, 180)) for n in NAMES}
+        self.later = self.S.true(-40, {"T1": ax("x", 35), "L3": ax("y", -12), "T12": ax("z", 20), "L5": ax("x", -20)})
+
+    def solve(self, extra=None):
+        stand = self.S.aligned(self.S.raw(self.S.true(105, extra), self.restart))
+        res = sc.rezero_headings(stand, self.q0, self.S.off, NAMES)
+        want = self.S.aligned(self.S.raw(self.later))
+        got = self.S.aligned(self.S.raw(self.later, self.restart), res["align"])
+        return res, want, got
+
+    @staticmethod
+    def rel_err(want, got, pairs):
+        return {(a, b): ang(sc.qmul(sc.qconj(want[a]), want[b]), sc.qmul(sc.qconj(got[a]), got[b])) for a, b in pairs}
+
+    def test_r1_shared_heading(self):
+        res, want, got = self.solve()
+        self.assertEqual(res["mode"], "all")
+        self.assertTrue(res["ok"])
+        err = max(ang(sc.qmul(ax("z", -75), want[n]), got[n]) for n in NAMES)
+        self.assertLess(err, 0.01)
+        rel = self.rel_err(want, got, [(a, b) for i, a in enumerate(NAMES) for b in NAMES[i + 1:]])
+        self.assertLess(max(rel.values()), 0.01)
+        print(f"R1 all restarted: shared heading -75 deg, per-IMU error {err:.2e} deg, worst pair {max(rel.values()):.2e} deg")
+
+    def test_r2_joint_angles_with_B(self):
+        res, want, got = self.solve()
+        B = rand_q()
+        seg = lambda q, n: sc.qmul(sc.qmul(sc.qconj(B), sc.qmul(q[n], sc.qconj(self.q0[n]))), B)
+        pairs = list(zip(NAMES[1:], NAMES[:-1]))
+        err = max(ang(sc.qmul(sc.qconj(seg(want, lo)), seg(want, up)), sc.qmul(sc.qconj(seg(got, lo)), seg(got, up))) for lo, up in pairs)
+        self.assertLess(err, 0.01)
+        print(f"R2 joint angles with the old forward-bend B: worst error {err:.2e} deg")
+
+    def test_r3_twist(self):
+        res, want, got = self.solve({"T7": ax("z", 5)})
+        rel = self.rel_err(want, got, [("T1", "T7"), ("T7", "T12"), ("T12", "L3")])
+        self.assertAlmostEqual(rel[("T1", "T7")], 5.0, delta=0.05)
+        self.assertAlmostEqual(rel[("T7", "T12")], 5.0, delta=0.05)
+        self.assertLess(rel[("T12", "L3")], 0.01)
+        self.assertLess(res["tilt_mismatch_deg"], 0.05)
+        print(f"R3 5 deg twist at T7: T1-T7 {rel[('T1', 'T7')]:.2f}, T7-T12 {rel[('T7', 'T12')]:.2f}, T12-L3 {rel[('T12', 'L3')]:.2e} deg; tilt reported {res['tilt_mismatch_deg']}")
+
+    def test_r4_tilt(self):
+        res, _, _ = self.solve({"L3": ax("x", 5)})
+        self.assertAlmostEqual(res["tilt_mismatch_deg"], 5.0, delta=0.05)
+        self.assertFalse(res["ok"])
+        print(f"R4 5 deg tilt at L3: reported {res['tilt_mismatch_deg']} deg, ok {res['ok']}")
 
 
 def write_trial(folder, rows_q, t_start):
@@ -202,7 +265,7 @@ class TestAutoRezero(unittest.TestCase):
          error < 0.01 deg, restart flag cleared
       A2 participant moving (a 6 deg sway) -> not applied ("moving")
       A3 still, but 5 deg forward tilt at the restarted sensor -> not applied ("posture differs")
-      A4 recording running -> paused; setting off -> off; every IMU restarted -> unavailable
+      A4 recording running -> paused; setting off -> off; every IMU restarted -> done, mode all (R5)
       A5 inside the 2 s after the restart -> not applied
     """
 
@@ -278,9 +341,12 @@ class TestAutoRezero(unittest.TestCase):
         self.app.rec = type("R", (), {"closed": False})()
         self.assertEqual(self.app._auto_rezero_step()["state"], "paused")
         self.app.rec = None
-        self.feed(lambda i: self.S.true(95), {n: 50.0 for n in NAMES})
-        self.assertEqual(self.app._auto_rezero_step()["state"], "unavailable")
-        print("A4 off / paused / unavailable as expected")
+        self.feed(lambda i: self.S.true(95), {n: 50.0 + 17 * k for k, n in enumerate(NAMES)})
+        st = self.app._auto_rezero_step()
+        self.assertEqual(st["state"], "done", st)
+        self.assertEqual(st["last"]["mode"], "all")
+        self.assertEqual(self.app.cal_stale(), [])
+        print("A4 off / paused as expected; R5 every IMU restarted -> re-zeroed automatically (mode all)")
 
     def test_a5_settle(self):
         self.feed(lambda i: self.S.true(95), {"T12": 120.0}, t_restart_ago=1.0)

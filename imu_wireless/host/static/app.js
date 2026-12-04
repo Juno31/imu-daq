@@ -1629,7 +1629,10 @@
       `<p class="cap ${r.ok ? "good" : "warn"}">${r.ok ? "Heading re-zeroed" : "Heading re-zeroed, but the posture differed from the still hold by up to " + r.tilt_mismatch_deg.toFixed(1) +
         "° (≥ 3°): stand as in the still hold and re-zero again, or redo the full calibration"} · stillest 3 s moved ${r.moved_deg}° · ` +
       `${r.trials_fixed.length ? r.trials_fixed.length + " trial(s) recorded since the restart updated" : "no earlier trials to update"}. ` +
-      `A twist between sensors that differs from the still hold cannot be seen here and goes into the heading 1:1.</p>`;
+      (r.mode === "all" ? `Every IMU had restarted, so each heading was set from its own still hold (no IMU kept its heading as the reference): ` +
+        `the participant is taken as facing the way they faced in the still hold, which does not change the joint angles or kyphosis / lordosis. ` : "") +
+      `A twist between sensors that differs from the still hold cannot be seen here and goes into the heading 1:1` +
+      (r.mode === "all" ? " (here for every pair of sensors)." : ".") + `</p>`;
   }
   function renderCalRec() {
     const run = calRecKind(), c0 = CAL || {};
