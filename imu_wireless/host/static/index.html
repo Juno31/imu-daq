@@ -18,8 +18,8 @@
 <!-- Layout follows the IMU DAQ GUI (host/static/index.html): step strip in the top bar, one view per step,
      Task recording with the spine panel (left), live sections, saved recordings (right) and the transport bar. -->
 <header class="topbar">
-  <div class="brand"><i class="logo" aria-hidden="true"></i>IMU Wireless</div>
-  <div class="chip" id="connChip"><span class="dot" id="connDot"></span><span id="connText">Connecting…</span></div>
+  <div class="tblead"><div class="brand"><i class="logo" aria-hidden="true"></i>IMU Wireless</div>
+  <div class="chip" id="connChip"><span class="dot" id="connDot"></span><span id="connText">Connecting…</span></div></div>
   <nav class="flownav" id="flowNav" aria-label="Experiment steps"></nav>
   <div class="spacer"></div>
   <div class="chip mono hidden" id="rssiChip" title="WiFi signal at the bridge"></div>
@@ -34,7 +34,7 @@
     <div class="rstmenu tbpop card hidden" id="emgPop" role="dialog" aria-label="EMG configuration"></div>
   </div>
   <div class="rstnav">
-    <button class="btn small ghost" id="btnRst" type="button" aria-haspopup="true" aria-expanded="false"
+    <button class="btn small ghost tbicon" id="btnRst" type="button" aria-haspopup="true" aria-expanded="false"
       title="Hardware reset: IMUs, I2C buses, muxes, bus power, Teensy, bridge (from any step)" aria-label="Hardware reset"><i class="ic ic-reset" aria-hidden="true"></i>Reset</button>
     <div class="rstmenu card hidden" id="rstMenu" role="dialog" aria-label="Hardware reset">
       <div class="rstmenu-h"><b>Hardware reset</b><span class="pill" id="rstMenuPill">—</span><span class="spacer"></span>
@@ -43,9 +43,9 @@
       <p class="cap">A reset restarts the IMU's heading: capture the jig alignment again after one.</p>
     </div>
   </div>
-  <a class="btn small ghost" href="/spine" target="_blank" style="text-decoration:none" title="Calibrated 3D spine view (new tab)">Spine view<i class="ic ic-external" aria-hidden="true"></i></a>
-  <button class="btn small ghost" id="btnKeys" title="Keyboard shortcuts (?)"><i class="ic ic-keyboard" aria-hidden="true"></i>Keys</button>
-  <button class="btn small ghost" id="btnSettings" title="GoPro cameras, Delsys EMG, IMU recording options, colour theme (S)"><i class="ic ic-settings" aria-hidden="true"></i>Settings</button>
+  <a class="btn small ghost tbicon" href="/spine" target="_blank" aria-label="Spine view" style="text-decoration:none" title="Calibrated 3D spine view (new tab)">Spine view<i class="ic ic-external" aria-hidden="true"></i></a>
+  <button class="btn small ghost tbicon" id="btnKeys" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)"><i class="ic ic-keyboard" aria-hidden="true"></i>Keys</button>
+  <button class="btn small ghost tbicon" id="btnSettings" aria-label="Settings" title="GoPro cameras, Delsys EMG, IMU recording options, colour theme (S)"><i class="ic ic-settings" aria-hidden="true"></i>Settings</button>
 </header>
 
 <div id="banners"></div>

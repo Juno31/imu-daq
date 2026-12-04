@@ -62,10 +62,8 @@ h2 .subn { margin-right: 4px; }
 .tp-stat .warnc, b.warnc { color: var(--warn); }
 
 /* top bar: keep the step strip on one line - a long link text ("Reconnecting to 192.168.4.1:3333…") is cut, full text on hover */
-#connChip { max-width: 115px; min-width: 0; }
 .topbar { gap: 8px; }
 .brand { white-space: nowrap; flex-shrink: 0; margin-right: 2px; }
-.flownav .fstep { padding: 5px 8px 5px 5px; gap: 6px; }
 #connText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 
 /* ---------- step 4 · participants list (data/participants.xlsx) ---------- */
