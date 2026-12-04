@@ -214,9 +214,9 @@
     $("notes").value = (j.participant && j.participant.trial_notes) || "";
     bmi();
     $("siState").textContent = j.session_info ? "Saved " + j.session_info.saved : j.last_session_info ? "Pre-filled from the last session (not saved yet)." : "Not saved yet.";
-    $("subjHint").textContent = j.participant ? `Saved ${j.participant.saved} · participant.json + participants.xlsx` :
+    $("subjHint").textContent = j.participant ? `Saved ${j.participant.saved} · session_record.json + participants.xlsx` :
       pd ? `Pre-filled from participants.xlsx (last session ${pd.last_session || "?"}): check and save for this session.` :
-      "Saved in the subject folder as participant.json and in participants.xlsx.";
+      "Saved with the session as session_record.json in the subject folder, and in participants.xlsx.";
     renderParticipants();
     markFlow("session", !!j.session_info); markFlow("participant", !!j.participant);
     JIG = j.jig_alignment || null;
@@ -226,10 +226,19 @@
     renderJigCal(j.jig_calibration);
     return pd;
   }
-  $("btnSessSave").onclick = async () => {
+  // Session and participant are one record (data/<date>/<subject>/session_record.json): both Save buttons save all of it.
+  async function saveRecord() {
+    if (cleanId($("pi_subject").value) !== who().subject && !(await applySubjectField())) return;
     const w = who();
-    if (await tryApi("/api/info", { ...w, kind: "session_info", data: { ...read(SESS), team: team(), date: w.date, subject: w.subject } })) { toast("Session saved"); loadInfo(); }
-  };
+    const session = { ...read(SESS), team: team(), date: w.date, subject: w.subject };
+    const participant = { ...read(PART), ...Object.fromEntries(Object.entries(PART_CK).map(([k, id]) => [k, $(id).checked])), trial_notes: $("notes").value, subject: w.subject };
+    const j = await tryApi("/api/info", { ...w, kind: "record", data: { session, participant } });
+    if (!j) return;
+    if (j.warning) toast(`session_record.json saved, but ${j.warning}`, true); else toast("Session & participant saved · participants.xlsx updated");
+    await loadParticipants(); loadInfo();
+    if (+participant.height_cm >= 100) saveSpineCal({ height_cm: +participant.height_cm });
+  }
+  $("btnSessSave").onclick = saveRecord;
   // Subject ID in step 4: the same value as step 3's field (it names the folder). Changing it to an ID with no saved
   // information keeps what was typed in the form (a new participant), otherwise loads that participant.
   const cleanId = (s) => (s || "").trim().replace(/[^A-Za-z0-9_-]+/g, "");
@@ -253,7 +262,7 @@
       fill(PART, typed);
       for (const [k, el] of Object.entries(PART_CK)) $(el).checked = typed[k];
       $("notes").value = typed.notes; bmi();
-      $("subjHint").textContent = `New Subject ID ${id}: press Save participant to keep this information.`;
+      $("subjHint").textContent = `New Subject ID ${id}: press Save to keep this information.`;
     }
     $("piIdHint").textContent = `Folder: data/${dateId(who().date)}/${id}/`;
     return true;
@@ -261,17 +270,7 @@
   $("pi_subject").addEventListener("change", applySubjectField);
   $("pi_subject").addEventListener("keydown", (e) => { if (e.key === "Enter") $("pi_subject").blur(); });
 
-  $("btnSubjApply").onclick = async () => {
-    if (cleanId($("pi_subject").value) !== who().subject && !(await applySubjectField())) return;
-    const w = who();
-    const data = { ...read(PART), ...Object.fromEntries(Object.entries(PART_CK).map(([k, id]) => [k, $(id).checked])), trial_notes: $("notes").value, subject: w.subject };
-    const j = await tryApi("/api/info", { ...w, kind: "participant", data });
-    if (j) {
-      if (j.warning) toast(`participant.json saved, but ${j.warning}`, true); else toast("Participant saved · participants.xlsx updated");
-      await loadParticipants(); loadInfo();
-      if (+data.height_cm >= 100) saveSpineCal({ height_cm: +data.height_cm });
-    }
-  };
+  $("btnSubjApply").onclick = saveRecord;
 
   // ---------------- 4 · all participants (data/participants.xlsx) ----------------
   let PP = null, ppOpen = null;

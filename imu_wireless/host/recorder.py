@@ -10,7 +10,8 @@
   summary.json    frames, missing frames (with ranges), duration, SD file name, gap filling result, and per IMU the
                   rate of new quaternions / accelerometer / gyroscope samples that arrived (rates_hz)
   sd_TRIALnnn.CSV the Teensy's SD copy, when fetched; imu_filled.csv = imu.csv with its gaps filled from it
-  session_info.json, participant.json, jig_alignment.json, spine_cal.json   copied in at the start
+  session_record.json (session + participant; older folders: session_info.json, participant.json),
+  jig_alignment.json, spine_cal.json                                         copied in at the start
   video/          with GoPros on (host/gopro.py): video.json (cameras, shutter times on the PC clock, files copied or
                   still on the SD card), <name>_camN[_chNN].mp4, sync_tap.json / sync.json (video <-> IMU offset);
                   the shutter steps are also gopro_* rows in events.csv with the board time t_us
@@ -35,6 +36,36 @@ def date_id(s):
 def clean_id(s, default):
     s = re.sub(r"[^A-Za-z0-9_-]+", "", (s or "").strip())
     return s or default
+
+
+RECORD = "session_record"       # data/<date>/<subject>/session_record.json: {"session": {...}, "participant": {...}}
+
+
+def read_record(folder):
+    """Session + participant information of a subject folder (or of a trial folder, which has a copy):
+    {"session": dict | None, "participant": dict | None, "saved", "source"}. Reads session_record.json; a folder from
+    before 2026-12-04 has session_info.json and participant.json instead, read the same way (source "legacy")."""
+    rec = read_json(os.path.join(folder, RECORD + ".json"))
+    if isinstance(rec, dict) and ("session" in rec or "participant" in rec):
+        return {"session": rec.get("session"), "participant": rec.get("participant"), "saved": rec.get("saved"), "source": RECORD + ".json"}
+    si, pa = read_json(os.path.join(folder, "session_info.json")), read_json(os.path.join(folder, "participant.json"))
+    if si or pa:
+        return {"session": si, "participant": pa, "saved": (pa or si).get("saved"), "source": "legacy"}
+    return {"session": None, "participant": None, "saved": None, "source": None}
+
+
+def write_record(folder, session=None, participant=None):
+    """Save one or both parts into session_record.json; a part not given keeps what was there (also from the old files)."""
+    old = read_record(folder)
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    parts = {}
+    for k, new in (("session", session), ("participant", participant)):
+        parts[k] = dict(new, saved=now) if new is not None else old[k]
+    rec = {"format": 1, "saved": now, "date": os.path.basename(os.path.dirname(folder)), "subject": os.path.basename(folder),
+           "session": parts["session"], "participant": parts["participant"]}
+    os.makedirs(folder, exist_ok=True)
+    write_json(os.path.join(folder, RECORD + ".json"), rec)
+    return rec
 
 
 def subject_dir(root, date, subject):
@@ -117,7 +148,10 @@ class Recording:
         self.rel = os.path.relpath(self.dir, root).replace(os.sep, "/")
         self.meta = dict(meta, date=date_id(meta.get("date")), subject=subj, task=task, trial=trial, name=name,
                          imus=self.names, created=time.strftime("%Y-%m-%d %H:%M:%S"))
-        for k in ("session_info", "participant", "jig_alignment"):
+        # session + participant: one record (session_record.json, 2026-12-04); a subject folder from before that has
+        # session_info.json / participant.json instead, copied as they are
+        has_record = os.path.isfile(os.path.join(sub, RECORD + ".json"))
+        for k in ((RECORD,) if has_record else ("session_info", "participant")) + ("jig_alignment",):
             src = os.path.join(sub, k + ".json")
             if os.path.isfile(src):
                 shutil.copy2(src, os.path.join(self.dir, k + ".json"))

@@ -61,8 +61,47 @@ def sessions(root, limit=300):
                     "sd_file": summ.get("sd_file"), "sync": None, "aborted": False,
                     "video": _video_brief(d),
                     "mtime": os.path.getmtime(s)})
+    out += _emg_sessions(root)
     out.sort(key=lambda r: r["mtime"], reverse=True)
     return out[:limit]
+
+
+EMG_TASK = {"REST": ("emg_rest", "EMG offset (resting baseline)"), "MVC": ("emg_mvc", "MVC"), "RVC": ("emg_rvc", "RVC")}
+
+
+def _emg_meta(folder):
+    """An EMG-only recording (data/<date>/<subject>/mvc_rvc/<name>/, written by mvc.py: EMG offset, MVC and RVC reps)
+    in the shape of a trial's session.json + summary.json; None when the folder is not one."""
+    m = _json(os.path.join(folder, "mvc.json"))
+    ej = _json(os.path.join(folder, "emg.json"))
+    if not m or not ej:
+        return None
+    task, label = EMG_TASK.get(m.get("kind"), ("emg_" + str(m.get("kind", "")).lower(), str(m.get("kind", "EMG"))))
+    name = label if m.get("kind") == "REST" else f"{label} · {m.get('name') or m.get('test') or ''}"
+    fs = float((ej.get("rates") or {}).get("emg_hz") or 0)
+    n = int((ej.get("samples") or {}).get("emg") or 0)
+    return {"date": m.get("date", ""), "subject": m.get("subject", ""), "task": task, "task_name": name, "trial": m.get("rep", ""),
+            "name": m.get("trial") or os.path.basename(folder), "created": m.get("created"),
+            "duration_s": round(n / fs, 2) if fs else None, "samples": n,
+            "note": "excluded from the references" if m.get("excluded") and not m.get("aborted") else "",
+            "aborted": bool(m.get("aborted")), "cues": m.get("cues") or {}}
+
+
+def _emg_sessions(root):
+    out = []
+    for mj in glob.glob(os.path.join(root, "*", "*", "mvc_rvc", "*", "mvc.json")):
+        d = os.path.dirname(mj)
+        m = _emg_meta(d)
+        if not m:
+            continue
+        files = [{"name": e.name, "bytes": e.stat().st_size} for e in sorted(os.scandir(d), key=lambda e: e.name) if e.is_file()]
+        out.append({"name": os.path.basename(d), "dir": d, "rel": os.path.relpath(d, root).replace(os.sep, "/"),
+                    "files": files, "bytes": sum(f["bytes"] for f in files), "started": m["created"], "date": m["date"],
+                    "subject": m["subject"], "subject_id": m["subject"], "task": m["task"], "task_name": m["task_name"],
+                    "trial": m["name"], "trial_n": m["trial"], "notes": m["note"], "duration_s": m["duration_s"],
+                    "frames": 0, "missing": 0, "filled": False, "sd_file": None, "sync": None, "aborted": m["aborted"],
+                    "emg_only": True, "samples": m["samples"], "video": None, "mtime": os.path.getmtime(mj)})
+    return out
 
 
 def _imu(folder):
@@ -217,7 +256,7 @@ def _pc_to_imu(folder):
         return None, 0
 
 
-def _emg(folder):
+def _emg(folder, subject_dir=None):
     ej = _json(os.path.join(folder, "emg.json"))
     if not ej:
         return None
@@ -265,7 +304,7 @@ def _emg(folder):
     ref = _json(os.path.join(folder, "emg_normalization.json"))
     ref_src = "emg_normalization.json (saved with this trial)"
     if not ref:
-        ref = _json(os.path.join(os.path.dirname(folder), "mvc_rvc", "normalization.json"))
+        ref = _json(os.path.join(subject_dir or os.path.dirname(folder), "mvc_rvc", "normalization.json"))
         ref_src = "mvc_rvc/normalization.json (this participant)"
     names = [head[i][:-4] for i in cols]
     chans = []
@@ -284,6 +323,22 @@ def _emg(folder):
 
 
 def load(folder, root):
+    em = _emg_meta(folder) if os.path.basename(os.path.dirname(folder)) == "mvc_rvc" else None
+    if em:                                           # EMG offset / MVC / RVC rep: EMG only, time from its first sample
+        emg = _emg(folder, os.path.dirname(os.path.dirname(folder)))
+        if emg is None:
+            raise ValueError("no EMG samples in this recording")
+        emg["t0"], emg["t0_src"] = 0.0, "EMG only: time from the first EMG sample"
+        t0 = (((_json(os.path.join(folder, "emg.json")) or {}).get("sync") or {}).get("emg_t0_window") or [None, None])[1]
+        events = [{"type": "marker" if k in ("go", "relax") else k, "detail": {"ready": "get ready", "go": "start", "relax": "stop"}.get(k, k),
+                   "frame": -1, "t": round(v - t0, 3), "pc_time": v}
+                  for k, v in sorted(em["cues"].items(), key=lambda kv: kv[1]) if t0 is not None and k in ("ready", "go", "relax")]
+        meta = {"session": em["name"], "name": em["name"], "started": em["created"], "created": em["created"], "date": em["date"],
+                "subject": em["subject"], "task": em["task"], "task_name": em["task_name"], "trial": em["trial"],
+                "duration_s": em["duration_s"], "frames_received": 0, "missing_frames": 0, "markers": 0, "rate_hz": None,
+                "aborted": em["aborted"], "sync_ok": None, "sd_note": "EMG only (no IMU)", "sd_state": "good", "label": em["name"],
+                "notes": em["note"], "rel": os.path.relpath(folder, root).replace(os.sep, "/")}
+        return {"ok": True, "meta": meta, "imu": None, "emg": emg, "events": events, "cal": None, "video": None}
     imu = _imu(folder)
     summ = _json(os.path.join(folder, "summary.json")) or {}
     meta = _json(os.path.join(folder, "session.json")) or {}
