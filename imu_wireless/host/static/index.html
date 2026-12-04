@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>IMU Wireless</title>
 <link rel="icon" href="/favicon.ico">
+<script src="/static/theme.js"></script>
+<link rel="stylesheet" href="/static/themes.css">
 <link rel="stylesheet" href="/static/app.css">
 <link rel="stylesheet" href="/static/workflow.css">
 <link rel="stylesheet" href="/static/connections.css">
@@ -33,7 +35,7 @@
   </div>
   <a class="btn small ghost" href="/spine" target="_blank" style="text-decoration:none" title="Calibrated 3D spine view (new tab)">Spine view<i class="ic ic-external" aria-hidden="true"></i></a>
   <button class="btn small ghost" id="btnKeys" title="Keyboard shortcuts (?)"><i class="ic ic-keyboard" aria-hidden="true"></i>Keys</button>
-  <button class="btn small ghost" id="btnSettings" title="GoPro cameras, Delsys EMG and IMU recording options (S)"><i class="ic ic-settings" aria-hidden="true"></i>Settings</button>
+  <button class="btn small ghost" id="btnSettings" title="GoPro cameras, Delsys EMG, IMU recording options, colour theme (S)"><i class="ic ic-settings" aria-hidden="true"></i>Settings</button>
 </header>
 
 <div id="banners"></div>
@@ -473,7 +475,7 @@
 </aside>
 </div>
 
-<!-- Settings drawer (as in the IMU DAQ GUI): GoPro cameras, IMU recording options -->
+<!-- Settings drawer (as in the IMU DAQ GUI): GoPro cameras, IMU recording options, appearance -->
 <div class="scrim hidden" id="scrim"></div>
 <aside class="drawer" id="drawer" aria-hidden="true" aria-label="Settings">
   <div class="drawerhead"><h2>Settings</h2><button class="btn small ghost iconly" id="btnCloseDrawer" title="Close (Esc)" aria-label="Close"><i class="ic ic-x" aria-hidden="true"></i></button></div>
@@ -555,6 +557,10 @@
     </div>
     <p class="note">The IMU rate (100 Hz) and the accelerometer / gyroscope rate (50 Hz) are set in the Teensy firmware
       (FRAME_PERIOD_US, EXTRAS_US). Hardware resets: ⟲ Reset in the top bar.</p>
+  </section>
+  <section class="card" id="themeCard">
+    <h2>Appearance <span class="hint">saved in this browser · all pages</span></h2>
+    <div id="themePicker"></div>
   </section>
   <p class="hint drawerfoot">Keyboard shortcuts: press <kbd>?</kbd> anywhere.</p>
 </aside>

@@ -432,6 +432,7 @@ function buildTracks() {
 }
 
 // ---------------- drawing ----------------
+window.addEventListener("themechange", () => drawAll()); // canvases read the colour tokens when drawn
 function drawAll() {
   for (const t of tracks) {
     const c = t.cv, dpr = window.devicePixelRatio || 1, W = c.clientWidth, H = c.clientHeight;
