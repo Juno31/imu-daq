@@ -62,10 +62,8 @@ h2 .subn { margin-right: 4px; }
 .tp-stat .warnc, b.warnc { color: var(--warn); }
 
 /* top bar: keep the step strip on one line - a long link text ("Reconnecting to 192.168.4.1:3333…") is cut, full text on hover */
-#connChip { max-width: 115px; min-width: 0; }
 .topbar { gap: 8px; }
 .brand { white-space: nowrap; flex-shrink: 0; margin-right: 2px; }
-.flownav .fstep { padding: 5px 8px 5px 5px; gap: 6px; }
 #connText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 
 /* ---------- step 4 · participants list (data/participants.xlsx) ---------- */
@@ -115,3 +113,13 @@ body:not([data-route="record"]) .shell > .layout { grid-column: 1; }
 .pod .podhead .metric { flex: 1 1 0; min-width: 0; margin: 0; text-align: center; }
 .pod .podhead .metric.roll { margin-left: 0; }
 .pod .podhead .metric.gimbal b { color: var(--text-3); }
+/* top bar: IMU / EMG configuration summary chips and their detail cards */
+.tbsum { position: relative; }
+.tbsum > .chip { cursor: pointer; font-size: 12px; white-space: nowrap; }
+.tbpop { width: min(420px, calc(100vw - 32px)); }
+.tbpop table.kvt { width: 100%; font-size: 12.5px; }
+.tbpop table.kvt td, .tbpop table.kvt th { padding: 3px 6px; text-align: left; vertical-align: top; }
+.tbpop table.kvt th { color: var(--text-3); font-weight: 600; white-space: nowrap; }
+.tbpop .good { color: var(--ok); } .tbpop .warn { color: var(--warn); } .tbpop .bad { color: var(--bad); }
+.tbpop h4 { margin: 10px 0 4px; font-size: 12px; color: var(--text-2); }
+@media (max-width: 1100px) { .tbsum > .chip { max-width: 150px; overflow: hidden; text-overflow: ellipsis; } }

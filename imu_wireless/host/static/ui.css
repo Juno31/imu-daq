@@ -110,11 +110,31 @@ input:hover:not(:disabled):not(:focus):not([readonly]), select:hover:not(:disabl
 .fsep { display: none; }          /* numbered steps in one segmented strip: no chevrons needed (and they cost ~90 px) */
 .flownav { gap: 2px; }
 .fstep { font-size: 12px; font-weight: 520; letter-spacing: -.005em; }
-@media (max-width: 1800px) { .fstep .fl { display: none; } .fstep.cur .fl { display: inline; } }
+/* step strip geometry: every chip keeps its width in all states (current / done / partial), and the strip starts
+   at the same x on every page, so changing steps never moves the bar. Labels depend on the window width only. */
+.topbar { gap: 8px; }
+.brand { white-space: nowrap; flex-shrink: 0; }
+.rvtitle { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topbar .tblead { display: flex; align-items: center; gap: 8px; flex: none; width: 262px; }
+.topbar .tblead #connChip { width: 132px; max-width: none; flex: none; }
+.flownav { flex: 0 1 auto; margin-left: 0; }
+.flownav .fstep { flex: none; padding: 5px 8px 5px 5px; gap: 6px; font-weight: 520; }   /* no shrinking: width = content */
+.fstep .fn, .fstep .fp { flex: none; }
+.fstep .fls { display: none; }
+.fstep .fp.gone { visibility: hidden; }
+/* tiers by window width only (checked at 1366 / 1920 / 2545 px: the strip fits without scrolling) */
+@media (max-width: 2100px) {      /* top-bar buttons go icon-only (name on hover) so the steps keep their full labels */
+  .topbar .tbicon { font-size: 0; gap: 0; padding: 0; width: var(--ctl-h-sm); justify-content: center; }
+}
+@media (max-width: 1700px) {      /* short step labels; WiFi signal stays in the IMU chip's details and on step 1 */
+  .fstep .fll { display: none; } .fstep .fls { display: inline; }
+  #rssiChip { display: none; }
+}
+@media (max-width: 1450px) { .topbar .tblead { width: 236px; } .topbar .tblead #connChip { width: 106px; } }
 .fstep.cur { box-shadow: 0 1px 2px color-mix(in srgb, var(--accent) 35%, transparent); }
-.fstep.cur .fn { background: color-mix(in srgb, var(--on-accent) 18%, transparent); border-color: color-mix(in srgb, var(--on-accent) 35%, transparent); }
-.fstep.cur.done .fn { background: var(--on-accent); color: var(--accent); border-color: var(--on-accent); }
+.fstep.cur .fn, .fstep.cur.done .fn { background: color-mix(in srgb, var(--on-accent) 18%, transparent); border-color: color-mix(in srgb, var(--on-accent) 35%, transparent); color: var(--on-accent); }   /* current step: same badge done or not, only the glyph changes */
 .fstep.cur .fp { color: color-mix(in srgb, var(--on-accent) 80%, transparent); }
+.fstep .ic { flex: none; }
 .fstep .fn .ic { width: 11px; height: 11px; }
 
 /* ---------- surfaces ---------- */
