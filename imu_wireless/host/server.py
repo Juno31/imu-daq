@@ -96,7 +96,10 @@ class App:
         s = load_settings()
         self.settings = {"auto_fill": s.get("auto_fill", True), "last_kind": s.get("last_kind"),
                          "last_addr": s.get("last_addr"), "auto_connect": s.get("auto_connect", True),
-                         "record_extras": s.get("record_extras", True)}
+                         "record_extras": s.get("record_extras", True), "auto_rezero": s.get("auto_rezero", True)}
+        # after an IMU restart, re-zero its heading by itself once the participant stands still in the still-hold
+        # posture (live stream, _auto_rezero_loop); state for the GUI
+        self.rezero_live = {"state": "off"}
         # GoPros on the USB cable (gopro.py, the IMU DAQ GUI's module): started before and stopped after every trial
         # (not six-face jig trials). Their settings live in settings.json "gopro" (Settings drawer).
         self.gopro = GoProRig(lambda level, text, src="gopro": self.log(level, text, src), s.get("gopro"))
@@ -123,6 +126,8 @@ class App:
         self.resets = collections.deque(maxlen=20)        # the firmware's @reset lines (newest last)
         self.counters = collections.deque(maxlen=12)      # (t, i2c A, i2c B, bridge bad, teensy link_bad) every second
         threading.Thread(target=self._pinger, daemon=True, name="ping").start()
+        if self.AUTO_REZERO_THREAD:
+            threading.Thread(target=self._auto_rezero_loop, daemon=True, name="rezero").start()
 
     def _pinger(self):
         while True:
@@ -865,6 +870,7 @@ class App:
                 "last_dump": getattr(self, "last_dump", None), "stop_pending": self.stop_pending,
                 "last_summary": self.last_summary, "data_dir": self.data_dir, "settings": self.settings,
                 "spine_cal_rev": self.spine_cal_rev, "spine_cal_stale": self.cal_stale(), "spine_cal_who": self.cal_who,
+                "rezero": self.rezero_live,
                 "extras": self.extras_on, "gopro": self.gopro.snapshot(), "emg": self.emg.snapshot(),
                 "mvc": self.mvc.snapshot(),
                 "accel": ({"acc": self.last_x["acc"], "gyr": self.last_x["gyr"]}
@@ -1037,25 +1043,108 @@ class App:
         participant's trials recorded since that restart with the same calibration, so Review shows them right."""
         import spinecal
         folder = self._folder(rel)
-        cal = dict(self.spine_cal or {})
         restarted = self.cal_stale()
         if not restarted:
             raise RuntimeError("no IMU restarted since this calibration: nothing to re-zero")
-        res = spinecal.rezero_from_recording(folder, cal, restarted)
+        res = spinecal.rezero_from_recording(folder, dict(self.spine_cal or {}), restarted)
+        return self._apply_rezero(res, rel)
+
+    def _apply_rezero(self, res, source):
+        import spinecal
+        cal = dict(self.spine_cal or {})
         now = spinecal.iso_utc(time.time())
         done = [n for n, v in res["imus"].items() if v["role"] == "re-zeroed"]
         old_align = dict(cal.get("align") or {})
         cal["align"] = res["align"]
         cal["align_when_imu"] = dict(cal.get("align_when_imu") or {}, **{n: now for n in done})
-        cal["rezero"] = list(cal.get("rezero") or []) + [{"when": now, "rel": rel, "imus": res["imus"], "ok": res["ok"],
+        cal["rezero"] = list(cal.get("rezero") or []) + [{"when": now, "rel": source, "imus": res["imus"], "ok": res["ok"],
                                                            "tilt_mismatch_deg": res["tilt_mismatch_deg"]}]
         out = self.set_spine_cal(cal)
         fixed = self._rezero_trials(cal, old_align, done)
         res["trials_fixed"] = fixed
         self.log("ok" if res["ok"] else "warn",
-                 f"heading re-zeroed for {', '.join(done)} from {rel}: " + ", ".join(f"{n} {res['imus'][n]['heading_deg']:+.1f} deg" for n in done)
+                 f"heading re-zeroed for {', '.join(done)} from {source}: " + ", ".join(f"{n} {res['imus'][n]['heading_deg']:+.1f} deg" for n in done)
                  + f"; tilt mismatch {res['tilt_mismatch_deg']:.1f} deg; {len(fixed)} trial(s) updated")
         return dict(out, result=res)
+
+    # ---------------- automatic heading re-zero (live) ----------------
+    AUTO_REZERO_THREAD = True      # tests call _auto_rezero_step themselves
+    REZERO_SETTLE_S = 2.0          # wait after a restart before using an IMU's quaternions
+    REZERO_WIN_S = 3.0             # still stand used (same as the still hold's window)
+
+    def _auto_rezero_loop(self):
+        while True:
+            time.sleep(1.0)
+            try:
+                self.rezero_live = self._auto_rezero_step()
+            except Exception as e:  # noqa: BLE001 - keep the loop alive
+                self.rezero_live = {"state": "error", "msg": str(e)}
+
+    def _auto_rezero_step(self):
+        """One check: when IMUs restarted after the calibration and nothing else runs, re-zero them from the last
+        3 s of the live stream if every IMU was still and the posture matches the still hold (tilt under 3 deg)."""
+        import numpy as np
+        import spinecal
+        if not self.settings.get("auto_rezero", True):
+            return {"state": "off"}
+        stale = self.cal_stale()
+        cal = self.spine_cal or {}
+        if not stale:
+            return {"state": "idle", "last": self.rezero_live.get("last")}
+        if not cal.get("align"):
+            return {"state": "unavailable", "stale": stale, "msg": "this calibration has no jig alignment"}
+        if not self.link.connected or (self.rec is not None and not self.rec.closed) or self.mvc.active or self.dump:
+            return {"state": "paused", "stale": stale, "msg": "waits until nothing is recording"}
+        names = [n for n in cal["q0"] if n in self.names]
+        if len(names) == len(stale) or not [n for n in names if n not in stale]:
+            return {"state": "unavailable", "stale": stale, "msg": "every IMU restarted: redo the jig alignment, still hold and forward bend"}
+        settle = max(self.imu_started.get(n, 0) for n in stale) + self.REZERO_SETTLE_S
+        with self.lock:
+            hist = list(self.board_hist)
+            rows = [r for _, r in self.frames]
+        now = time.time()
+        if now < settle + self.REZERO_WIN_S:
+            return {"state": "waiting", "stale": stale, "msg": "IMU starting"}
+        if not rows or not hist or now - hist[-1][0] > 1.0:
+            return {"state": "waiting", "stale": stale, "msg": "no live data"}
+        # board time of the newest frame <-> PC time: keep frames of the last REZERO_WIN_S, all after the settle time
+        pc_last, t_last = hist[-1][0], hist[-1][2]
+        t_min = t_last - self.REZERO_WIN_S * 1e6
+        t_settle = t_last - (pc_last - settle) * 1e6
+        idx = {n: self.names.index(n) for n in names}
+        Q = {n: [] for n in names}
+        for r in rows:
+            if r[0] < max(t_min, t_settle):
+                continue
+            for n, k in idx.items():
+                ok = r[3 + 6 * k]
+                Q[n].append(r[5 + 6 * k:9 + 6 * k] if ok else [np.nan] * 4)
+        if min(len(v) for v in Q.values()) < 20:
+            return {"state": "waiting", "stale": stale, "msg": "collecting"}
+        al = cal["align"]
+        Qa = {}
+        for n, v in Q.items():
+            q = np.asarray(v, float)
+            if n in al:
+                q = spinecal.qmul(spinecal.qconj(np.asarray(al[n], float)), q)
+            Qa[n] = q
+        means, worst = {}, 0.0
+        for n, q in Qa.items():
+            q = q[np.isfinite(q).all(axis=1)]
+            if len(q) < 0.8 * len(Qa[n]):
+                return {"state": "waiting", "stale": stale, "msg": f"{n} not running"}
+            m = spinecal.qmean(q)
+            worst = max(worst, float(np.degrees(np.linalg.norm(spinecal.rotvec(spinecal.qmul(q, spinecal.qconj(m))), axis=1)).max()))
+            means[n] = m
+        if worst > spinecal.STILL_MAX_DEG:
+            return {"state": "waiting", "stale": stale, "msg": f"moving ({worst:.1f}°): stand still in the still-hold posture"}
+        res = spinecal.rezero_headings(means, cal["q0"], al, stale)
+        if not res["ok"]:
+            return {"state": "waiting", "stale": stale, "posture_deg": res["tilt_mismatch_deg"],
+                    "msg": f"posture differs from the still hold by {res['tilt_mismatch_deg']:.1f}° (needs under {spinecal.REZERO_TILT_WARN_DEG:.0f}°): stand as in the still hold"}
+        res.update(moved_deg=round(worst, 2), window_s=[0, self.REZERO_WIN_S])
+        out = self._apply_rezero(res, "live")
+        return {"state": "done", "last": dict(out["result"], when=time.time())}
 
     def _rezero_trials(self, cal, old_align, done):
         """spine_cal.json of the active participant's trials that started after the restart of a re-zeroed IMU and carry
@@ -1417,10 +1506,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/fetch_sd":
                 return self._json(APP.fetch_sd(b.get("rel")))
             if path == "/api/settings":
-                for k in ("auto_fill", "auto_connect", "record_extras"):
+                for k in ("auto_fill", "auto_connect", "record_extras", "auto_rezero"):
                     if k in b:
                         APP.settings[k] = bool(b[k])
-                save_settings({k: APP.settings[k] for k in ("auto_fill", "auto_connect", "record_extras")})
+                save_settings({k: APP.settings[k] for k in ("auto_fill", "auto_connect", "record_extras", "auto_rezero")})
                 return self._json({"ok": True, "settings": APP.settings})
             if path == "/api/spine_cal":
                 return self._json(APP.set_spine_cal(b))

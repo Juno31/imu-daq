@@ -390,6 +390,7 @@
   $("optFill").onchange = () => tryApi("/api/settings", { auto_fill: $("optFill").checked });
   $("optAuto").onchange = () => tryApi("/api/settings", { auto_connect: $("optAuto").checked });
   $("optExtras").onchange = () => tryApi("/api/settings", { record_extras: $("optExtras").checked });
+  $("optRezero").onchange = () => tryApi("/api/settings", { auto_rezero: $("optRezero").checked });
   // ---------------- hardware reset (firmware 2.1: #L #M #P #T, bridge 'Z') ----------------
   async function hwReset(what, target, label) {
     if (what === "all" && !confirm("Reset all devices?\n\nFrees both I2C buses, then power-cycles both buses: both muxes and all IMUs " +
@@ -489,6 +490,7 @@
     $("linkTable").innerHTML = rows.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join("");
     $("linkNote").textContent = l.error && !l.connected ? l.error : "";
     $("linkNote").title = $("linkNote").textContent;
+    $("optRezero").checked = S.settings.auto_rezero !== false;
     $("optFill").checked = !!S.settings.auto_fill; $("optAuto").checked = !!S.settings.auto_connect; { const known = "record_extras" in S.settings;   // missing: the server still runs older code (restart it)
       $("optExtras").checked = known && !!S.settings.record_extras; $("optExtras").disabled = !known;
       $("optExtras").parentElement.title = known ? "" : "The server runs older code that does not know this option: close the IMU Wireless server window and open IMU Record again."; }
@@ -627,8 +629,11 @@
     // Only read the new calibration here. Re-selecting this page's participant on every revision made two open GUI pages
     // on different participants take turns forever (each select is a new revision), so the calibration flickered.
     if (S.spine_cal_rev != null && calRev !== S.spine_cal_rev) { calRev = S.spine_cal_rev; if (calRev > 1) readSpineCal(); }
+    const rz = S.rezero || {};
     if (st.length) bn.push(["warn", `${st.join(", ")} restarted after the spine calibration: its heading changed. ` +
-      "In step 3 (Calibration), re-zero the heading with a 5 s still stand before recording (sensors stay on)."]);
+      (rz.state === "waiting" || rz.state === "paused" ? `Re-zeroing automatically: have the participant stand still in the still-hold posture (${rz.msg || "waiting"}).`
+        : "In step 3 (Calibration), re-zero the heading with a 5 s still stand before recording (sensors stay on).")]);
+    renderAutoRezero(rz);
     const html = bn.map(([c, t, x]) => `<div class="banner ${c}">${esc(t)}${x ? `<button class="btn small" data-b="${esc(x)}">${esc(x)}</button>` : ""}</div>`).join("");
     if ($("banners").dataset.h !== html) {
       $("banners").innerHTML = html; $("banners").dataset.h = html;
@@ -1470,8 +1475,8 @@
     renderCalRec();
     $("calStale").classList.toggle("hidden", !stale);
     if (stale) $("calStaleMsg").innerHTML = `<b>${esc(CAL_STALE.join(", "))} restarted after this calibration</b>: its heading changed, so ` +
-      `the spine view is wrong. Keep the sensors on and <b>re-zero the heading</b>: the participant stands still in the still-hold ` +
-      `posture for 5 s (the still hold, forward bend and mounting are kept). ` +
+      `the spine view is wrong. Keep the sensors on and have the participant <b>stand still in the still-hold posture</b>: the heading ` +
+      `is re-zeroed by itself after 3 s (or press the button for a 5 s recording; the still hold, forward bend and mounting are kept). ` +
       (c.align ? "" : "This calibration has no jig alignment, so re-zeroing is not possible: ") +
       `Or capture the jig alignment again (3a) and redo the still hold and forward bend.`;
     const rz = Object.entries(c.align_when_imu || {}).map(([n, t]) => `${n} ${new Date(t).toLocaleTimeString()}`).join(", ");
@@ -1562,7 +1567,25 @@
     if (j.failed) { toast(j.failed, true); out.innerHTML = `<span class="warn">${esc(rel.split("/").pop())} was saved but not used: ${esc(j.failed)}</span>`; return; }
     CAL = j.cal; CAL_STALE = j.stale || []; renderCal();
     if (fr.contentWindow && fr.dataset.on === "1") fr.contentWindow.postMessage({ type: "spinecal", cal: CAL }, location.origin);
-    const r = j.result, lvl = (v) => (v < 3 ? "good" : "warn");
+    showRezero(j.result);
+  }
+  // automatic re-zero (server: _auto_rezero_loop): live status in the restart note, the result once it is done
+  let rezeroSeen = null;
+  function renderAutoRezero(rz) {
+    const el = $("rezeroLive");
+    const txt = rz.state === "waiting" || rz.state === "paused" ? `Automatic re-zero: ${rz.msg || "waiting"}.`
+      : rz.state === "unavailable" ? `Automatic re-zero not possible: ${rz.msg}.` : rz.state === "off" ? "Automatic re-zero is off." : "";
+    if (el.textContent !== txt) el.textContent = txt;
+    const last = rz.last;
+    if (rz.state === "done" && last && last.when !== rezeroSeen) {
+      const first = rezeroSeen === null && !CAL_STALE.length;    // page just opened: show, no toast
+      rezeroSeen = last.when;
+      showRezero(last);
+      if (!first) toast(`Heading re-zeroed automatically: ${Object.entries(last.imus).filter(([, v]) => v.role === "re-zeroed").map(([n, v]) => `${n} ${v.heading_deg >= 0 ? "+" : ""}${v.heading_deg.toFixed(1)}°`).join(", ")}`);
+    }
+  }
+  function showRezero(r) {
+    const out = $("rezeroRes"), lvl = (v) => (v < 3 ? "good" : "warn");
     const rows = Object.entries(r.imus).map(([n, v]) => `<tr><td><b>${esc(n)}</b></td>` +
       (v.role === "re-zeroed" ? `<td class="mono">re-zeroed ${v.heading_deg >= 0 ? "+" : ""}${v.heading_deg.toFixed(1)}°</td>`
         : `<td class="mono ${lvl(Math.abs(v.heading_deg))}" title="IMUs that did not restart should agree with each other (under 3°)">kept · ${v.heading_deg.toFixed(1)}°</td>`) +

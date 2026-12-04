@@ -339,6 +339,7 @@
         <h2><span class="subn">b</span> Still hold <span class="hint">&nbsp;IMUs on the participant</span><span class="pill" id="calPill">NOT DONE</span></h2>
         <div class="calstale hidden" id="calStale">
           <div id="calStaleMsg"></div>
+          <div id="rezeroLive" class="mono"></div>
           <div class="calrow">
             <button class="btn calbtn" id="btnRezero" title="The participant stands still in the still-hold posture for 5 s, sensors stay on: only the restarted IMUs' headings are reset"><i class="ic ic-rec" aria-hidden="true"></i>Re-zero heading (5 s still stand)</button>
           </div>
@@ -605,6 +606,7 @@
     <h2>IMU recording <span class="hint" id="imuHint"></span></h2>
     <label class="switch" title="Adds ax ay az (m/s&#178;) and gx gy gz (rad/s) per IMU to imu.csv and the SD copy. Jig trials always record them. 50 Hz with firmware 2.2; summary.json rates_hz shows the rates each IMU reached."><input type="checkbox" id="optExtras"><span></span> Record accelerometer + gyroscope in every trial</label>
     <label class="switch"><input type="checkbox" id="optFill"><span></span> Fill missing frames from the SD copy after Stop</label>
+    <label class="switch" title="After an IMU restart, reset its heading by itself as soon as the participant stands still in the still-hold posture (tilt within 3° of the still hold)"><input type="checkbox" id="optRezero"><span></span> Re-zero a restarted IMU's heading automatically</label>
     <label class="switch"><input type="checkbox" id="optAuto"><span></span> Reconnect to the last board when the server starts</label>
     <dl class="stats" id="imuStats">
       <div><dt>Frames</dt><dd id="imuRate">—</dd></div>

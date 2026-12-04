@@ -194,3 +194,97 @@ class TestRezeroServer(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAutoRezero(unittest.TestCase):
+    """Automatic re-zero from the live stream (server.App._auto_rezero_step). Criteria set before the code:
+      A1 restarted IMU, participant still in the still-hold posture (facing another way) -> applied in one check,
+         error < 0.01 deg, restart flag cleared
+      A2 participant moving (a 6 deg sway) -> not applied ("moving")
+      A3 still, but 5 deg forward tilt at the restarted sensor -> not applied ("posture differs")
+      A4 recording running -> paused; setting off -> off; every IMU restarted -> unavailable
+      A5 inside the 2 s after the restart -> not applied
+    """
+
+    def setUp(self):
+        server.App.AUTO_REZERO_THREAD = False
+        self.tmp = tempfile.mkdtemp()
+        self.app = server.App(os.path.join(self.tmp, "data"))
+        self.app.link.connected = True
+        self.S = Scene()
+        app, S = self.app, self.S
+        app.names = list(NAMES)
+        app.select_cal({"date": "261204", "subject": "P02"})
+        q0 = S.aligned(S.raw(S.true(30)))
+        t_cal = time.time() - 600
+        app.set_spine_cal({"q0": {n: list(q0[n]) for n in NAMES}, "B": [1, 0, 0, 0], "map": {n: n for n in NAMES},
+                           "align": {n: list(S.off[n]) for n in NAMES}, "when": sc.iso_utc(t_cal), "align_when": sc.iso_utc(t_cal)})
+
+    def tearDown(self):
+        server.App.AUTO_REZERO_THREAD = True
+        self.app.link.connected = False
+        self.app.shutdown()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def feed(self, poses, restart, t_restart_ago=60.0, secs=4.0, hz=100):
+        """Live frames for the last `secs` seconds: poses(i) -> {imu: true orientation}."""
+        app = self.app
+        app.frames.clear(); app.board_hist.clear()
+        now, n = time.time(), int(secs * hz)
+        for i in range(n):
+            pc = now - secs + i / hz
+            t = int(1e9 + i * 1e6 / hz)
+            qr = self.S.raw(poses(i), restart)
+            row = [t, "F", i]
+            for nm in NAMES:
+                row += [1, 1] + [float(v) for v in qr[nm]]
+            app.frames.append((i, row))
+            app.board_hist.append((pc, i, t))
+        for nm in restart:
+            app.imu_started[nm] = now - t_restart_ago
+
+    def test_a1_applied(self):
+        restart = {"T12": 120.0}
+        self.feed(lambda i: self.S.true(95), restart)
+        st = self.app._auto_rezero_step()
+        self.assertEqual(st["state"], "done", st)
+        self.assertEqual(self.app.cal_stale(), [])
+        al = self.app.spine_cal["align"]
+        later = self.S.true(-20, {"T12": ax("x", 30)})
+        got = {n: sc.qmul(sc.qconj(np.asarray(al[n], float)), q) for n, q in self.S.raw(later, restart).items()}
+        want = self.S.aligned(self.S.raw(later))
+        err = max(ang(want[n], got[n]) for n in NAMES)
+        self.assertLess(err, 0.01)
+        print(f"A1 auto re-zero applied: error {err:.2e} deg, heading {st['last']['imus']['T12']['heading_deg']} deg")
+
+    def test_a2_moving(self):
+        self.feed(lambda i: self.S.true(95 + 6 * np.sin(i / 40)), {"T12": 120.0})
+        st = self.app._auto_rezero_step()
+        self.assertEqual(st["state"], "waiting"); self.assertIn("moving", st["msg"])
+        self.assertEqual(self.app.cal_stale(), ["T12"])
+        print("A2", st["msg"])
+
+    def test_a3_posture(self):
+        self.feed(lambda i: self.S.true(95, {"T12": ax("x", 5)}), {"T12": 120.0})
+        st = self.app._auto_rezero_step()
+        self.assertEqual(st["state"], "waiting"); self.assertIn("posture differs", st["msg"])
+        print("A3", st["msg"])
+
+    def test_a4_gates(self):
+        self.feed(lambda i: self.S.true(95), {"T12": 120.0})
+        self.app.settings["auto_rezero"] = False
+        self.assertEqual(self.app._auto_rezero_step()["state"], "off")
+        self.app.settings["auto_rezero"] = True
+        self.app.rec = type("R", (), {"closed": False})()
+        self.assertEqual(self.app._auto_rezero_step()["state"], "paused")
+        self.app.rec = None
+        self.feed(lambda i: self.S.true(95), {n: 50.0 for n in NAMES})
+        self.assertEqual(self.app._auto_rezero_step()["state"], "unavailable")
+        print("A4 off / paused / unavailable as expected")
+
+    def test_a5_settle(self):
+        self.feed(lambda i: self.S.true(95), {"T12": 120.0}, t_restart_ago=1.0)
+        st = self.app._auto_rezero_step()
+        self.assertEqual(st["state"], "waiting")
+        self.assertEqual(self.app.cal_stale(), ["T12"])
+        print("A5", st["msg"])
