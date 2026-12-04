@@ -487,6 +487,92 @@
     t.querySelector("b").textContent = big;
     t.querySelector(".sd").textContent = small;
   }
+  // ---------------- top bar: IMU / EMG configuration summary ----------------
+  function topPop(which, open) {
+    for (const [k, chip, pop] of [["imu", "rateChip", "imuPop"], ["emg", "emgChip", "emgPop"]]) {
+      const o = k === which ? (open ?? $(pop).classList.contains("hidden")) : false;
+      $(pop).classList.toggle("hidden", !o);
+      $(chip).setAttribute("aria-expanded", o ? "true" : "false");
+    }
+    renderTopSummary();
+  }
+  $("rateChip").onclick = (e) => { e.stopPropagation(); topPop("imu"); };
+  $("emgChip").onclick = (e) => { e.stopPropagation(); topPop("emg"); };
+  document.addEventListener("click", (e) => {
+    if (e.target.closest("[data-open-settings]")) { topPop(null); openDrawer(true); return; }
+    if (e.target.closest("[data-close-pop]") || !e.target.closest(".tbsum")) topPop(null);
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") topPop(null); });
+  const setHtml = (id, h) => { const el = $(id); if (el.dataset.h !== h) { el.dataset.h = h; el.innerHTML = h; } };
+  const setChip = (id, t, cls) => { const el = $(id); if (el.textContent !== t) el.textContent = t; el.className = "chip mono " + (cls || ""); };
+  function renderTopSummary() {
+    if (!S) return;
+    const l = S.link || {}, conn = !!l.connected, E = S.expected_hz || 100, inf = S.info || {}, pods = S.pods || [];
+    // IMU: sensors sending / expected · frames per second · link
+    const okN = pods.filter((p) => p.ok).length, n = pods.length;
+    const via = l.kind === "usb" ? "USB" : "WiFi";
+    let cls = "";
+    if (!conn) cls = l.want ? "bad" : "";
+    else if (n && okN < n) cls = "bad";
+    else cls = S.rate_hz > 0.9 * E ? "good" : S.rate_hz > 0.5 * E ? "warn" : "bad";
+    setChip("rateChip", conn ? `IMU ${n ? `${okN}/${n}` : "?"} · ${S.rate_hz.toFixed(0)} Hz · ${via}` : (l.want ? "IMU no link" : "IMU —"), cls);
+    if (!$("imuPop").classList.contains("hidden")) {
+      const us = +inf.extras_us, every = !!(S.settings && S.settings.record_extras);
+      const br = S.bridge;
+      const rows = [
+        ["Link", !conn ? (l.want ? `no link · retrying ${l.want[1]}` : "not connected") : l.kind === "usb" ? `USB · ${l.addr || ""}`
+          : `WiFi · ${br ? `${br.name} · ${br.mode === "ap" ? "own network" : br.ssid || ""}${+br.rssi ? ` · ${br.rssi} dBm` : ""}` : l.addr || ""}`],
+        ["Frames", conn ? `${S.rate_hz.toFixed(1)} / ${E.toFixed(0)} Hz at the PC` : "—"],
+        ["Quaternions", "game rotation vector, every frame"],
+        ["Accel + gyro", us ? `${(1e6 / us).toFixed(0)} Hz · ${S.extras ? "streaming" : every ? "on in trials" : "jig trials only"}`
+          : every ? "on in trials" : "jig trials only"],
+        ["Firmware", inf.fw ? `${inf.fw} ${inf.ver || ""}` : "—"],
+      ];
+      const sens = pods.length ? `<table class="kvt mono"><tr><th>IMU</th><th>State</th><th>Rate</th></tr>` + pods.map((p) => {
+        const good = p.ok && (p.hz == null || p.hz > 0.9 * E);
+        return `<tr><td>${esc(p.name)}</td><td class="${good ? "good" : p.ok ? "warn" : "bad"}">${p.ok ? "sending" : "not OK"}</td>` +
+          `<td>${p.hz != null ? p.hz.toFixed(0) + " Hz" : "—"}</td></tr>`;
+      }).join("") + "</table>" : `<p class="cap">No IMU report yet.</p>`;
+      setHtml("imuPop", `<div class="rstmenu-h"><b>IMU set</b><span class="pill ${cls}">${esc($("rateChip").textContent)}</span><span class="spacer"></span>` +
+        `<a href="#connect" data-close-pop>Connection check ›</a></div>` +
+        `<table class="kvt">${rows.map(([k, v]) => `<tr><th>${k}</th><td class="mono">${esc(v)}</td></tr>`).join("")}</table>` +
+        `<h4>Sensors</h4>${sens}`);
+    }
+    // EMG: active / paired sensors · EMG rate · IMU (accelerometer / gyroscope) of the Trigno sensors on / off
+    const m = S.emg;
+    if (!m) { setChip("emgChip", "EMG —", ""); return; }
+    const c = m.cfg || {}, paired = (m.sensors || []).filter((x) => x.paired), act = paired.filter((x) => x.active);
+    const imuOn = paired.filter((x) => +x.aux_channels > 0).length, r = m.rates || {};
+    const imuTxt = !paired.length ? "" : imuOn === paired.length ? "IMU on" : imuOn ? `IMU ${imuOn}/${paired.length}` : "IMU off";
+    let et, ec;
+    if (!c.enabled && !m.connected && !m.busy) { et = "EMG off"; ec = ""; }
+    else if (m.busy) { et = m.busy_text ? "EMG starting utility…" : "EMG connecting…"; ec = "warn"; }
+    else if (!m.connected) { et = "EMG not connected"; ec = "bad"; }
+    else if (!paired.length) { et = "EMG no sensors"; ec = "bad"; }
+    else {
+      et = `${m.streaming ? "REC · " : ""}EMG ${act.length}/${paired.length} · ${r.emg_hz ? (+r.emg_hz).toFixed(0) : "?"} Hz` + (imuTxt ? ` · ${imuTxt}` : "");
+      ec = !act.length ? "bad" : act.length < paired.length ? "warn" : "good";
+    }
+    setChip("emgChip", et, ec);
+    if (!$("emgPop").classList.contains("hidden")) {
+      const names = c.names || {}, modes = new Map((m.avanti_modes || []).map(([k, t]) => [String(k), t]));
+      const rows = [
+        ["Record EMG", c.enabled ? (c.require ? "on · required" : "on") : "off"],
+        ["Trigno SDK", m.connected ? `${c.host || "127.0.0.1"} · ${m.version || ""}` : m.error || "not connected"],
+        ["Base", m.connected ? [m.base.serial, m.base.firmware].filter(Boolean).join(" · ") : "—"],
+        ["EMG rate", m.connected ? `${r.emg_hz ?? "?"} Hz EMG · ${r.aux_hz ?? "?"} Hz AUX · ${c.rate_mode === "native" ? "sensors' own rate" : "fixed, resampled"}` : "—"],
+        ["Files", `${c.file_name || "emg"}.csv${c.save_aux !== false ? " + _aux" : ""}${c.save_timing !== false ? " + _timing" : ""} · ${c.columns === "all" ? "all 16 slots" : "active sensors"}`],
+      ];
+      const sens = paired.length ? `<table class="kvt mono"><tr><th>Sensor</th><th>Mode</th><th>Native rates</th><th>State</th></tr>` + paired.map((x) =>
+        `<tr><td>${x.slot} · ${esc(names[x.slot] || `S${x.slot}`)}</td><td>${esc(x.mode ?? "")}${modes.has(String(x.mode)) ? ` · ${esc(modes.get(String(x.mode)))}` : ""}</td>` +
+        `<td>${esc(emgRates(x)) || "—"}</td><td class="${x.active ? "good" : "bad"}">${x.active ? "active" : "not active"}</td></tr>`).join("") + "</table>"
+        : `<p class="cap">${m.connected ? "No sensor paired." : "Connect to list the sensors."}</p>`;
+      setHtml("emgPop", `<div class="rstmenu-h"><b>Delsys EMG</b><span class="pill ${ec}">${esc(et)}</span><span class="spacer"></span>` +
+        `<button class="btn small ghost" type="button" data-open-settings>Settings ›</button></div>` +
+        `<table class="kvt">${rows.map(([k, v]) => `<tr><th>${k}</th><td class="mono">${esc(v)}</td></tr>`).join("")}</table>` +
+        `<h4>Sensors</h4>${sens}`);
+    }
+  }
   function renderStatus() {
     const l = S.link || {}, conn = !!l.connected, br = S.bridge, b = S.board || {}, E = S.expected_hz || 100;
     $("connDot").className = "dot " + (conn ? (S.rate_hz > 0.9 * E ? "on" : "wait") : l.want ? "wait" : "");
@@ -495,8 +581,7 @@
     const r = br ? +br.rssi : 0;
     $("rssiChip").classList.toggle("hidden", !(conn && r));
     if (r) { $("rssiChip").textContent = `WiFi ${r} dBm`; $("rssiChip").className = "chip mono " + (r > -65 ? "good" : r > -78 ? "warn" : "bad"); }
-    $("rateChip").textContent = `${S.rate_hz.toFixed(0)} Hz`;
-    $("rateChip").className = "chip mono " + (!conn ? "" : S.rate_hz > 0.9 * E ? "good" : S.rate_hz > 0.5 * E ? "warn" : "bad");
+    renderTopSummary();
     if (!conn) tile("stWifi", l.want ? "bad" : "", l.want ? "No link" : "Not connected", l.want ? `retrying ${l.want[1]}` : "step 1 · Connect");
     else if (l.kind === "usb") tile("stWifi", "ok", "USB", l.addr);
     else tile("stWifi", r && r <= -75 ? "warn" : "ok", r ? `${r} dBm` : "OK", br ? `${br.name} · ${br.mode === "ap" ? "own network" : br.ssid}` : l.addr);

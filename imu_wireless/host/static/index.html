@@ -23,7 +23,16 @@
   <nav class="flownav" id="flowNav" aria-label="Experiment steps"></nav>
   <div class="spacer"></div>
   <div class="chip mono hidden" id="rssiChip" title="WiFi signal at the bridge"></div>
-  <div class="chip mono" id="rateChip" title="Frames per second arriving at the PC">— Hz</div>
+  <div class="tbsum">
+    <button class="chip mono" id="rateChip" type="button" aria-haspopup="true" aria-expanded="false"
+      title="IMU set: sensors sending / expected, frames per second at the PC, link (click for details)">IMU —</button>
+    <div class="rstmenu tbpop card hidden" id="imuPop" role="dialog" aria-label="IMU configuration"></div>
+  </div>
+  <div class="tbsum">
+    <button class="chip mono" id="emgChip" type="button" aria-haspopup="true" aria-expanded="false"
+      title="Delsys EMG: active / paired sensors, EMG rate, sensor IMU on / off (click for details)">EMG off</button>
+    <div class="rstmenu tbpop card hidden" id="emgPop" role="dialog" aria-label="EMG configuration"></div>
+  </div>
   <div class="rstnav">
     <button class="btn small ghost" id="btnRst" type="button" aria-haspopup="true" aria-expanded="false"
       title="Hardware reset: IMUs, I2C buses, muxes, bus power, Teensy, bridge (from any step)" aria-label="Hardware reset"><i class="ic ic-reset" aria-hidden="true"></i>Reset</button>
