@@ -96,7 +96,7 @@ most drastic. Wiring: second drawing in `hardware/wiring.html`.
   Refused while recording. Tested on the hardware: every IMU and both muxes, 3 times each, all freed (3-8 clocks).
 - **While recording** (or sending an SD file) the firmware refuses a reset unless forced (`#!Pa`); the GUI asks first.
 - Every reset is answered with `@reset what=… target=… event=… by=user|auto|boot`, listed in the card and the event log.
-- A reset restarts the IMU's game rotation vector (a new heading): capture the **jig alignment** again after one.
+- A reset restarts the IMU's game rotation vector (a new heading; tilt stays referenced to gravity). With the sensors still on the participant, **Calibration → Re-zero heading** fixes it: a 5 s still stand in the still-hold posture (`<subject>_calrezero_trialNN`) gives each restarted IMU a new heading offset against the IMUs that did not restart; the still hold, forward bend and mounting are kept, and trials recorded since the restart get the new offset in their `spine_cal.json` (old one kept as `align_before_rezero`). It shows the tilt left between the stand and the still hold (under 3° is good). Limits: at least one IMU must not have restarted, the calibration must have a jig alignment, and a twist between sensors that differs from the still hold goes into the heading degree for degree. Otherwise capture the **jig alignment** again and redo the still hold and forward bend.
 
 **XIAO ESP32-S3:** Boards Manager **esp32 by Espressif** (tested 3.3.5), board *XIAO_ESP32S3*, *USB CDC On Boot: Enabled*.
 

@@ -981,7 +981,8 @@ class App:
         if not times:
             return []
         t0 = min(times)
-        return [n for n in c["q0"] if self.imu_started.get(n, 0) > t0 + 2]
+        per = c.get("align_when_imu") or {}            # heading re-zeroed later for these IMUs (cal_from_recording "rezero")
+        return [n for n in c["q0"] if self.imu_started.get(n, 0) > max([t0] + [t for t in [ts(per.get(n))] if t]) + 2]
 
     def set_spine_cal(self, body):
         old = self.spine_cal or {}
@@ -1001,8 +1002,10 @@ class App:
         """Still hold (kind "still", from a Static trial) or body axes ("bend", from a flexion trial) taken from a
         saved recording of the active participant, with the participant's jig alignment."""
         import spinecal
-        if kind not in ("still", "bend"):
-            raise ValueError("kind must be still or bend")
+        if kind not in ("still", "bend", "rezero"):
+            raise ValueError("kind must be still, bend or rezero")
+        if kind == "rezero":
+            return self.rezero_heading(rel)
         folder = self._folder(rel)
         cal = dict(self.spine_cal or {})
         names = [n for n in (cal.get("map") or {}).values() if n] or self.names
@@ -1027,6 +1030,70 @@ class App:
             out = self.set_spine_cal(cal)
             self.log("ok", f"body axes from {rel}: peak bend {res['peak_deg']:.0f} deg")
         return dict(out, result=res)
+
+    def rezero_heading(self, rel):
+        """After IMU restarts: new heading offsets for the restarted IMUs from a short still stand (saved recording rel),
+        keeping the still hold, forward bend and mounting. Also puts the new offsets into the spine_cal.json of this
+        participant's trials recorded since that restart with the same calibration, so Review shows them right."""
+        import spinecal
+        folder = self._folder(rel)
+        cal = dict(self.spine_cal or {})
+        restarted = self.cal_stale()
+        if not restarted:
+            raise RuntimeError("no IMU restarted since this calibration: nothing to re-zero")
+        res = spinecal.rezero_from_recording(folder, cal, restarted)
+        now = spinecal.iso_utc(time.time())
+        done = [n for n, v in res["imus"].items() if v["role"] == "re-zeroed"]
+        old_align = dict(cal.get("align") or {})
+        cal["align"] = res["align"]
+        cal["align_when_imu"] = dict(cal.get("align_when_imu") or {}, **{n: now for n in done})
+        cal["rezero"] = list(cal.get("rezero") or []) + [{"when": now, "rel": rel, "imus": res["imus"], "ok": res["ok"],
+                                                           "tilt_mismatch_deg": res["tilt_mismatch_deg"]}]
+        out = self.set_spine_cal(cal)
+        fixed = self._rezero_trials(cal, old_align, done)
+        res["trials_fixed"] = fixed
+        self.log("ok" if res["ok"] else "warn",
+                 f"heading re-zeroed for {', '.join(done)} from {rel}: " + ", ".join(f"{n} {res['imus'][n]['heading_deg']:+.1f} deg" for n in done)
+                 + f"; tilt mismatch {res['tilt_mismatch_deg']:.1f} deg; {len(fixed)} trial(s) updated")
+        return dict(out, result=res)
+
+    def _rezero_trials(self, cal, old_align, done):
+        """spine_cal.json of the active participant's trials that started after the restart of a re-zeroed IMU and carry
+        the same calibration (q0) with that IMU's old offset: give them the new offset (old kept as align_before_rezero)."""
+        d = recorder.subject_dir(self.data_dir, self.cal_who.get("date"), self.cal_who.get("subject"))
+        fixed = []
+        for root, _dirs, files in os.walk(d):
+            if "spine_cal.json" not in files or root == d:
+                continue
+            p = os.path.join(root, "spine_cal.json")
+            sc = recorder.read_json(p) or {}
+            if not same_q0(sc.get("q0"), cal.get("q0")):
+                continue
+            t0 = self._trial_t0(root)
+            al = dict(sc.get("align") or {})
+            ns = [n for n in done if t0 is not None and t0 > self.imu_started.get(n, 0)
+                  and al.get(n) is not None and old_align.get(n) is not None
+                  and max(abs(a - b) for a, b in zip(al[n], old_align[n])) < 1e-6]
+            if not ns:
+                continue
+            sc["align_before_rezero"] = dict(sc.get("align_before_rezero") or {}, **{n: al[n] for n in ns})
+            al.update({n: cal["align"][n] for n in ns})
+            sc["align"] = al
+            sc["align_when_imu"] = dict(sc.get("align_when_imu") or {}, **{n: cal["align_when_imu"][n] for n in ns})
+            recorder.write_json(p, sc)
+            fixed.append(os.path.relpath(root, self.data_dir).replace(os.sep, "/"))
+        return sorted(fixed)
+
+    @staticmethod
+    def _trial_t0(folder):
+        """PC time of a trial's first frame (imu.csv pc_time_s), or None."""
+        try:
+            with open(os.path.join(folder, "imu.csv"), newline="") as f:
+                head = f.readline().strip().split(",")
+                row = f.readline().strip().split(",")
+            return float(row[head.index("pc_time_s")])
+        except (OSError, ValueError, IndexError):
+            return None
 
     def shutdown(self):
         if self.rec and not self.rec.closed:

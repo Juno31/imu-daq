@@ -1,0 +1,196 @@
+"""Heading re-zero after an IMU restart (spinecal.rezero_headings / rezero_from_recording, server.App.rezero_heading).
+
+Synthetic, yaw-scrambled restarts. Criteria set before the code:
+  Z1 restarted IMU (also the jig reference, also two at once), participant facing another way: the corrected offset
+     gives back the pre-restart aligned orientation within 0.01 deg, for any later posture.
+  Z2 jig offsets with a 2 deg tilt error: still within 0.01 deg.
+  Z3 posture differs from the still hold by a 5 deg twist at the restarted sensor: heading off by 5 deg (degree for
+     degree, the documented caveat); by a 5 deg forward tilt: heading still right, tilt mismatch ~5 deg and ok=False.
+  Z4 0.5 deg noise on every IMU: heading error < 1.5 deg.
+  Z5 refused when every IMU restarted, or when the calibration has no jig alignment.
+  Z6 server: re-zero from a saved recording clears the restart flag only for the re-zeroed IMU, and rewrites the
+     spine_cal.json of trials started after the restart (not earlier ones).
+"""
+import csv
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+
+import numpy as np
+
+HOST = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, HOST)
+
+import recorder  # noqa: E402
+import server  # noqa: E402
+import spinecal as sc  # noqa: E402
+
+NAMES = ["T1", "T7", "T12", "L3", "L5", "S2"]
+rng = np.random.default_rng(3)
+
+
+def ax(axis, deg):
+    h = np.radians(deg) / 2
+    v = np.zeros(4); v[0] = np.cos(h); v["xyz".index(axis) + 1] = np.sin(h)
+    return v
+
+
+def rand_q():
+    q = rng.normal(size=4)
+    return q / np.linalg.norm(q)
+
+
+def chain(*qs):
+    out = np.array([1.0, 0, 0, 0])
+    for q in qs:
+        out = sc.qmul(out, q)
+    return out
+
+
+def ang(a, b):
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    d = sc.qmul(sc.qconj(a / np.linalg.norm(a)), b / np.linalg.norm(b))
+    return np.degrees(2 * np.arccos(min(1.0, abs(d[0]))))
+
+
+class Scene:
+    """Truth in one common world: q_true[n] = Rz(body) * posture[n] * mount[n]. IMU n reports
+    q_raw = W[n] * q_true with its own world W[n] (a heading; plus a small tilt error in the jig offset if asked)."""
+
+    def __init__(self, jig_tilt_deg=0.0):
+        self.mount = {n: rand_q() for n in NAMES}
+        self.W = {n: ax("z", rng.uniform(-180, 180)) for n in NAMES}
+        self.incl = dict(zip(NAMES, [20, 0, -25, -10, 5, 20]))
+        # stored jig offsets: W relative to the reference (T1), with an optional tilt error
+        self.off = {n: chain(self.W[n], sc.qconj(self.W["T1"]), ax("x", jig_tilt_deg if n != "T1" else 0)) for n in NAMES}
+
+    def true(self, body_yaw, extra=None):
+        extra = extra or {}
+        return {n: chain(ax("z", body_yaw), extra.get(n, [1, 0, 0, 0]), ax("x", self.incl[n]), self.mount[n]) for n in NAMES}
+
+    def raw(self, qt, restart=None):
+        restart = restart or {}
+        return {n: chain(ax("z", restart.get(n, 0.0)), self.off[n], self.W["T1"], qt[n]) for n in NAMES}
+
+    def aligned(self, qr, off=None):
+        off = off or self.off
+        return {n: sc.qmul(sc.qconj(np.asarray(off[n], float)), qr[n]) for n in NAMES}
+
+
+class TestRezeroMaths(unittest.TestCase):
+    def run_case(self, restart, jig_tilt=0.0, extra=None, noise=0.0):
+        S = Scene(jig_tilt)
+        q0 = S.aligned(S.raw(S.true(30)))                                  # still hold, facing 30 deg
+        stand = S.aligned(S.raw(S.true(105, extra), restart))              # re-zero stand: facing 105 deg, restarted IMUs
+        if noise:
+            stand = {n: sc.qmul(q, chain(ax("x", rng.normal(0, noise)), ax("y", rng.normal(0, noise)), ax("z", rng.normal(0, noise))))
+                     for n, q in stand.items()}
+        res = sc.rezero_headings(stand, q0, S.off, list(restart))
+        # a later movement: aligned with the new offsets vs the truth without any restart
+        later = S.true(-40, {"T1": ax("x", 35), "L3": ax("y", -12), "T12": ax("z", 20)})
+        want = S.aligned(S.raw(later))
+        got = S.aligned(S.raw(later, restart), res["align"])
+        return res, max(ang(want[n], got[n]) for n in NAMES)
+
+    def test_z1_restart_recovered(self):
+        for restart in ({"T1": 137.0}, {"T7": -170.0}, {"L3": 3.0}, {"T1": 64.0, "L3": -99.0}):
+            res, err = self.run_case(restart)
+            self.assertLess(err, 0.01, (restart, err))
+            self.assertTrue(res["ok"], res)
+            print(f"Z1 restart {restart}: max error {err:.2e} deg, tilt mismatch {res['tilt_mismatch_deg']} deg")
+
+    def test_z2_tilted_jig_offsets(self):
+        res, err = self.run_case({"T12": 80.0}, jig_tilt=2.0)
+        self.assertLess(err, 0.01)
+        print(f"Z2 2 deg jig tilt: max error {err:.2e} deg")
+
+    def test_z3_posture_mismatch(self):
+        res, err = self.run_case({"T7": 50.0}, extra={"T7": ax("z", 5)})
+        self.assertAlmostEqual(err, 5.0, delta=0.1)
+        print(f"Z3 5 deg twist at T7: error {err:.2f} deg (expected 5), tilt mismatch {res['tilt_mismatch_deg']} deg")
+        res, err = self.run_case({"T7": 50.0}, extra={"T7": ax("x", 5)})
+        self.assertLess(err, 0.5)
+        self.assertAlmostEqual(res["tilt_mismatch_deg"], 5.0, delta=0.1)
+        self.assertFalse(res["ok"])
+        print(f"Z3 5 deg forward tilt at T7: error {err:.2f} deg, tilt mismatch {res['tilt_mismatch_deg']} deg, ok={res['ok']}")
+
+    def test_z4_noise(self):
+        errs = [self.run_case({"T1": 120.0}, noise=0.5)[1] for _ in range(20)]
+        self.assertLess(max(errs), 1.5)
+        print(f"Z4 0.5 deg noise: heading error mean {np.mean(errs):.2f}, max {max(errs):.2f} deg")
+
+    def test_z5_refusals(self):
+        S = Scene()
+        q0 = S.aligned(S.raw(S.true(0)))
+        with self.assertRaises(RuntimeError):
+            sc.rezero_headings(q0, q0, S.off, NAMES)
+        with self.assertRaises(RuntimeError):
+            sc.rezero_from_recording("/nonexistent", {"q0": q0, "align": None}, ["T1"])
+
+
+def write_trial(folder, rows_q, t_start):
+    os.makedirs(folder, exist_ok=True)
+    head = ["frame", "t_us", "pc_time_s"] + [f"{n}_{c}" for n in NAMES for c in ("ok", "fresh", "w", "x", "y", "z")]
+    with open(os.path.join(folder, "imu.csv"), "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(head)
+        for i, q in enumerate(rows_q):
+            w.writerow([i, i * 10000, f"{t_start + i * 0.01:.4f}"] + [v for n in NAMES for v in [1, 1, *[f"{x:.7f}" for x in q[n]]]])
+
+
+class TestRezeroServer(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.app = server.App(os.path.join(self.tmp, "data"))
+
+    def tearDown(self):
+        self.app.shutdown()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_z6_server_flow(self):
+        app, S = self.app, Scene()
+        app.select_cal({"date": "261204", "subject": "P01"})
+        q0 = S.aligned(S.raw(S.true(30)))
+        t_cal = time.time() - 600
+        cal = {"q0": {n: list(q0[n]) for n in NAMES}, "B": [1, 0, 0, 0], "map": {n: n for n in NAMES},
+               "align": {n: list(S.off[n]) for n in NAMES}, "when": sc.iso_utc(t_cal), "align_when": sc.iso_utc(t_cal - 10)}
+        app.set_spine_cal(cal)
+        d = recorder.subject_dir(app.data_dir, "261204", "P01")
+        before = os.path.join(d, "P01_lifting_trial01")              # recorded before the restart: must stay as it is
+        write_trial(before, [S.raw(S.true(10))] * 50, t_cal + 60)
+        recorder.write_json(os.path.join(before, "spine_cal.json"), cal)
+        t_restart = time.time() - 300
+        app.imu_started.update({"T1": t_restart, "L5": t_restart})  # two IMUs restarted
+        self.assertEqual(sorted(app.cal_stale()), ["L5", "T1"])
+        restart = {"T1": 137.0, "L5": -45.0}
+        after = os.path.join(d, "P01_lifting_trial02")               # recorded after the restart, before the re-zero
+        write_trial(after, [S.raw(S.true(10), restart)] * 50, t_restart + 60)
+        recorder.write_json(os.path.join(after, "spine_cal.json"), cal)
+        stand = os.path.join(d, "P01_calrezero_trial01")
+        write_trial(stand, [S.raw(S.true(80), restart)] * 500, t_restart + 120)
+        out = app.cal_from_recording("rezero", os.path.relpath(stand, app.data_dir))
+        res = out["result"]
+        self.assertEqual(app.cal_stale(), [])
+        self.assertTrue(res["ok"], res)
+        fixed = res["trials_fixed"]
+        self.assertIn("261204/P01/P01_lifting_trial02", fixed)
+        self.assertNotIn("261204/P01/P01_lifting_trial01", fixed)
+        self.assertEqual(recorder.read_json(os.path.join(before, "spine_cal.json"))["align"], cal["align"])
+        tr = recorder.read_json(os.path.join(after, "spine_cal.json"))
+        qa = {n: sc.qmul(sc.qconj(np.asarray(tr["align"][n], float)), S.raw(S.true(10), restart)[n]) for n in NAMES}
+        want = S.aligned(S.raw(S.true(10)))
+        err = max(ang(want[n], qa[n]) for n in NAMES)
+        self.assertLess(err, 0.01)
+        self.assertIn("T1", tr["align_before_rezero"])
+        # another restart of L5 only: only L5 is flagged
+        app.imu_started["L5"] = time.time() + 10
+        self.assertEqual(app.cal_stale(), ["L5"])
+        print(f"Z6 server: stale cleared, trials fixed {fixed}, corrected trial error {err:.2e} deg; later L5 restart -> stale {app.cal_stale()}")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4,6 +4,8 @@ still_from_recording(folder, names, align) -> {"q0": {imu: [w,x,y,z]}, "moved_de
     Static (quiet standing) trial: the stillest 3 s of it is the neutral posture.
 bend_from_recording(folder, q0, align) -> {"B": [w,x,y,z], "peak_deg", "twist_deg"}
     Flexion trial: the forward bend sets the body's left-right axis.
+rezero_from_recording(folder, cal, restarted) -> {"align": {imu: new offset}, "imus": {...}, ...}
+    Short still stand after an IMU restart: new heading offsets for the restarted IMUs, q0 / B / mounting kept.
 
 align {imu: q_world_offset} from the participant's jig alignment: q_aligned = conj(offset) * q puts every IMU in
 the reference IMU's world frame (the game rotation vector's heading differs per IMU).
@@ -90,6 +92,11 @@ def load(folder, names, align):
 
 def still_from_recording(folder, names, align):
     t, Q = load(folder, names, align)
+    return still_window(t, Q)
+
+
+def still_window(t, Q):
+    """Stillest STILL_WIN_S of {imu: (n, 4)}: {"q0", "moved_deg", "window_s"}; raises if nobody stood still."""
     dt = np.median(np.diff(t)) if len(t) > 1 else 0.01
     w = max(20, int(round(STILL_WIN_S / dt)))
     step = max(1, w // 12)
@@ -137,3 +144,84 @@ def bend_from_recording(folder, q0, align):
     B = q_from_axes(X, np.cross(Z, X), Z)
     return {"B": [round(float(v), 7) for v in B], "peak_deg": round(peak, 1),
             "twist_deg": round(float(np.degrees(np.arctan2(abs(ax[2]), h))), 1)}
+
+
+# ---------------- heading re-zero after an IMU restart ----------------
+# The game rotation vector has no magnetometer: a restarted IMU keeps its tilt (gravity) but gets a new, arbitrary
+# heading, so its jig offset is off by a rotation about the vertical. Its mounting on the body did not change, so the
+# still hold (q0) and the forward-bend axes (B) stay valid. In a short still stand in the still-hold posture, each IMU's
+# D = q_aligned * conj(q0) is the body's turn since the still hold (same for every IMU); for a restarted IMU it also
+# holds its heading error E. E = twist of D about vertical, minus the IMUs that did not restart (that cancels the
+# participant facing another way). What is left after removing the heading (tilt_mismatch_deg) shows how well the
+# posture matched the still hold. Assumption: the twist between the restarted IMU and the others is the same as in the
+# still hold; a difference goes into the heading degree for degree.
+REZERO_TILT_WARN_DEG = 3.0
+
+
+def yaw_tilt(q):
+    """Swing-twist about world Z: (twist angle [rad], swing angle [deg]) of a [w,x,y,z] quaternion."""
+    q = np.asarray(q, float)
+    th = 2 * np.arctan2(q[3], q[0])
+    tw = np.array([np.cos(th / 2), 0.0, 0.0, np.sin(th / 2)])
+    sw = qmul(q, qconj(tw))
+    return float(th), float(np.degrees(2 * np.arccos(min(1.0, abs(sw[0])))))
+
+
+def zq(th):
+    return np.array([np.cos(th / 2), 0.0, 0.0, np.sin(th / 2)])
+
+
+def wrap_deg(a):
+    return (a + 180.0) % 360.0 - 180.0
+
+
+def rezero_headings(means, q0, align, restarted):
+    """means {imu: mean aligned quaternion in the new still stand (with the current, stale offsets)};
+    q0 {imu: still-hold quaternion}; align {imu: jig offset}; restarted [imu]. Returns the new offsets and per-IMU
+    numbers. Raises when no IMU that did not restart is available as the reference."""
+    ref = [n for n in means if n in q0 and n not in restarted]
+    todo = [n for n in restarted if n in means and n in q0]
+    if not ref:
+        raise RuntimeError("every IMU restarted: no IMU kept its heading to re-zero against, redo the jig alignment, still hold and forward bend")
+    if not todo:
+        raise RuntimeError("none of the restarted IMUs ran during this recording")
+    D = {n: qmul(np.asarray(means[n], float), qconj(np.asarray(q0[n], float))) for n in list(ref) + todo}
+    yt = {n: yaw_tilt(D[n]) for n in D}
+    phi = float(np.arctan2(np.mean([np.sin(yt[n][0]) for n in ref]), np.mean([np.cos(yt[n][0]) for n in ref])))
+    out, imus = dict(align or {}), {}
+    for n in ref:
+        imus[n] = {"role": "reference", "heading_deg": round(wrap_deg(np.degrees(yt[n][0] - phi)), 2),
+                   "tilt_mismatch_deg": round(yt[n][1], 2)}
+    for n in todo:
+        # the restart turned this IMU's own world frame about vertical: q_raw = Rz(psi) * q_raw_before. Taken back to
+        # that frame (off * ... * conj(off)), D * Rz(-phi) is Rz(psi) when the posture matches; new offset Rz(psi) * off.
+        off = np.asarray((align or {}).get(n, [1, 0, 0, 0]), float)
+        G = qmul(qmul(off, qmul(D[n], qconj(zq(phi)))), qconj(off))
+        psi = yaw_tilt(G)[0]
+        new = qmul(zq(psi), off)
+        new = new / np.linalg.norm(new)
+        if new[0] < 0:
+            new = -new
+        out[n] = [round(float(v), 7) for v in new]
+        imus[n] = {"role": "re-zeroed", "heading_deg": round(wrap_deg(np.degrees(psi)), 2), "tilt_mismatch_deg": round(yt[n][1], 2)}
+    worst = max(v["tilt_mismatch_deg"] for v in imus.values())
+    spread = max((abs(v["heading_deg"]) for v in imus.values() if v["role"] == "reference"), default=0.0)
+    return {"align": out, "imus": imus, "body_turn_deg": round(wrap_deg(np.degrees(phi)), 2),
+            "tilt_mismatch_deg": round(worst, 2), "reference_spread_deg": round(spread, 2),
+            "ok": bool(worst < REZERO_TILT_WARN_DEG and spread < REZERO_TILT_WARN_DEG)}
+
+
+def rezero_from_recording(folder, cal, restarted):
+    if not cal.get("q0"):
+        raise RuntimeError("no still hold to re-zero against")
+    if not cal.get("align"):
+        raise RuntimeError("this calibration has no jig alignment, so there is no heading to restore: redo the jig alignment, still hold and forward bend")
+    names = [n for n in cal["q0"]]
+    t, Q = load(folder, names, cal["align"])
+    try:
+        st = still_window(t, Q)
+    except RuntimeError as e:
+        raise RuntimeError(str(e).replace("record the still hold again", "stand still and re-zero again")) from None
+    res = rezero_headings(st["q0"], cal["q0"], cal["align"], restarted)
+    res.update(moved_deg=st["moved_deg"], window_s=st["window_s"])
+    return res

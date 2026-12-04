@@ -343,7 +343,7 @@
     $("ppFoot").textContent = `Select a participant to record them: it sets the Subject ID and fills the form below. ` +
       `Next free ID: ${PP.next_id} · ${PP.file}`;
   }
-  const taskName = (k) => (k === "jigcal" ? "Six-face jig calibration" : k === "static" ? "Static (quiet standing)" : k === "calstill" ? "Calibration · still hold" : k === "calbend" ? "Calibration · forward bend" : (TASKS.find((t) => t.key === k) || {}).name || k);
+  const taskName = (k) => (k === "jigcal" ? "Six-face jig calibration" : k === "static" ? "Static (quiet standing)" : k === "calstill" ? "Calibration · still hold" : k === "calbend" ? "Calibration · forward bend" : k === "calrezero" ? "Calibration · heading re-zero" : (TASKS.find((t) => t.key === k) || {}).name || k);
   $("ppSearch").addEventListener("input", renderParticipants);
   $("btnPpRefresh").onclick = loadParticipants;
   $("btnPpExcel").onclick = () => tryApi("/api/open_participants", {});
@@ -628,7 +628,7 @@
     // on different participants take turns forever (each select is a new revision), so the calibration flickered.
     if (S.spine_cal_rev != null && calRev !== S.spine_cal_rev) { calRev = S.spine_cal_rev; if (calRev > 1) readSpineCal(); }
     if (st.length) bn.push(["warn", `${st.join(", ")} restarted after the spine calibration: its heading changed. ` +
-      "Redo step 3 (jig alignment, then still hold and forward bend) before recording."]);
+      "In step 3 (Calibration), re-zero the heading with a 5 s still stand before recording (sensors stay on)."]);
     const html = bn.map(([c, t, x]) => `<div class="banner ${c}">${esc(t)}${x ? `<button class="btn small" data-b="${esc(x)}">${esc(x)}</button>` : ""}</div>`).join("");
     if ($("banners").dataset.h !== html) {
       $("banners").innerHTML = html; $("banners").dataset.h = html;
@@ -1469,9 +1469,14 @@
     $("btnBendRec").disabled = !still || !$("calSrcBend").value;
     renderCalRec();
     $("calStale").classList.toggle("hidden", !stale);
-    if (stale) $("calStale").innerHTML = `<b>${esc(CAL_STALE.join(", "))} restarted after this calibration</b>: its heading changed, so ` +
-      `the spine view is wrong. Capture the jig alignment again (3a), then redo the still hold and forward bend.`;
-    $("calAlign").textContent = !c.q0 ? "" : c.align ? `Headings aligned with the jig alignment of ${c.align_when ? new Date(c.align_when).toLocaleTimeString() : "?"}.`
+    if (stale) $("calStaleMsg").innerHTML = `<b>${esc(CAL_STALE.join(", "))} restarted after this calibration</b>: its heading changed, so ` +
+      `the spine view is wrong. Keep the sensors on and <b>re-zero the heading</b>: the participant stands still in the still-hold ` +
+      `posture for 5 s (the still hold, forward bend and mounting are kept). ` +
+      (c.align ? "" : "This calibration has no jig alignment, so re-zeroing is not possible: ") +
+      `Or capture the jig alignment again (3a) and redo the still hold and forward bend.`;
+    const rz = Object.entries(c.align_when_imu || {}).map(([n, t]) => `${n} ${new Date(t).toLocaleTimeString()}`).join(", ");
+    $("calAlign").textContent = !c.q0 ? "" : c.align ? `Headings aligned with the jig alignment of ${c.align_when ? new Date(c.align_when).toLocaleTimeString() : "?"}` +
+      (rz ? `; re-zeroed after a restart: ${rz}.` : ".")
       : "No jig alignment was used: the IMUs' headings are not aligned (do 3a first, then the still hold).";
     $("calAlign").className = "cap " + (c.q0 && !c.align ? "warn" : "");
     markFlow("cal-still", still); markFlow("cal-bend", bend);
@@ -1516,7 +1521,10 @@
   // Static task any more). The still hold stops by itself after the chosen time; the bend stops on the second press.
   // Each new recording is used as soon as it stops; earlier ones (also old Static / flexion trials) can be picked.
   const CALREC = { still: { btn: "btnCal", task: "calstill", name: "Calibration · still hold", sel: "calSrcStill", label: "Record still hold", key: "C" },
-    bend: { btn: "btnBend", task: "calbend", name: "Calibration · forward bend", sel: "calSrcBend", label: "Record forward bend", key: "B" } };
+    bend: { btn: "btnBend", task: "calbend", name: "Calibration · forward bend", sel: "calSrcBend", label: "Record forward bend", key: "B" },
+    // after an IMU restart: a short still stand resets only the restarted IMUs' headings (spinecal.rezero_headings)
+    rezero: { btn: "btnRezero", task: "calrezero", name: "Calibration · heading re-zero", sel: null, label: "Re-zero heading (5 s still stand)", key: "" } };
+  const REZERO_SECS = 5;
   const calRecKind = () => S && S.rec ? Object.keys(CALREC).find((k) => S.rec.name.includes(`_${CALREC[k].task}_trial`)) : null;
   let calStopping = false;
   async function calRecord(kind) {
@@ -1529,7 +1537,9 @@
       const rel = j && j.summary && j.summary.rel;
       if (!rel) return;
       toast(`Saved ${j.summary.name || rel.split("/").pop()}: ${j.summary.frames} frames`);
-      loadFiles(); await loadCalSources();
+      loadFiles();
+      if (kind === "rezero") { await rezeroFromRec(rel); return; }
+      await loadCalSources();
       const sel = $(c.sel);
       if (![...sel.options].some((o) => o.value === rel)) sel.insertAdjacentHTML("afterbegin", `<option value="${esc(rel)}">${esc(rel.split("/").pop())}</option>`);
       sel.value = rel; await calFromRec(kind);
@@ -1541,7 +1551,28 @@
     const w = who();
     const tr = await api(`/api/next_trial?date=${encodeURIComponent(w.date)}&subject=${encodeURIComponent(w.subject)}&task=${c.task}`).catch(() => ({ trial: 1 }));
     const j = await tryApi("/api/start", { ...w, task: c.task, task_name: c.name, trial: tr.trial, video: false });
-    if (j) toast(kind === "still" ? `Recording ${j.name}: stand still for ${calSecs} s` : `Recording ${j.name}: bend forward slowly and come back up, then Stop (B)`);
+    if (j) toast(kind === "still" ? `Recording ${j.name}: stand still for ${calSecs} s`
+      : kind === "rezero" ? `Recording ${j.name}: stand still in the still-hold posture for ${REZERO_SECS} s`
+      : `Recording ${j.name}: bend forward slowly and come back up, then Stop (B)`);
+  }
+  async function rezeroFromRec(rel) {
+    const out = $("rezeroRes");
+    out.innerHTML = '<span class="hint">Computing…</span>';
+    const j = await api("/api/spine_cal/from_recording", { kind: "rezero", rel }).catch((e) => ({ failed: e.message }));
+    if (j.failed) { toast(j.failed, true); out.innerHTML = `<span class="warn">${esc(rel.split("/").pop())} was saved but not used: ${esc(j.failed)}</span>`; return; }
+    CAL = j.cal; CAL_STALE = j.stale || []; renderCal();
+    if (fr.contentWindow && fr.dataset.on === "1") fr.contentWindow.postMessage({ type: "spinecal", cal: CAL }, location.origin);
+    const r = j.result, lvl = (v) => (v < 3 ? "good" : "warn");
+    const rows = Object.entries(r.imus).map(([n, v]) => `<tr><td><b>${esc(n)}</b></td>` +
+      (v.role === "re-zeroed" ? `<td class="mono">re-zeroed ${v.heading_deg >= 0 ? "+" : ""}${v.heading_deg.toFixed(1)}°</td>`
+        : `<td class="mono ${lvl(Math.abs(v.heading_deg))}" title="IMUs that did not restart should agree with each other (under 3°)">kept · ${v.heading_deg.toFixed(1)}°</td>`) +
+      `<td class="mono ${lvl(v.tilt_mismatch_deg)}">${v.tilt_mismatch_deg.toFixed(1)}°</td></tr>`).join("");
+    out.innerHTML = `<div class="restable"><table><thead><tr><th>IMU</th><th title="Heading change applied to a restarted IMU; for the others, how far their heading differs from their mean (under 3°)">heading</th>` +
+      `<th title="Posture difference from the still hold left after the heading reset (tilt): under 3° is good">tilt vs still hold</th></tr></thead><tbody>${rows}</tbody></table></div>` +
+      `<p class="cap ${r.ok ? "good" : "warn"}">${r.ok ? "Heading re-zeroed" : "Heading re-zeroed, but the posture differed from the still hold by up to " + r.tilt_mismatch_deg.toFixed(1) +
+        "° (≥ 3°): stand as in the still hold and re-zero again, or redo the full calibration"} · stillest 3 s moved ${r.moved_deg}° · ` +
+      `${r.trials_fixed.length ? r.trials_fixed.length + " trial(s) recorded since the restart updated" : "no earlier trials to update"}. ` +
+      `A twist between sensors that differs from the still hold cannot be seen here and goes into the heading 1:1.</p>`;
   }
   function renderCalRec() {
     const run = calRecKind(), c0 = CAL || {};
@@ -1550,14 +1581,16 @@
     for (const [k, c] of Object.entries(CALREC)) {
       const b = $(c.btn), mine = run === k;
       const el = mine && S.rec ? S.rec.elapsed : 0;
-      const html = !mine ? `<i class="ic ic-rec" aria-hidden="true"></i>${c.label} <kbd class="k">${c.key}</kbd>`
+      const html = !mine ? `<i class="ic ic-rec" aria-hidden="true"></i>${c.label}${c.key ? ` <kbd class="k">${c.key}</kbd>` : ""}`
         : k === "still" ? `<i class="ic ic-stop" aria-hidden="true"></i>Hold still · ${Math.max(0, calSecs - el).toFixed(0)} s`
+        : k === "rezero" ? `<i class="ic ic-stop" aria-hidden="true"></i>Stand still · ${Math.max(0, REZERO_SECS - el).toFixed(0)} s`
         : `<i class="ic ic-stop" aria-hidden="true"></i>Stop · ${el.toFixed(0)} s <kbd class="k">B</kbd>`;
       if (b.innerHTML !== html) b.innerHTML = html;
       b.classList.toggle("stop", mine);
-      b.disabled = !mine && (!free || (k === "bend" && !still));
+      b.disabled = !mine && (!free || (k === "bend" && !still) || (k === "rezero" && !(CAL_STALE.length && c0.align)));
     }
     if (run === "still" && S.rec.elapsed >= calSecs) calRecord("still");   // the still hold stops by itself
+    if (run === "rezero" && S.rec.elapsed >= REZERO_SECS) calRecord("rezero");
   }
   for (const b of $("calSecs").querySelectorAll("button")) {
     b.classList.toggle("on", +b.dataset.s === calSecs);
@@ -1565,6 +1598,7 @@
   }
   $("btnCal").onclick = () => calRecord("still");
   $("btnBend").onclick = () => calRecord("bend");
+  $("btnRezero").onclick = () => calRecord("rezero");
   $("btnCalRec").onclick = () => calFromRec("still");
   $("btnBendRec").onclick = () => calFromRec("bend");
   $("calSrcStill").onchange = () => { $("btnCalRec").disabled = !$("calSrcStill").value; };

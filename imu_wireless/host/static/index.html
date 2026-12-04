@@ -337,7 +337,13 @@
       </section>
       <section class="card stepcard" id="calStep">
         <h2><span class="subn">b</span> Still hold <span class="hint">&nbsp;IMUs on the participant</span><span class="pill" id="calPill">NOT DONE</span></h2>
-        <div class="calstale hidden" id="calStale"></div>
+        <div class="calstale hidden" id="calStale">
+          <div id="calStaleMsg"></div>
+          <div class="calrow">
+            <button class="btn calbtn" id="btnRezero" title="The participant stands still in the still-hold posture for 5 s, sensors stay on: only the restarted IMUs' headings are reset"><i class="ic ic-rec" aria-hidden="true"></i>Re-zero heading (5 s still stand)</button>
+          </div>
+        </div>
+        <div class="calres" id="rezeroRes"></div>
         <p class="cap">The participant stands upright, looking ahead, arms relaxed and still. The recording stops by itself
           after the chosen time and is saved (<span class="mono">&lt;subject&gt;_calstill_trialNN</span>); its stillest 3 s
           becomes the neutral posture. Do it after the jig alignment.</p>
