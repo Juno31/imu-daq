@@ -113,3 +113,11 @@
 .ctile.ok { border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); } .ctile.ok .dot { background: var(--ok); } .ctile.ok .ctb { color: var(--ok); }
 .ctile.warn { border-color: var(--warn); background: var(--warn-soft); } .ctile.warn .dot { background: var(--warn); } .ctile.warn .ctb { color: var(--warn); }
 .ctile.bad { border-color: var(--bad); background: var(--bad-soft); } .ctile.bad .dot { background: var(--bad); } .ctile.bad .ctb { color: var(--bad); }
+
+/* an IMU left out of the setup (Exclude): dimmed, dashed, no state colour */
+.cx-part.st-off .cx-box { stroke-dasharray: 5 4; fill: transparent; }
+.cx-part.st-off, .cx-lk.st-off { opacity: .45; }
+.cx-part.st-off.sel, .cx-part.st-off.hl { opacity: .8; }
+.cx-lk.st-off .cx-halo { opacity: 0; }
+.cx-lk.st-off .cx-w { stroke-dasharray: 3 5; }
+.cx-legend .sw.st-off { background: transparent; border: 1px dashed var(--text-2); }

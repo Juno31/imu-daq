@@ -6,6 +6,8 @@
 // (I2C error counters, link_bad, SD) and @pod scan results, and the ping (p -> @pong) for the XIAO -> Teensy wire.
 // Delsys Trigno EMG (Settings → Delsys EMG on, or connected): PC ~ Trigno Control Utility ~ base station ~ each paired
 // sensor, from the server's EMG status (connected, base, SENSOR n PAIRED? / ACTIVE? re-read every 3 s between trials).
+// An IMU can be left out of the setup (click it, Exclude; server setting "excluded_imus"): it is drawn dimmed, is not
+// counted or listed as a problem, and is not shown, checked or recorded anywhere else until it is included again.
 // app.js calls window.connRender(S, helpers) on every status tick.
 (function () {
   const NS = "http://www.w3.org/2000/svg";
@@ -277,8 +279,10 @@
     if (ST.tx && ST.tx.s === "bad") acts("tx", [["teensy", "", "Reboot the Teensy"], ["bridge", "", "Restart the WiFi bridge"]]);
     if (ST.rx && ST.rx.s === "bad") acts("rx", [["bridge", "", "Restart the WiFi bridge"]]);
     if (ST.xiao && ST.xiao.s === "warn") acts("xiao", [["bridge", "", "Restart the WiFi bridge"]]);
+    const bp = s.board_pods || [], ex = s.excluded_imus || [];
     ORDER.forEach((name, j) => {
-      const pd = pods.find((x) => x.name === name) || pods[j];
+      const bn = bp[j] || name;                    // the board's name of the IMU on this mux channel
+      const pd = s.board_pods ? pods.find((x) => x.name === bn) : pods.find((x) => x.name === name) || pods[j];
       const b = j < 3 ? "A" : "B", ch = j % 3, where = `mux ${b} ch${ch}`, d = diag[name] || (pd && diag[pd.name]);
       const addr = d && d.addr && d.addr !== "-" ? "0x" + d.addr : "0x4A / 0x4B";
       const ae = svg && svg.querySelector(`[data-addr="${name}"]`); if (ae && ae.textContent !== addr) ae.textContent = addr;
@@ -291,6 +295,13 @@
         (pd.fresh_pct < 97 ? " (below 100 %: the IMU's and the Teensy's 100 Hz clocks drift against each other; not a wiring fault)" : ""));
       if (d) facts.push(`last scan: ${d.state} (${Math.max(0, (C.now || 0) - d.t).toFixed(0)} s ago)`);
       const busErr = (R["i2c_" + b] || 0) > 0;
+      if (ex.includes(bn)) {                       // left out of this setup: no state, no problem
+        set("imu_" + name, "off", "EXCLUDED", `IMU${j + 1} · ${name}`, [`${where} · ${addr}`, "excluded from this setup: not checked, not shown, not recorded"],
+          `${name} is left out. Include it again when it is plugged in and should be recorded.`);
+        ST["imu_" + name].acts = [["include", bn, `Include ${name}`]];
+        ST["q_" + name] = { ...ST["imu_" + name], title: `STEMMA QT cable ${where} → ${name}` };
+        return;
+      }
       let st, bg, fix = "";
       if (!teensy || !pd) { st = "unk"; bg = "—"; }
       else if (pd.ok && (pd.hz == null || pd.hz > 0.9 * E)) { st = "ok"; bg = pd.hz ? `${pd.hz.toFixed(0)} Hz` : "OK"; }
@@ -313,10 +324,11 @@
       }
       set("imu_" + name, st, bg, `IMU${j + 1} · ${name}`, facts, fix);
       if (st === "bad" && wires.fw) acts("imu_" + name, [["imu", name, `Reset ${name}`], wires.pwr(b) && ["pwr", b, `Power-cycle bus ${b}`]]);
+      if (s.excluded_imus) ST["imu_" + name].acts = [...(ST["imu_" + name].acts || []), ["exclude", bn, `Exclude ${name}`]];
       ST["q_" + name] = { ...ST["imu_" + name], title: `STEMMA QT cable ${where} → ${name}` };
     });
     for (const b of ["A", "B"]) {
-      const names = LAY[b], ps = names.map((n) => ST["imu_" + n]);
+      const names = LAY[b].filter((n) => ST["imu_" + n].s !== "off"), ps = names.map((n) => ST["imu_" + n]);
       const okN = ps.filter((x) => x.s === "ok" || x.s === "warn").length;
       const nomux = names.every((n) => diag[n] && diag[n].state === "nomux");
       const pins = b === "B" ? "19 SCL / 18 SDA (Wire), 3V3 and GND from the right pin row (top)" : "16 SCL1 / 17 SDA1 (Wire1), GND from the right row (bottom), 3V3 from the left row";
@@ -325,7 +337,8 @@
       const tot = (bd.i2c_err || ",").split(",")[b === "A" ? 0 : 1];
       if (tot) facts.push(`I2C errors ${tot} total` + (err != null ? `, +${err} in the last ${R.span_s} s` : ""));
       let st, bg, fix = "";
-      if (!teensy) { st = "unk"; bg = "—"; }
+      if (!names.length) { st = "off"; bg = "NOT USED"; facts.push("every IMU on this bus is excluded"); }
+      else if (!teensy) { st = "unk"; bg = "—"; }
       else if (okN === 0) {
         st = "bad"; bg = nomux ? "NO MUX" : "BUS DOWN";
         fix = (wires.fw ? `Try the resets first, in this order: Recover bus ${b} (SCL clocks + START/STOP)${wires.mux(b) ? `, Reset Mux ${b}` : ""}${wires.pwr(b) ? `, Power-cycle bus ${b}` : ""}. If it stays down: ` : "") +
@@ -385,7 +398,7 @@
   function paint() {
     for (const g of svg.querySelectorAll("[data-k]")) {
       const st = ST[g.dataset.k], s = st ? st.s : "unk";
-      g.classList.remove("st-ok", "st-warn", "st-bad", "st-unk");
+      g.classList.remove("st-ok", "st-warn", "st-bad", "st-unk", "st-off");
       g.classList.add("st-" + s);
       g.classList.toggle("sel", g.dataset.k === sel);
       const b = g.querySelector(".cx-badge");
@@ -395,15 +408,18 @@
       if (t.textContent !== tt) t.textContent = tt;
     }
     // tiles
-    const imuOk = ORDER.filter((n) => ST["imu_" + n].s === "ok").length;
+    const USE = ORDER.filter((n) => ST["imu_" + n].s !== "off"), nEx = ORDER.length - USE.length;   // IMUs in use
+    const imuOk = USE.filter((n) => ST["imu_" + n].s === "ok").length;
     const linkKeys = ["wifi", "tx", "rx"], linkOk = linkKeys.filter((k) => ST[k].s === "ok").length;
-    const worst = (keys) => (keys.some((k) => ST[k].s === "bad") ? "bad" : keys.some((k) => ST[k].s === "warn") ? "warn" : keys.every((k) => ST[k].s === "ok") ? "ok" : "unk");
+    const worst = (all) => { const keys = all.filter((k) => ST[k].s !== "off");
+      return keys.some((k) => ST[k].s === "bad") ? "bad" : keys.some((k) => ST[k].s === "warn") ? "warn" : keys.length && keys.every((k) => ST[k].s === "ok") ? "ok" : "unk"; };
     const firstFix = (keys) => { const k = keys.find((x) => ST[x].s === "bad") || keys.find((x) => ST[x].s === "warn"); return k ? `${ST[k].title}: ${ST[k].badge}` : ""; };
     const tiles = [
       ["wifi", "WiFi link", worst(["wifi", "xiao"]), ST.wifi.s === "ok" ? `OK · ${ST.wifi.badge}` : ST.wifi.badge, ST.xiao.facts[0] || ""],
       ["tx", "Teensy ↔ bridge", worst(["tx", "rx"]), `${linkOk}/3 OK`, firstFix(["tx", "rx"]) || "TX2 → D7 and D6 → RX2"],
-      ["imu_" + (ORDER.find((n) => ST["imu_" + n].s === "bad") || ORDER[0]), "IMU", worst([...ORDER.map((n) => "imu_" + n), "busA", "busB"]),
-        `${imuOk} / ${ORDER.length} OK`, ORDER.filter((n) => ST["imu_" + n].s !== "ok").map((n) => `${n} ${ST["imu_" + n].badge}`).join(" · ") || "all sending"],
+      ["imu_" + (USE.find((n) => ST["imu_" + n].s === "bad") || USE[0] || ORDER[0]), "IMU", worst([...ORDER.map((n) => "imu_" + n), "busA", "busB"]),
+        `${imuOk} / ${USE.length} OK`, (USE.filter((n) => ST["imu_" + n].s !== "ok").map((n) => `${n} ${ST["imu_" + n].badge}`).join(" · ") || (USE.length ? "all sending" : "no IMU in use")) +
+          (nEx ? ` · ${nEx} excluded` : "")],
       ["sd", "SD card", ST.sd.s, ST.sd.badge, ST.sd.facts[0] || ""],
     ];
     const eOn = emgOn(), eKeys = eOn ? ["emgsdk", "emgbase", ...emgPaired().map((x) => "emg_" + x.slot)] : [];
@@ -419,10 +435,10 @@
       $("connTiles").dataset.h = th; $("connTiles").innerHTML = th;
       for (const b of $("connTiles").querySelectorAll("[data-k]")) b.onclick = () => select(b.dataset.k);
     }
-    const all = imuOk === ORDER.length && linkOk === 3 && ST.sd.s === "ok" && emgOk;
+    const all = USE.length > 0 && imuOk === USE.length && linkOk === 3 && ST.sd.s === "ok" && emgOk;
     const conn = S && S.link && S.link.connected;
     const pill = $("connPill");
-    pill.textContent = all ? "ALL CONNECTED" : `LINK ${linkOk}/3 · IMU ${imuOk}/${ORDER.length} · SD ${ST.sd.s === "ok" ? "OK" : ST.sd.badge}` +
+    pill.textContent = all ? "ALL CONNECTED" : `LINK ${linkOk}/3 · IMU ${imuOk}/${USE.length} · SD ${ST.sd.s === "ok" ? "OK" : ST.sd.badge}` +
       (eOn ? ` · EMG ${ST.emgsdk.s === "ok" ? `${eAct}/${eList.length}` : ST.emgsdk.badge}` : "");
     pill.className = "pill " + (all ? "good" : conn ? "warn" : "bad");
     if (window.FlowMark) window.FlowMark("connect", all);
@@ -446,7 +462,7 @@
     // one automatic scan on a connected, idle board whose start-up lines were missed (only when commands get through).
     // A scan restarts every IMU (new heading: the spine calibration would no longer fit), so not when all of them
     // already run: then the board's status line says enough.
-    const allOk = S.board && /^1+$/.test(S.board.ok || "");
+    const allOk = S.board_ok_used != null ? S.board_ok_used : S.board && /^1+$/.test(S.board.ok || "");   // of the IMUs in use
     if (!autoScan && idle && !allOk && !C.scan_t && C.pong_age_s != null && C.pong_age_s < 5) { autoScan = true; scan(true); }
     if (!conn) autoScan = false;
   }
@@ -454,15 +470,18 @@
     const box = $("connDetail"), st = sel && ST[sel];
     if (!st) { box.classList.add("hidden"); box.dataset.h = ""; return; }
     box.classList.remove("hidden");
-    const html = `<div class="cx-dh"><b>${esc(st.title)}</b><span class="pill ${st.s === "ok" ? "good" : st.s === "unk" ? "" : st.s}">${esc(st.badge || st.s)}</span>` +
+    const html = `<div class="cx-dh"><b>${esc(st.title)}</b><span class="pill ${st.s === "ok" ? "good" : st.s === "unk" || st.s === "off" ? "" : st.s}">${esc(st.badge || st.s)}</span>` +
       `<button class="btn small ghost" id="connDetailX" title="Close" aria-label="Close"><i class="ic ic-x" aria-hidden="true"></i></button></div>` +
       `<ul>${st.facts.map((f) => `<li class="mono">${esc(f)}</li>`).join("")}</ul>` + (st.fix ? `<p class="cx-fix">${esc(st.fix)}</p>` : "") + actHtml(st);
     if (box.dataset.h !== html) { box.dataset.h = html; box.innerHTML = html; $("connDetailX").onclick = () => select(null); }
   }
   function actHtml(st) {
     const conn = (S && S.link && S.link.connected) || (st.acts && st.acts[0] && st.acts[0][0] === "emgconnect");
-    return st.acts && st.acts.length && conn ? `<div class="cx-acts">${st.acts.map(([w, t, l]) =>
-      `<button class="btn small ghost" data-rst="${w}" data-tgt="${esc(t)}" data-label="${esc(l)}"><i class="ic ic-reset" aria-hidden="true"></i>${esc(l)}</button>`).join("")}</div>` : "";
+    const soft = (w) => w === "exclude" || w === "include";      // a setting, not a board command: also with no board connected
+    const list = (st.acts || []).filter(([w]) => conn || soft(w));
+    return list.length ? `<div class="cx-acts">${list.map(([w, t, l]) =>
+      `<button class="btn small ghost" data-rst="${w}" data-tgt="${esc(t)}" data-label="${esc(l)}">` +
+      `<i class="ic ${w === "exclude" ? "ic-x" : w === "include" ? "ic-check" : "ic-reset"}" aria-hidden="true"></i>${esc(l)}</button>`).join("")}</div>` : "";
   }
   function onAct(e) {
     const b = e.target.closest("[data-rst]"); if (!b) return false;
@@ -470,6 +489,14 @@
     if (b.dataset.rst === "emgconnect") {
       b.disabled = true;
       H_.api("/api/emg/action", { action: "connect" }).then(() => H_.toast("Connected to the Trigno SDK"))
+        .catch((er) => H_.toast(er.message, "bad")).finally(() => { b.disabled = false; });
+      return true;
+    }
+    if (b.dataset.rst === "exclude" || b.dataset.rst === "include") {
+      const out = b.dataset.rst === "exclude", name = b.dataset.tgt;
+      b.disabled = true;
+      H_.api("/api/sensors/exclude", { kind: "imu", name, exclude: out })
+        .then(() => H_.toast(out ? `${name} excluded: not checked, shown or recorded until you include it again` : `${name} is in use again`))
         .catch((er) => H_.toast(er.message, "bad")).finally(() => { b.disabled = false; });
       return true;
     }
