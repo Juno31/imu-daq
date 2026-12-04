@@ -908,6 +908,9 @@ body[data-route="record"] .view[data-view="record"] .emgtraces { gap: 4px; }
 .calgroup .slot > .fold { margin: 0; }
 @media (max-width: 1300px) { .calcards { grid-template-columns: minmax(0, 1fr); } .calemg { grid-template-columns: minmax(0, 1fr); } }
 
+/* step 2: one minimal Session & participant form (2026-12-04, user) */
+.recfields { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 12px; }
+@media (max-width: 900px) { .recfields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 /* task picker: icon buttons (role radio) */
 .taskpick { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 6px; margin-bottom: 8px; }
 .tpick { display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 4px; min-height: 72px;

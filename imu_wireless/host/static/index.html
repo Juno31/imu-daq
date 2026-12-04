@@ -247,59 +247,7 @@
   <!-- ================= 2 · Session & participant ================= -->
   <section class="view" data-view="session">
     <div class="viewhead"><span class="stepn">2</span><h1>Session &amp; participant</h1>
-      <span class="hint">who, where, when, conditions, and the participant · saved in the subject folder and copied into every trial</span></div>
-    <div class="formgrid">
-      <section class="card stepcard">
-        <h2>Session</h2>
-        <div class="pairrow">
-          <label>Test date<input id="date" type="date" title="Folder for the day"></label>
-          <label>Subject ID<input id="subject" placeholder="sub01" autocomplete="off" title="Subject folder name, e.g. sub01"></label>
-        </div>
-        <div class="pairrow">
-          <label>Start time<span class="inrow"><input id="si_start" type="time" autocomplete="off"><button class="btn small ghost" data-now="si_start" type="button">Now</button></span></label>
-          <label>End time<span class="inrow"><input id="si_end" type="time" autocomplete="off"><button class="btn small ghost" data-now="si_end" type="button">Now</button></span></label>
-        </div>
-        <div class="pairrow">
-          <label>Study / protocol<input id="si_protocol" placeholder="e.g. spine IMU study" autocomplete="off"></label>
-          <label>IRB / approval no.<input id="si_irb" placeholder="optional" autocomplete="off"></label>
-        </div>
-        <p class="cap mono" id="siFolder"></p>
-      </section>
-      <section class="card stepcard">
-        <h2>Location &amp; environment</h2>
-        <div class="pairrow">
-          <label>Location<input id="si_location" placeholder="e.g. university lab" autocomplete="off"></label>
-          <label>Room / area<input id="si_room" placeholder="e.g. motion lab, room 301" autocomplete="off"></label>
-        </div>
-        <div class="pairrow">
-          <label>Weather<select id="si_wcond">
-            <option value="">—</option><option>Clear</option><option>Partly cloudy</option><option>Cloudy</option>
-            <option>Rain</option><option>Snow</option><option>Fog</option><option>Windy</option></select></label>
-          <label>Outdoor °C · %RH<span class="inrow"><input id="si_wtemp" type="number" step="0.1" placeholder="°C"><input id="si_whum" type="number" min="0" max="100" placeholder="%RH"></span></label>
-        </div>
-        <div class="pairrow">
-          <label>Indoor °C · %RH<span class="inrow"><input id="si_itemp" type="number" step="0.1" placeholder="°C"><input id="si_ihum" type="number" min="0" max="100" placeholder="%RH"></span></label>
-          <label>Floor / surface<input id="si_surface" placeholder="e.g. concrete" autocomplete="off"></label>
-        </div>
-        <p class="cap">Temperature changes the IMUs' warm-up drift.</p>
-      </section>
-      <section class="card stepcard wide">
-        <h2>Team &amp; roles <span class="hint">&nbsp;one row per person</span></h2>
-        <div class="team" id="siTeam"></div>
-        <div class="row"><button class="btn small" id="btnAddPerson" type="button">+ Add person</button>
-          <span class="hint">Names and roles are remembered for the next session.</span></div>
-        <datalist id="siRoles">
-          <option>Principal investigator</option><option>GUI operator</option><option>IMU placement</option>
-          <option>Participant instructions</option><option>Safety / spotter</option><option>Note taker</option></datalist>
-      </section>
-      <section class="card stepcard wide">
-        <h2>Session notes</h2>
-        <textarea id="si_notes" rows="3" placeholder="Deviations from the protocol, equipment swaps, interruptions…"></textarea>
-        <div class="applyrow"><p class="cap" id="siState">Not saved yet.</p>
-          <button class="btn" id="btnSessSave">Save session &amp; participant</button></div>
-      </section>
-    </div>
-    <div class="divider" id="participant"><span>Participant</span><span class="hint" id="piWho"></span></div>
+      <span class="hint">one record per participant and day · saved in the subject folder and copied into every trial</span></div>
     <div class="formgrid">
       <section class="card stepcard wide" id="ppCard">
         <h2>Participants <span class="hint">&nbsp;all saved participants · data/participants.xlsx</span><span class="pill" id="ppCount">—</span></h2>
@@ -310,62 +258,31 @@
           <button class="btn small ghost iconly" id="btnPpRefresh" type="button" title="Reload the list" aria-label="Reload the list"><i class="ic ic-refresh" aria-hidden="true"></i></button>
         </div>
         <div class="pp-list" id="ppList"></div>
-        <p class="cap" id="ppFoot">Select a participant to record them: it sets the Subject ID (Session card above) and fills the form below.</p>
+        <p class="cap" id="ppFoot">Select a participant to record them: it sets the Subject ID and fills the form below.</p>
       </section>
-      <section class="card stepcard wide">
-        <h2>Identification</h2>
-        <div class="pairrow">
-          <label>Name<input id="pi_name" placeholder="participant's name" autocomplete="off"
-            title="Kept in session_record.json and participants.xlsx; file and folder names use the Subject ID only"></label>
+      <section class="card stepcard wide" id="participant">
+        <h2>Session &amp; participant <span class="hint" id="piWho" style="margin-left:8px"></span></h2>
+        <input id="subject" type="hidden">
+        <div class="recfields">
+          <label>Test date<input id="date" type="date" title="Folder for the day"></label>
           <label>Subject ID<input id="pi_subject" placeholder="sub01" autocomplete="off" spellcheck="false"
-            title="Folder name of this participant's recordings (letters, digits, _ and -). Same field as in the Session card."></label>
-        </div>
-        <p class="cap" id="piIdHint">Recordings are saved under the Subject ID; the name stays in the participant files.</p>
-      </section>
-      <section class="card stepcard">
-        <h2>Anthropometrics</h2>
-        <div class="pairrow">
+            title="Folder name of this participant's recordings (letters, digits, _ and -)"></label>
+          <label>Name<input id="pi_name" placeholder="optional" autocomplete="off"
+            title="Kept in session_record.json and participants.xlsx; file and folder names use the Subject ID only"></label>
+          <label>Group<input id="pi_group" placeholder="e.g. healthy, LBP" autocomplete="off" list="piGroups"></label>
           <label>Age (years)<input id="pi_age" type="number" min="1" max="120" autocomplete="off"></label>
           <label>Sex<select id="pi_sex"><option value="">—</option><option>Female</option><option>Male</option><option>Other / not stated</option></select></label>
-        </div>
-        <div class="pairrow">
           <label>Height (cm)<input id="heightCm" type="number" min="100" max="230" step="0.5" placeholder="e.g. 172" autocomplete="off"
             title="Scales the spine model (height ÷ 180 cm) and is saved with every trial"></label>
-          <label>Weight (kg)<input id="pi_weight" type="number" min="20" max="250" step="0.1" autocomplete="off"></label>
-        </div>
-        <div class="pairrow">
-          <label>BMI<input id="pi_bmi" readonly tabindex="-1" placeholder="from height and weight"></label>
-          <label>Waist (cm)<input id="pi_waist" type="number" min="30" max="200" step="0.5" placeholder="optional"></label>
-        </div>
-        <div class="pairrow">
-          <label>Dominant hand<select id="pi_hand"><option value="">—</option><option>Right</option><option>Left</option><option>Both</option></select></label>
-          <label>Dominant leg<select id="pi_leg"><option value="">—</option><option>Right</option><option>Left</option></select></label>
-        </div>
-      </section>
-      <section class="card stepcard">
-        <h2>Health &amp; eligibility</h2>
-        <div class="pairrow">
-          <label>Group<input id="pi_group" placeholder="e.g. healthy, LBP" autocomplete="off" list="piGroups"></label>
-          <label>Activity level<select id="pi_activity"><option value="">—</option><option>Sedentary</option><option>Light</option><option>Moderate</option><option>Vigorous</option></select></label>
+          <label>Weight (kg)<input id="pi_weight" type="number" min="20" max="250" step="0.1" autocomplete="off"
+            title="BMI is calculated from height and weight when saving"></label>
         </div>
         <datalist id="piGroups"><option>Healthy</option><option>Chronic low back pain</option><option>Acute low back pain</option></datalist>
-        <div class="pairrow">
-          <label>Low back pain<select id="pi_lbp"><option value="">—</option><option>None</option><option>Current</option><option>Past (resolved)</option></select></label>
-          <label>Pain today (NRS 0–10)<input id="pi_nrs" type="number" min="0" max="10" step="1" autocomplete="off"></label>
-        </div>
-        <label>Medical history, surgery, medication<textarea id="pi_history" rows="2" placeholder="optional"></textarea></label>
-        <div class="checks">
-          <label class="ck"><input type="checkbox" id="pi_consent"> Informed consent signed</label>
-          <label class="ck"><input type="checkbox" id="pi_eligible"> Inclusion / exclusion criteria checked</label>
-          <label class="ck"><input type="checkbox" id="pi_clothing"> Clothing gives access to the back</label>
-        </div>
-      </section>
-      <section class="card stepcard wide">
-        <h2>Trial notes <span class="hint">&nbsp;saved with every trial</span></h2>
-        <input id="notes" placeholder="optional" autocomplete="off" title="Saved with every trial">
+        <label>Notes<input id="notes" placeholder="optional · saved with every trial" autocomplete="off" title="Saved in the record and with every trial"></label>
+        <p class="cap mono" id="piIdHint"></p>
         <div class="applyrow">
-          <p class="cap" id="subjHint">Saved with the session as session_record.json in the subject folder, and in participants.xlsx.</p>
-          <button class="btn" id="btnSubjApply">Save session &amp; participant</button>
+          <p class="cap" id="subjHint">Not saved yet.</p>
+          <button class="btn" id="btnSubjApply">Save</button>
         </div>
       </section>
     </div>

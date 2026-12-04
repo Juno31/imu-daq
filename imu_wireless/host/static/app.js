@@ -139,7 +139,6 @@
   function updateWho() {
     const w = who();
     LS.set("date", w.date); LS.set("subject", w.subject);
-    $("siFolder").textContent = `data/${dateId(w.date)}/${w.subject}/`;
     $("piWho").textContent = `${w.date} · ${w.subject}`;
     if (document.activeElement !== $("pi_subject")) $("pi_subject").value = w.subject;
     const tr = String($("trial").value || 1).padStart(2, "0");
@@ -213,11 +212,11 @@
   }
 
   // ---------------- 3 · session / 4 · participant ----------------
-  const SESS = { start: "si_start", end: "si_end", protocol: "si_protocol", irb: "si_irb", location: "si_location", room: "si_room",
-    weather: "si_wcond", out_temp_c: "si_wtemp", out_rh: "si_whum", in_temp_c: "si_itemp", in_rh: "si_ihum", surface: "si_surface", notes: "si_notes" };
-  const PART = { name: "pi_name", age: "pi_age", sex: "pi_sex", height_cm: "heightCm", weight_kg: "pi_weight", bmi: "pi_bmi", waist_cm: "pi_waist",
-    hand: "pi_hand", leg: "pi_leg", group: "pi_group", activity: "pi_activity", low_back_pain: "pi_lbp", pain_nrs: "pi_nrs", history: "pi_history" };
-  const PART_CK = { consent: "pi_consent", eligible: "pi_eligible", clothing: "pi_clothing" };
+  // One minimal form (2026-12-04, user): date, subject ID, name, group, age, sex, height, weight, notes. Fields that
+  // older records hold (times, location, weather, team, health items…) are no longer asked for but are kept when
+  // such a record is saved again (REC = the record as loaded).
+  const PART = { name: "pi_name", age: "pi_age", sex: "pi_sex", height_cm: "heightCm", weight_kg: "pi_weight", group: "pi_group" };
+  let REC = { session: null, participant: null };
   const fill = (map, d) => {
     for (const [k, id] of Object.entries(map)) {
       const el = $(id), v = d && d[k] != null ? String(d[k]) : "";
@@ -227,43 +226,23 @@
     }
   };
   const read = (map) => Object.fromEntries(Object.entries(map).map(([k, id]) => [k, $(id).value]));
-  function teamRow(p = {}) {
-    const r = document.createElement("div");
-    r.className = "teamrow";
-    r.innerHTML = `<input placeholder="Name" class="tn"><input placeholder="Role" list="siRoles" class="tr"><input placeholder="Contact (optional)" class="tc">` +
-      `<button class="btn small ghost" type="button" title="Remove" aria-label="Remove"><i class="ic ic-x" aria-hidden="true"></i></button>`;
-    r.querySelector(".tn").value = p.name || ""; r.querySelector(".tr").value = p.role || ""; r.querySelector(".tc").value = p.contact || "";
-    r.querySelector("button").onclick = () => r.remove();
-    $("siTeam").appendChild(r);
-  }
-  const team = () => [...$("siTeam").querySelectorAll(".teamrow")].map((r) => ({
-    name: r.querySelector(".tn").value.trim(), role: r.querySelector(".tr").value.trim(), contact: r.querySelector(".tc").value.trim() })).filter((p) => p.name || p.role);
-  $("btnAddPerson").onclick = () => teamRow();
-  for (const b of document.querySelectorAll("[data-now]")) b.onclick = () => { $(b.dataset.now).value = new Date().toTimeString().slice(0, 5); };
-  function bmi() { const h = +$("heightCm").value / 100, w = +$("pi_weight").value; $("pi_bmi").value = h > 0 && w > 0 ? (w / (h * h)).toFixed(1) : ""; }
-  $("heightCm").addEventListener("input", bmi); $("pi_weight").addEventListener("input", bmi);
+  const bmiOf = (h, w) => (+h > 0 && +w > 0 ? (+w / ((+h / 100) ** 2)).toFixed(1) : "");
   async function loadInfo() {
     const w = who();
     const j = await api(`/api/info?date=${encodeURIComponent(w.date)}&subject=${encodeURIComponent(w.subject)}`).catch(() => null);
     if (!j) return;
-    const si = j.session_info || (j.last_session_info ? { ...j.last_session_info, start: "", end: "", notes: "" } : null);
-    fill(SESS, si);
-    $("siTeam").innerHTML = "";
-    for (const p of (si && si.team) || []) teamRow(p);
-    if (!$("siTeam").children.length) teamRow();
+    REC = { session: j.session_info || null, participant: j.participant || null };
     if (!PP) await loadParticipants();
     const reg = !j.participant && ppRow(w.subject);           // returning participant, new session day: start from the sheet
     const pd = j.participant || (reg && !reg.unregistered ? reg : null);
     fill(PART, pd);
-    for (const [k, id] of Object.entries(PART_CK)) $(id).checked = !!(pd && pd[k]);
     $("notes").value = (j.participant && j.participant.trial_notes) || "";
-    bmi();
-    $("siState").textContent = j.session_info ? "Saved " + j.session_info.saved : j.last_session_info ? "Pre-filled from the last session (not saved yet)." : "Not saved yet.";
     $("subjHint").textContent = j.participant ? `Saved ${j.participant.saved} · session_record.json + participants.xlsx` :
       pd ? `Pre-filled from participants.xlsx (last session ${pd.last_session || "?"}): check and save for this session.` :
-      "Saved with the session as session_record.json in the subject folder, and in participants.xlsx.";
+      "Not saved yet · one record: session_record.json in the subject folder, and a row in participants.xlsx.";
+    $("piIdHint").textContent = `data/${dateId(w.date)}/${w.subject}/`;
     renderParticipants();
-    markFlow("session", !!j.session_info); markFlow("participant", !!j.participant);
+    markFlow("session", !!(j.session_info && j.participant));
     JIG = j.jig_alignment || null;
     if (j.jig_alignment) renderJig(j.jig_alignment); else { $("jigRes").innerHTML = ""; jigPill(null); }
     if (typeof loadSpineCal === "function") loadSpineCal();         // that participant's spine calibration
@@ -271,19 +250,19 @@
     renderJigCal(j.jig_calibration);
     return pd;
   }
-  // Session and participant are one record (data/<date>/<subject>/session_record.json): both Save buttons save all of it.
+  // Session and participant are one record (data/<date>/<subject>/session_record.json), saved by the one Save button.
   async function saveRecord() {
     if (cleanId($("pi_subject").value) !== who().subject && !(await applySubjectField())) return;
-    const w = who();
-    const session = { ...read(SESS), team: team(), date: w.date, subject: w.subject };
-    const participant = { ...read(PART), ...Object.fromEntries(Object.entries(PART_CK).map(([k, id]) => [k, $(id).checked])), trial_notes: $("notes").value, subject: w.subject };
+    const w = who(), p = read(PART);
+    const session = { ...(REC.session || {}), date: w.date, subject: w.subject };
+    const participant = { ...(REC.participant || {}), ...p, bmi: bmiOf(p.height_cm, p.weight_kg), trial_notes: $("notes").value, subject: w.subject };
+    delete session.saved; delete participant.saved;
     const j = await tryApi("/api/info", { ...w, kind: "record", data: { session, participant } });
     if (!j) return;
     if (j.warning) toast(`session_record.json saved, but ${j.warning}`, true); else toast("Session & participant saved · participants.xlsx updated");
     await loadParticipants(); loadInfo();
     if (+participant.height_cm >= 100) saveSpineCal({ height_cm: +participant.height_cm });
   }
-  $("btnSessSave").onclick = saveRecord;
   // Subject ID in step 4: the same value as step 3's field (it names the folder). Changing it to an ID with no saved
   // information keeps what was typed in the form (a new participant), otherwise loads that participant.
   const cleanId = (s) => (s || "").trim().replace(/[^A-Za-z0-9_-]+/g, "");
@@ -297,16 +276,15 @@
     if (!id) { $("pi_subject").value = who().subject; return false; }
     if (id === who().subject) return true;
     if (S && S.rec) { toast("Stop the recording first", true); $("pi_subject").value = who().subject; return false; }
-    const typed = { ...read(PART), ...Object.fromEntries(Object.entries(PART_CK).map(([k, el]) => [k, $(el).checked])), notes: $("notes").value };
+    const typed = { ...read(PART), notes: $("notes").value };
     $("subject").value = id;
     updateWho();
     const pd = await loadInfo();
     refreshTrial(); loadFiles();
-    const any = Object.entries(typed).some(([k, v]) => k !== "bmi" && v !== "" && v !== false);
+    const any = Object.values(typed).some((v) => v !== "");
     if (!pd && any) {                               // new ID, nothing saved for it: keep the typed form
       fill(PART, typed);
-      for (const [k, el] of Object.entries(PART_CK)) $(el).checked = typed[k];
-      $("notes").value = typed.notes; bmi();
+      $("notes").value = typed.notes;
       $("subjHint").textContent = `New Subject ID ${id}: press Save to keep this information.`;
     }
     $("piIdHint").textContent = `Folder: data/${dateId(who().date)}/${id}/`;
@@ -338,7 +316,7 @@
     $("ppCount").textContent = String(PP.items.filter((p) => !p.unregistered).length);
     $("ppCount").className = "pill" + (PP.items.length ? " ok" : "");
     if (PP.error) { $("ppList").innerHTML = `<p class="cap warn">${esc(PP.error)}</p>`; return; }
-    if (!list.length) { $("ppList").innerHTML = `<div class="empty">${PP.items.length ? "No match." : "No participants yet: fill the form below and press Save participant."}</div>`; return; }
+    if (!list.length) { $("ppList").innerHTML = `<div class="empty">${PP.items.length ? "No match." : "No participants yet: fill the form below and press Save."}</div>`; return; }
     const num = (v, d = 0) => (v === "" || v == null || isNaN(+v) ? "—" : (+v).toFixed(d));
     const rows = list.map((p) => {
       const on = p.subject === cur, open = p.subject === ppOpen;
@@ -362,7 +340,7 @@
       if (sel) sel.onclick = (e) => { e.stopPropagation(); setSubject(id); toast(`${id} selected: recordings go to data/${dateId(who().date)}/${id}/`); };
       tr.ondblclick = () => setSubject(id);
     }
-    $("ppFoot").textContent = `Select a participant to record them: it sets the Subject ID (Session card above) and fills the form below. ` +
+    $("ppFoot").textContent = `Select a participant to record them: it sets the Subject ID and fills the form below. ` +
       `Next free ID: ${PP.next_id} · ${PP.file}`;
   }
   const taskName = (k) => (k === "jigcal" ? "Six-face jig calibration" : k === "static" ? "Static (quiet standing)" : k === "calstill" ? "Calibration · still hold" : k === "calbend" ? "Calibration · forward bend" : (TASKS.find((t) => t.key === k) || {}).name || k);
@@ -373,7 +351,7 @@
     await loadParticipants();
     if (!PP) return;
     setSubject(PP.next_id);
-    toast(`New participant ${PP.next_id}: fill the form and press Save participant`);
+    toast(`New participant ${PP.next_id}: fill the form and press Save`);
     setTimeout(() => $("pi_name").focus(), 300);
   };
 
