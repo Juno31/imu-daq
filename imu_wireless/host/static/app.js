@@ -1609,6 +1609,7 @@
     es.onerror = () => { $("connDot").className = "dot"; $("connText").textContent = "Server offline (start.bat)"; };
   }
 
+  Theme.mountPicker($("themePicker"));
   FlowNav.mount($("flowNav"), "connect");
   loadTasks();
   loadInfo();

@@ -1,58 +1,7 @@
 :root {
-  /* Theme: Graphite neutrals + SIDLAB orange accent (sidlab.tech #ff6a00). Checked: WCAG 2.1 contrast and
-     roll/pitch/yaw separation under simulated colour-vision deficiency (see PR). --on-accent = text on filled accent/ok/bad. */
-  --bg: #f4f4f3;
-  --surface: #ffffff;
-  --surface-2: #f9f9f8;
-  --border: #e4e3e1;
-  --border-strong: #cfcdca;
-  --text: #1b1a19;
-  --text-2: #55524e;
-  --text-3: #6e6a65;
-  --accent: #b84700;
-  --accent-soft: #fcefe5;
-  --on-accent: #ffffff;
-  --ok: #16803c;
-  --ok-soft: #eaf6ee;
-  --warn: #856a00;
-  --warn-soft: #fcf6d9;
-  --bad: #be1238;
-  --bad-soft: #fdeaef;
-  --idle: #a19d97;
-  --roll: #1f6fb5;
-  --pitch: #d1495b;
-  --yaw: #2a9d8f;
-  --shadow: 0 1px 2px rgba(28, 25, 23, .05), 0 3px 12px rgba(28, 25, 23, .04);
+  /* Colour tokens (palette x light/dark) are in themes.css, generated from tools/themes/themes.json. */
   --radius: 12px;
   --mono: ui-monospace, "Cascadia Mono", Consolas, "SF Mono", Menlo, monospace;
-  color-scheme: light;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #141414;
-    --surface: #1c1c1c;
-    --surface-2: #232323;
-    --border: #2f2f2f;
-    --border-strong: #404040;
-    --text: #ececeb;
-    --text-2: #adaba8;
-    --text-3: #8f8d8a;
-    --accent: #ff6a00;
-    --accent-soft: #2a1607;
-    --on-accent: #0a0a0b;
-    --ok: #4bc37f;
-    --ok-soft: #15301f;
-    --warn: #facc15;
-    --warn-soft: #2b2507;
-    --bad: #f87171;
-    --bad-soft: #331a1b;
-    --idle: #5f5d5a;
-    --roll: #4d8fe8;
-    --pitch: #f07b8a;
-    --yaw: #62dfc8;
-    --shadow: 0 1px 2px rgba(0, 0, 0, .35), 0 4px 16px rgba(0, 0, 0, .25);
-    color-scheme: dark;
-  }
 }
 
 * { box-sizing: border-box; }
@@ -845,6 +794,26 @@ body.recording #setupGroup, body.recording #filesPanel { opacity: .4; pointer-ev
 .drawer .switch { margin-bottom: 8px; }
 .drawer .stats { margin: 6px 0 10px; }
 @media (prefers-reduced-motion: reduce) { .drawer { transition: none; } }
+/* Settings > Appearance (theme.js renders it) */
+.thmode { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.thlabel { font-size: 13px; color: var(--text-2); min-width: 44px; }
+.thmode .seg button { padding: 3px 14px; }
+.thlist { display: flex; flex-direction: column; gap: 6px; }
+.thopt { display: flex; align-items: center; gap: 12px; width: 100%; padding: 9px 12px; text-align: left; cursor: pointer;
+  font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+  transition: border-color .12s, background .12s; }
+.thopt:hover { border-color: var(--border-strong); background: var(--surface-2); }
+.thopt.on { border-color: var(--accent); background: var(--accent-soft); }
+.thopt:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.thsw { display: inline-flex; flex: none; border-radius: 6px; overflow: hidden; border: 1px solid var(--border-strong); }
+.thsw i { width: 9px; height: 26px; }
+.thsw i.base { width: 14px; }
+.thtext { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+.thtext b { font-size: 13px; font-weight: 600; }
+.thtext .hint { font-size: 12px; }
+.thopt.on .thtext .hint { color: var(--text-2); }
+.thtick { margin-left: auto; color: var(--accent); visibility: hidden; flex: none; }
+.thopt.on .thtick { visibility: visible; }
 
 /* GoPro cameras: strip in the Record card + list in Settings */
 .camstrip { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
