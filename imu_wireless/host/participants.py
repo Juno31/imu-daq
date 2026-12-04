@@ -1,6 +1,6 @@
 """All participants in one Excel file: data/participants.xlsx, one row per Subject ID.
 
-Step 4 (Participant) saves participant.json in the subject folder as before (every trial copies it) and also updates
+Step 2 (Session & participant) saves participant.json in the subject folder as before (every trial copies it) and also updates
 that subject's row here. The sheet can be opened, sorted and extended in Excel: columns it does not know are kept
 when the GUI rewrites the file (cell formatting is not). The first time the file is needed it is built from the
 participant.json files already in the data folder.
@@ -265,7 +265,7 @@ def list_participants(root):
             continue
         seen.add(subj)
         items.append(d)
-    for subj in recs:                          # recorded but never saved in step 4
+    for subj in recs:                          # recorded but never saved in step 2
         if subj not in seen:
             items.append({"subject": subj, "unregistered": True})
     for d in items:

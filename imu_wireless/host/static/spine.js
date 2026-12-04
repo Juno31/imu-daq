@@ -217,8 +217,8 @@ function updateGate() {
   $("cgStill").className = still ? "done" : "todo";
   $("cgBend").className = bend ? "done" : still ? "todo" : "";
   const embed = document.documentElement.classList.contains("embed");
-  $("calGateWhere").textContent = embed ? "Step 4 · Calibration"
-    : "Calibration on the left (step 4 · Calibration)";
+  $("calGateWhere").textContent = embed ? "Step 3 · Calibration"
+    : "Calibration on the left (step 3 · Calibration)";
 }
 
 function updateCalUi() {

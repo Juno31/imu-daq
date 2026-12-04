@@ -107,19 +107,14 @@
             </div>
             <p class="cap" id="rvVidSrc"></p>
           </section>
-          <section class="card rv-plotcard" id="rvSpinePlot">
-            <div class="fileshead"><h2>Spine angles</h2><span class="hint"><span data-seg="up">T6</span> relative to <span data-seg="lo">T11</span></span><div class="spacer"></div>
-              <span class="legend"><span><i style="background:var(--roll)"></i>Flexion</span><span><i style="background:var(--pitch)"></i>Lat. bend</span><span><i style="background:var(--yaw)"></i>Axial rot.</span></span></div>
-            <div class="rv-tracks" id="rvSpineTracks"></div>
-          </section>
           <section class="card rv-plotcard" id="rvImuCard">
             <div class="fileshead"><h2>IMU</h2><span class="hint" id="rvImuHint"></span><div class="spacer"></div>
               <div class="seg" id="rvImuMode"><button data-v="ang" class="on">Angles</button><button data-v="acc">Acc</button><button data-v="gyr">Gyro</button></div></div>
             <div class="rv-tracks" id="rvImuTracks"></div>
           </section>
-          <section class="card rv-plotcard hidden" id="rvEmgCard"><!-- no EMG in IMU Wireless; kept so review.js runs unchanged -->
+          <section class="card rv-plotcard hidden" id="rvEmgCard"><!-- shown when the trial has Delsys EMG (emg.json) -->
             <div class="fileshead"><h2>EMG</h2><span class="hint" id="rvEmgHint"></span><div class="spacer"></div>
-              <div class="seg" id="rvEmgMode" title="Raw envelope (min/max) or 100 ms RMS"><button data-v="raw" class="on">Raw</button><button data-v="rms">RMS</button><button data-v="norm" id="rvEmgNorm" title="RMS as % of the saved MVC / RVC (EMG normalization page)">%MVC</button></div>
+              <div class="seg" id="rvEmgMode" title="Raw envelope (min/max) or 100 ms RMS"><button data-v="raw" class="on">Raw</button><button data-v="rms">RMS</button><button data-v="norm" id="rvEmgNorm" title="RMS as % of the MVC / RVC reference (step 5 · MVC / RVC)">%MVC</button></div>
               <div class="seg" id="rvEmgScale" title="Vertical scale"><button data-v="each" class="on">Per channel</button><button data-v="same">Shared</button></div></div>
             <div class="rv-tracks" id="rvEmgTracks"></div>
           </section>

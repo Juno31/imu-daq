@@ -112,7 +112,7 @@ def still_from_recording(folder, names, align):
         raise RuntimeError("no stretch of 3 s with every IMU running in this recording")
     worst, i, means = best
     if worst > STILL_MAX_DEG:
-        raise RuntimeError(f"the participant never stood still for 3 s (least movement {worst:.1f} deg): record the Static trial again")
+        raise RuntimeError(f"the participant never stood still for 3 s (least movement {worst:.1f} deg): record the still hold again")
     return {"q0": {n: [round(float(v), 7) for v in m] for n, m in means.items()},
             "moved_deg": round(float(worst), 2), "window_s": [round(float(t[i] - t[0]), 2), round(float(t[min(len(t) - 1, i + w)] - t[0]), 2)]}
 

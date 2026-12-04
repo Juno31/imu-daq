@@ -43,6 +43,7 @@ class SimTrigno:
         self.data_conns = {"emg": [], "aux": []}
         self.refuse_start = False                        # answer START with CANNOT COMPLETE
         self.silent = False                              # START is OK but no data comes
+        self.shape = None                                # shape(k, c, t) -> EMG value in V (t = PC time sample k was taken)
         self.socks = []
         ports = []
         for i, off in enumerate((0, 3, 4)):
@@ -172,6 +173,8 @@ class SimTrigno:
     def _emg(self, k, c):
         if self.pattern:
             return (k % 65536) + c / 16
+        if self.shape is not None:
+            return self.shape(k, c, self.t_sample0 + k / 2000.0)
         burst = 1.0 if (k // 2000) % 2 else 0.1
         return random.gauss(0, 50e-6 * burst)
 

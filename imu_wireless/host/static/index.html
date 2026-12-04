@@ -12,6 +12,7 @@
 <link rel="stylesheet" href="/static/connections.css">
 <link rel="stylesheet" href="/static/wl.css">
 <link rel="stylesheet" href="/static/ui.css">
+<link rel="stylesheet" href="/static/mvc.css">
 </head>
 <body data-route="connect">
 <!-- Layout follows the IMU DAQ GUI (host/static/index.html): step strip in the top bar, one view per step,
@@ -54,7 +55,7 @@
       <label class="tgl"><input type="checkbox" id="spRibs"> Ribs</label>
       <label class="tgl"><input type="checkbox" id="spTrail"> <span>T7</span> trail</label>
     </div>
-    <p class="hint">Height: set it in step 4 · Participant</p>
+    <p class="hint">Height: set it in step 2 · Session &amp; participant</p>
   </div>
 </aside>
 
@@ -195,11 +196,11 @@
       </section>
     </div>
     <div class="slot" data-slot="log"></div>
-    <div class="viewnext"><a class="btn" href="#sensorcal">Next: 2 · Sensor calibration ›</a></div>
+    <div class="viewnext"><a class="btn" href="#session">Next: 2 · Session ›</a></div>
   </section>
 
   <!-- ================= 2 · Sensor calibration (per board, before or apart from a session) ================= -->
-  <section class="view" data-view="sensorcal">
+  <section class="view" data-view="sensorcal" hidden><!-- hidden 2026-12-04: result not applied to recordings yet -->
     <div class="viewhead"><span class="stepn">2</span><h1>Sensor calibration</h1>
       <span class="hint">six-face jig calibration · per board · before or apart from the session</span></div>
     <div class="formgrid">
@@ -219,7 +220,7 @@
         </div>
         <p class="cap mono" id="jigRecInfo"></p>
         <p class="cap">The board streams its accelerometer and gyroscope only during this recording; normal trials keep the
-          lighter quaternion stream. The recording is saved under the test date and subject of step 3 (e.g. subject "jig").</p>
+          lighter quaternion stream. The recording is saved under the test date and subject of step 2 (e.g. subject "jig").</p>
       </section>
       <section class="card stepcard">
         <h2>Faces <span class="hint">&nbsp;live: which face is down, how long it was held still</span></h2>
@@ -231,13 +232,13 @@
       </section>
     </div>
     <div class="slot" data-slot="imu"></div>
-    <div class="viewnext"><a class="btn ghost" href="#connect">‹ 1 · Connect</a><a class="btn" href="#session">Next: 3 · Session ›</a></div>
+    <div class="viewnext"><a class="btn ghost" href="#connect">‹ 1 · Connect</a><a class="btn" href="#session">Next: 2 · Session ›</a></div>
   </section>
 
-  <!-- ================= 3 · Session ================= -->
+  <!-- ================= 2 · Session & participant ================= -->
   <section class="view" data-view="session">
-    <div class="viewhead"><span class="stepn">3</span><h1>Session information</h1>
-      <span class="hint">who, where, when, conditions · saved in the subject folder and copied into every trial</span></div>
+    <div class="viewhead"><span class="stepn">2</span><h1>Session &amp; participant</h1>
+      <span class="hint">who, where, when, conditions, and the participant · saved in the subject folder and copied into every trial</span></div>
     <div class="formgrid">
       <section class="card stepcard">
         <h2>Session</h2>
@@ -289,13 +290,7 @@
           <button class="btn" id="btnSessSave">Save session</button></div>
       </section>
     </div>
-    <div class="viewnext"><a class="btn ghost" href="#sensorcal">‹ 2 · Sensor calibration</a><a class="btn" href="#participant">Next: 4 · Participant ›</a></div>
-  </section>
-
-  <!-- ================= 4 · Participant ================= -->
-  <section class="view" data-view="participant">
-    <div class="viewhead"><span class="stepn">4</span><h1>Participant information</h1>
-      <span class="hint" id="piWho"></span></div>
+    <div class="divider" id="participant"><span>Participant</span><span class="hint" id="piWho"></span></div>
     <div class="formgrid">
       <section class="card stepcard wide" id="ppCard">
         <h2>Participants <span class="hint">&nbsp;all saved participants · data/participants.xlsx</span><span class="pill" id="ppCount">—</span></h2>
@@ -306,7 +301,7 @@
           <button class="btn small ghost iconly" id="btnPpRefresh" type="button" title="Reload the list" aria-label="Reload the list"><i class="ic ic-refresh" aria-hidden="true"></i></button>
         </div>
         <div class="pp-list" id="ppList"></div>
-        <p class="cap" id="ppFoot">Select a participant to record them: it sets the Subject ID (step 3) and fills the form below.</p>
+        <p class="cap" id="ppFoot">Select a participant to record them: it sets the Subject ID (Session card above) and fills the form below.</p>
       </section>
       <section class="card stepcard wide">
         <h2>Identification</h2>
@@ -314,7 +309,7 @@
           <label>Name<input id="pi_name" placeholder="participant's name" autocomplete="off"
             title="Kept in participant.json and participants.xlsx; file and folder names use the Subject ID only"></label>
           <label>Subject ID<input id="pi_subject" placeholder="sub01" autocomplete="off" spellcheck="false"
-            title="Folder name of this participant's recordings (letters, digits, _ and -). Same field as in step 3."></label>
+            title="Folder name of this participant's recordings (letters, digits, _ and -). Same field as in the Session card."></label>
         </div>
         <p class="cap" id="piIdHint">Recordings are saved under the Subject ID; the name stays in the participant files.</p>
       </section>
@@ -365,34 +360,41 @@
         </div>
       </section>
     </div>
-    <div class="viewnext"><a class="btn ghost" href="#session">‹ 3 · Session</a><a class="btn" href="#cal">Next: 5 · Calibration ›</a></div>
+    <div class="viewnext"><a class="btn ghost" href="#connect">‹ 1 · Connect</a><a class="btn" href="#cal">Next: 3 · Calibration ›</a></div>
   </section>
+
+
+  <!-- ================= 4 · MVC / RVC (EMG only, mvc.js / host/mvc.py) ================= -->
 
   <!-- ================= 5 · Calibration (per participant) ================= -->
   <section class="view" data-view="cal">
-    <div class="viewhead"><span class="stepn">5</span><h1>Calibration</h1>
-      <span class="hint">per participant: jig alignment (5a) · record a Static and a Flexion trial here (5b, 5c)</span></div>
+    <div class="viewhead"><span class="stepn">3</span><h1>Calibration</h1>
+      <span class="hint">per participant: jig alignment (3a) · still hold (3b) and forward bend (3c), recorded and saved here · EMG offset (3d)</span></div>
     <div class="formgrid">
       <section class="card stepcard wide protocol" id="calProtocol">
         <h2>Protocol <span class="hint">&nbsp;which steps need the same facing direction</span></h2>
         <table class="proto">
           <thead><tr><th>Step</th><th>Same facing direction?</th><th>Why / what to keep</th></tr></thead>
           <tbody>
-            <tr><td>2 · Six-face jig calibration</td><td class="no">No</td><td>Sensor's own errors from gravity. Level, still table only.</td></tr>
-            <tr><td>5a · Jig alignment</td><td class="no">No</td><td>Heading differences between the IMUs. <b>No IMU reset or restart</b> afterwards, or capture it again.</td></tr>
-            <tr><td>5b · Static (still hold)</td><td class="yes">Yes</td><td>Defines neutral and "forward" for this participant.</td></tr>
-            <tr><td>5c · Forward bend</td><td class="yes">Yes</td><td>Fixes the forward / back axis in the room.</td></tr>
-            <tr><td>6 · Every task</td><td class="yes">Yes</td><td>Start from the marked spot, facing the same way, neutral posture.</td></tr>
+            <tr><td>3a · Jig alignment</td><td class="no">No</td><td>Heading differences between the IMUs. <b>No IMU reset or restart</b> afterwards, or capture it again.</td></tr>
+            <tr><td>3b · Still hold</td><td class="yes">Yes</td><td>Defines neutral and "forward" for this participant.</td></tr>
+            <tr><td>3c · Forward bend</td><td class="yes">Yes</td><td>Fixes the forward / back axis in the room.</td></tr>
+            <tr><td>3d · EMG offset</td><td class="no">No</td><td>Relaxed and still, in the calibration posture.</td></tr>
+            <tr><td>4 · Every task</td><td class="yes">Yes</td><td>Start from the marked spot, facing the same way, neutral posture.</td></tr>
           </tbody>
         </table>
         <ol class="proto-list">
-          <li><b>Mark the spot and direction</b> on the floor (tape footprints or a wall target) before 5b.</li>
+          <li><b>Mark the spot and direction</b> on the floor (tape footprints or a wall target) before 3b.</li>
           <li><b>Start every recording standing still for 2–3 s</b> there: it lets the analysis correct heading drift per trial.</li>
-          <li><b>Redo 5b + 5c</b> after an IMU reset or restart, when the participant was repositioned, or every 15–20 min.</li>
+          <li><b>Redo 3b + 3c</b> after an IMU reset or restart, when the participant was repositioned, or every 15–20 min.</li>
           <li>Tasks that turn or walk are fine: they <b>start</b> from the marked direction. Room angles then mean "relative to the start";
             angles between segments stay correct throughout.</li>
         </ol>
       </section>
+    </div>
+    <section class="calgroup" aria-label="IMU calibration">
+      <div class="calgroup-head"><h2>IMU</h2><span class="hint">a · jig alignment, b · still hold, c · forward bend, with the live IMU signals</span></div>
+      <div class="calcards">
       <section class="card stepcard">
         <h2><span class="subn">a</span> Jig alignment <span class="pill" id="jigPill">NOT DONE</span></h2>
         <p class="cap">All IMUs sit in the jig with the <b>same orientation</b>, jig still on a level table. The capture averages
@@ -407,58 +409,76 @@
         <div class="calprog hidden" id="jigProg"><div class="bar"><i id="jigBar"></i></div><span id="jigLeft">Keep the jig still…</span></div>
         <div class="restable" id="jigRes"></div>
       </section>
-      <section class="card stepcard">
-        <h2>Static calibration <span class="hint">&nbsp;after the IMUs are attached to the participant</span></h2>
+      <section class="card stepcard" id="calStep">
+        <h2><span class="subn">b</span> Still hold <span class="hint">&nbsp;IMUs on the participant</span><span class="pill" id="calPill">NOT DONE</span></h2>
         <div class="calstale hidden" id="calStale"></div>
-        <div class="substep" id="calStep">
-          <div class="subhead"><span class="subn">b</span><b>Still hold</b><span class="pill" id="calPill">NOT DONE</span></div>
-          <p class="cap">From this participant's <b>Static (quiet standing)</b> trial: its stillest 3 s is the neutral posture
-            (upright, looking ahead, arms relaxed). Record it here after the jig alignment: press Record, stand still ~10 s, Stop.</p>
-          <div class="calrow">
-            <select id="calSrcStill" title="Static trial of this participant"></select>
-            <button class="btn calbtn" id="btnCalRec" disabled><i class="ic ic-target" aria-hidden="true"></i>Use this trial</button>
-            <button class="btn ghost recbtn" id="btnCalRecNew" title="Record a Static (quiet standing) trial now and use it"><i class="ic ic-rec" aria-hidden="true"></i>Record</button>
-          </div>
-          <details class="calalt"><summary>or capture live</summary>
-            <div class="calrow">
-              <div class="seg" id="calSecs" title="Hold duration">
-                <button data-s="3">3 s</button><button data-s="5" class="on">5 s</button><button data-s="10">10 s</button>
-              </div>
-              <button class="btn ghost" id="btnCal" title="Record a still hold and save it as the calibration (shortcut: C)"><i class="ic ic-target" aria-hidden="true"></i>Calibrate live <kbd class="k">C</kbd></button>
-            </div>
-            <div class="calprog hidden" id="calProg"><div class="bar"><i id="calBar"></i></div><span id="calLeft">Hold still…</span></div>
-          </details>
-          <div class="calres" id="calRes"></div>
+        <p class="cap">The participant stands upright, looking ahead, arms relaxed and still. The recording stops by itself
+          after the chosen time and is saved (<span class="mono">&lt;subject&gt;_calstill_trialNN</span>); its stillest 3 s
+          becomes the neutral posture. Do it after the jig alignment.</p>
+        <div class="calrow">
+          <div class="seg" id="calSecs" title="Recording length">
+            <button data-s="5">5 s</button><button data-s="10" class="on">10 s</button><button data-s="20">20 s</button></div>
+          <button class="btn calbtn" id="btnCal" title="Record a still hold, save it and use it (shortcut: C)"><i class="ic ic-rec" aria-hidden="true"></i>Record still hold <kbd class="k">C</kbd></button>
         </div>
-        <div class="substep bendstep" id="bendStep">
-          <div class="subhead"><span class="subn">c</span><b>Forward bend</b><span class="pill" id="bendPill">NOT DONE</span></div>
-          <p class="cap">Sets the body's left–right axis for spine angles, from an <b>Upper Body Flexion</b> trial of this
-            participant (bend forward 40° or more without turning the feet). Press Record, bend forward slowly and come back up, Stop.</p>
-          <div class="calrow">
-            <select id="calSrcBend" title="Flexion trial of this participant"></select>
-            <button class="btn bendbtn" id="btnBendRec" disabled><i class="ic ic-down" aria-hidden="true"></i>Use this trial</button>
-            <button class="btn ghost recbtn" id="btnBendRecNew" title="Record an Upper Body Flexion trial now and use it"><i class="ic ic-rec" aria-hidden="true"></i>Record</button>
-          </div>
-          <details class="calalt"><summary>or capture live</summary>
-            <button class="btn ghost" id="btnBend" title="Capture a forward bend for 6 s (shortcut: B)"><i class="ic ic-down" aria-hidden="true"></i>Forward bend live · 6 s <kbd class="k">B</kbd></button>
-            <div class="calprog hidden" id="bendProg"><div class="bar"><i id="bendBar"></i></div><span id="bendLeft"></span></div>
-          </details>
-          <div class="calres" id="bendRes"></div>
-        </div>
+        <div class="calres" id="calRes"></div>
         <p class="cap" id="calAlign"></p>
+        <details class="calalt"><summary>Use an earlier recording</summary>
+          <div class="calrow">
+            <select id="calSrcStill" title="Still-hold recordings of this participant"></select>
+            <button class="btn ghost" id="btnCalRec" disabled><i class="ic ic-target" aria-hidden="true"></i>Use this recording</button>
+          </div>
+        </details>
+      </section>
+      <section class="card stepcard" id="bendStep">
+        <h2><span class="subn">c</span> Forward bend <span class="hint">&nbsp;after the still hold</span><span class="pill" id="bendPill">NOT DONE</span></h2>
+        <p class="cap">Sets the body's left–right axis for spine angles. Start, the participant bends forward slowly 40° or more
+          without turning the feet and comes back up, then Stop: the recording is saved
+          (<span class="mono">&lt;subject&gt;_calbend_trialNN</span>) and used.</p>
+        <div class="calrow">
+          <button class="btn calbtn" id="btnBend" title="Record a forward bend, save it and use it (shortcut: B, again to stop)"><i class="ic ic-rec" aria-hidden="true"></i>Record forward bend <kbd class="k">B</kbd></button>
+        </div>
+        <div class="calres" id="bendRes"></div>
         <p class="cap">Sensor positions: T1 T7 T12 L3 L5 S2 as named (change them in the <a href="/spine" target="_blank">Spine view</a>).
           Saved per participant (data/&lt;date&gt;/&lt;subject&gt;/spine_cal.json) and with every recording.</p>
+        <details class="calalt"><summary>Use an earlier recording</summary>
+          <div class="calrow">
+            <select id="calSrcBend" title="Forward-bend or Upper Body Flexion recordings of this participant"></select>
+            <button class="btn ghost" id="btnBendRec" disabled><i class="ic ic-down" aria-hidden="true"></i>Use this recording</button>
+          </div>
+        </details>
       </section>
-    </div>
-    <div class="slot" data-slot="imu"></div>
-    <div class="viewnext"><a class="btn ghost" href="#participant">‹ 4 · Participant</a><a class="btn" href="#record">Next: 6 · Task recording ›</a></div>
+      </div>
+      <div class="slot" data-slot="imu"></div>
+    </section>
+    <section class="calgroup" aria-label="EMG calibration">
+      <div class="calgroup-head"><h2>EMG</h2><span class="hint">d · resting offset, with the live EMG signals</span></div>
+      <div class="calemg">
+      <section class="card stepcard" id="erCard">
+        <h2><span class="subn">d</span> EMG offset <span class="hint">&nbsp;resting baseline · Delsys only</span><span class="pill" id="erPill">NOT DONE</span></h2>
+        <p class="cap">With the EMG sensors on, the participant <b>relaxes completely and stays still</b> in the calibration posture
+          (no talking). The RMS of each sensor over the hold is saved as its resting offset (noise floor) in
+          normalization.json, with the MVC / RVC references of step 5.</p>
+        <div class="calrow">
+          <div class="seg" id="erSecs" title="Hold duration">
+            <button data-s="5">5 s</button><button data-s="10" class="on">10 s</button><button data-s="20">20 s</button></div>
+          <button class="btn calbtn" id="erStart"><i class="ic ic-rec" aria-hidden="true"></i>Record EMG offset</button>
+          <button class="btn ghost" id="erAbort" disabled><i class="ic ic-x" aria-hidden="true"></i>Abort</button>
+        </div>
+        <div class="calprog hidden" id="erProg"><div class="bar"><i id="erBar"></i></div><span id="erLeft"></span></div>
+        <div class="restable" id="erRes"></div>
+        <p class="cap mono mv-path" id="erPath"></p>
+      </section>
+      <div class="slot" data-slot="emg"></div>
+      </div>
+    </section>
+    <div class="viewnext"><a class="btn ghost" href="#session">‹ 2 · Session &amp; participant</a><a class="btn" href="#record">Next: 4 · Task recording ›</a></div>
   </section>
 
-  <!-- ================= 6 · Task recording ================= -->
+  <!-- ================= 4 · Task recording ================= -->
   <section class="view" data-view="record">
     <div class="slot" data-slot="tiles"></div>
     <section class="card stepcard recmain">
-      <h2><span class="stepn">6</span>Record trials</h2>
+      <h2><span class="stepn">4</span>Record trials</h2>
       <div class="rm-grid">
         <div class="rm-col rm-task">
           <div class="taskrow">
@@ -476,7 +496,86 @@
     <div class="slot" data-slot="imu"></div>
     <div class="slot" data-slot="emg"></div>
     <div class="slot" data-slot="log"></div>
-    <div class="viewnext"><a class="btn ghost" href="#cal">‹ 5 · Calibration</a><a class="btn" href="/review">Next: 7 · Data review ›</a></div>
+    <div class="viewnext"><a class="btn ghost" href="#cal">‹ 3 · Calibration</a><a class="btn" href="#mvc">Next: 5 · MVC / RVC ›</a></div>
+  </section>
+
+  <section class="view" data-view="mvc">
+    <div class="viewhead"><span class="stepn">5</span><h1>MVC / RVC</h1>
+      <span class="hint">EMG only (Delsys Trigno), after the task trials: maximal and reference contractions for EMG normalization · the IMU board is not used</span></div>
+    <div class="mv-main">
+      <div class="mv-sig"><div class="slot" data-slot="emg"></div>
+        <p class="cap mv-sighint"><span class="mv-sw go"></span> shaded on the traces: the part being recorded (as seen by this page, ±0.1 s; the saved analysis uses the PC-clock times).</p></div>
+      <div class="mv-side">
+        <section class="card stepcard mv-run">
+          <h2>Run a contraction <span class="pill" id="mvEmgPill">—</span></h2>
+          <div class="mv-pick">
+            <label class="mv-test">Test<select id="mvTest"></select></label>
+            <label class="f-trialn">Rep<input id="mvRep" type="number" min="1" step="1" autocomplete="off"></label>
+          </div>
+          <p class="cap" id="mvTestInfo"></p>
+          <div class="mv-cue" id="mvCue" data-phase="idle" aria-live="polite">
+            <div class="mv-word" id="mvWord">—</div>
+            <div class="mv-sub mono" id="mvSub"></div>
+            <div class="mv-bar"><i id="mvBar"></i></div>
+          </div>
+          <div class="calrow">
+            <button class="btn calbtn" id="mvStart"><i class="ic ic-play" aria-hidden="true"></i>Start rep <kbd class="k">Space</kbd></button>
+            <button class="btn ghost" id="mvAbort" disabled><i class="ic ic-x" aria-hidden="true"></i>Abort</button>
+            <label class="tgl" title="Beeps when the recording starts (high) and stops (low)"><input type="checkbox" id="mvBeep"> Beep</label>
+          </div>
+          <p class="cap mono mv-path" id="mvPath"></p>
+        </section>
+        <section class="card stepcard mv-refcard">
+          <h2>References <span class="hint">&nbsp;per sensor, mV</span><span class="pill" id="mvRefPill">NONE</span></h2>
+          <div class="restable" id="mvRefs"></div>
+          <div class="empty" id="mvRefsEmpty">No contraction recorded for this participant yet.</div>
+          <ul class="mv-flags" id="mvFlags"></ul>
+          <p class="cap mono mv-path" id="mvRefPath"></p>
+        </section>
+      </div>
+    </div>
+    <div class="formgrid mv-grid">
+      <section class="card stepcard wide">
+        <h2>Repetitions <span class="hint">&nbsp;untick "use" to leave a rep out of the references</span><span class="pill" id="mvTrialPill">0</span></h2>
+        <div class="restable" id="mvTrials"></div>
+      </section>
+      <section class="card stepcard wide">
+        <h2>Protocol <span class="hint">&nbsp;saved in settings · the same for every participant</span><span class="spacer"></span>
+          <button class="btn small ghost" id="mvEdit">Edit</button>
+          <button class="btn small ghost hidden" id="mvAdd">+ Test</button>
+          <button class="btn small ghost hidden" id="mvCancel">Cancel</button>
+          <button class="btn small hidden" id="mvSave">Save</button></h2>
+        <div class="restable" id="mvProto"></div>
+        <div class="mv-params" id="mvParams"></div>
+        <details class="mv-method"><summary>Method and sources</summary>
+          <ul>
+            <li><b>Recording:</b> by hand. <b>Start rep</b> begins the EMG recording, <b>Stop rep</b> ends it (Space does both);
+              nothing starts or stops by itself (a forgotten recording ends after 5 min). The whole recording counts as the contraction,
+              so for an <b>RVC</b> press Start once the participant holds steadily and Stop before they let go; for an
+              <b>MVC</b> the timing is not critical, the peak is searched in the whole recording. Hold s in the table is a guide only.
+              Abort discards the rep.</li>
+            <li><b>Signal:</b> raw Trigno EMG with its mean removed, no other filter (the same raw files as the task trials).</li>
+            <li><b>MVC value</b> of a rep: the largest RMS in a moving window (default 0.5 s) inside the hold.
+              <b>MVC reference</b> per sensor: the largest value over all MVC tests and reps, because no single trunk MVC
+              test gave the maximum in every participant (Vera-Garcia, Moreside &amp; McGill 2010, <i>J Electromyogr Kinesiol</i> 20:10–16,
+              <a href="https://doi.org/10.1016/j.jelekin.2009.03.010" target="_blank" rel="noopener">doi</a>; 0.5 s moving window as there).</li>
+            <li><b>RVC value</b> of a rep: the RMS over the hold without its first and last trim seconds. <b>RVC reference</b>: the mean of the reps of that test.
+              Submaximal references were more reliable than MVC between days for trunk muscles
+              (Dankaerts et al. 2004, <i>J Electromyogr Kinesiol</i> 14:333–342, <a href="https://doi.org/10.1016/j.jelekin.2003.07.001" target="_blank" rel="noopener">doi</a>).
+              Default tests (lab protocol): RVC and MVC of erector spinae + multifidus, MVC of the obliques; their postures are not set by a cited source.</li>
+            <li><b>What to report</b> (normalization approach, task, contraction, window): CEDE matrix, Besomi et al. 2020,
+              <i>J Electromyogr Kinesiol</i> 53:102438, <a href="https://doi.org/10.1016/j.jelekin.2020.102438" target="_blank" rel="noopener">doi</a>.</li>
+            <li><b>Lab defaults without a cited source:</b> 3 reps, 5 s hold (guide), 60 s rest (guide), 10 % rep-spread flag, test postures.</li>
+            <li><b>Timing:</b> cue times and EMG are on the PC clock; EMG sample 0 is placed at the latest time it can have been taken
+              (emg.json), so the analysis window is late by the network / TCU delay at most. <b>Onset</b> = when the 50 ms RMS passes
+              half the peak, relative to the go cue (&lt; 0: started early).</li>
+            <li><b>Files:</b> data/&lt;date&gt;/&lt;subject&gt;/mvc_rvc/ (one folder per rep, normalization.json / .csv); every task trial
+              of the participant with EMG gets the current references as emg_normalization.json (updated after each rep).</li>
+          </ul>
+        </details>
+      </section>
+    </div>
+    <div class="viewnext"><a class="btn ghost" href="#record">‹ 4 · Task recording</a><a class="btn" href="/review">Next: 6 · Data review ›</a></div>
   </section>
 </main>
 
@@ -621,10 +720,10 @@
   <div class="kh">
     <h2>Keyboard shortcuts</h2>
     <dl>
-      <dt><kbd>Space</kbd></dt><dd>Start / stop recording (Task recording page)</dd>
+      <dt><kbd>Space</kbd></dt><dd>Start / stop recording (Task recording page) · start a rep (MVC / RVC page)</dd>
       <dt><kbd>M</kbd></dt><dd>Event marker</dd>
       <dt><kbd>Z</kbd></dt><dd>Zero the IMU display (data unchanged)</dd>
-      <dt><kbd>C</kbd></dt><dd>Still hold (step 5 · Calibration)</dd>
+      <dt><kbd>C</kbd></dt><dd>Record the still hold (step 3 · Calibration)</dd>
       <dt><kbd>B</kbd></dt><dd>Forward bend (after the still hold)</dd>
       <dt><kbd>1</kbd> <kbd>2</kbd></dt><dd>Open / close IMU · Event log</dd>
       <dt><kbd>Esc</kbd></dt><dd>Leave a text field · close panels</dd>
@@ -660,5 +759,6 @@
 <script src="/static/flownav.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/connections.js"></script>
+<script src="/static/mvc.js"></script>
 </body>
 </html>

@@ -1,0 +1,77 @@
+/* Step 5 · MVC / RVC (mvc.js) */
+.mv-grid { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
+.mv-pick { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
+.mv-pick .mv-test { flex: 1; min-width: 220px; }
+.mv-pick .mv-test select { width: 100%; }
+.mv-pick .f-trialn input { width: 72px; }
+.mv-done { color: var(--warn); }
+.mv-path { color: var(--text-3); overflow-wrap: anywhere; }
+.mv-path:empty { display: none; }
+
+.mv-cue { border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); padding: 14px 16px 12px;
+  display: flex; flex-direction: column; gap: 6px; min-height: 112px; justify-content: center; transition: background .15s, border-color .15s; }
+.mv-word { font-size: 30px; font-weight: 700; letter-spacing: -.01em; line-height: 1.1; color: var(--text); font-variant-numeric: tabular-nums; }
+.mv-sub { font-size: 12px; color: var(--text-2); min-height: 1em; }
+.mv-bar { height: 8px; border-radius: 99px; background: var(--surface); overflow: hidden; border: 1px solid var(--border); }
+.mv-bar i { display: block; height: 100%; width: 0; background: var(--text-3); transition: width .1s linear; }
+.mv-cue[data-phase="starting"] .mv-word, .mv-cue[data-phase="saving"] .mv-word { color: var(--text-2); font-size: 22px; }
+.mv-cue[data-phase="ready"] { border-color: var(--warn); background: var(--warn-soft); }
+.mv-cue[data-phase="ready"] .mv-word { color: var(--warn); }
+.mv-cue[data-phase="ready"] .mv-bar i { background: var(--warn); }
+.mv-cue[data-phase="go"] { border-color: var(--bad); background: var(--bad-soft); }
+.mv-cue[data-phase="go"] .mv-word { color: var(--bad); font-size: 40px; }
+.mv-cue[data-phase="go"] .mv-bar i { background: var(--bad); }
+.mv-cue[data-phase="relax"], .mv-cue[data-phase="rest"] { border-color: var(--ok); background: var(--ok-soft); }
+.mv-cue[data-phase="relax"] .mv-word, .mv-cue[data-phase="rest"] .mv-word { color: var(--ok); }
+.mv-cue[data-phase="relax"] .mv-bar i, .mv-cue[data-phase="rest"] .mv-bar i { background: var(--ok); }
+.mv-cue[data-phase="error"] .mv-sub { color: var(--bad); }
+.mv-cue[data-phase="idle"] .mv-bar, .mv-cue[data-phase="error"] .mv-bar { visibility: hidden; }
+
+.mv-kind { display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: .05em; padding: 1px 6px; border-radius: 99px; }
+.mv-kind.mvc { background: var(--accent-soft); color: var(--accent); }
+.mv-kind.rvc { background: var(--ok-soft); color: var(--ok); }
+.restable td.num, .restable th.num { text-align: right; }
+.restable tr.mv-off td { color: var(--text-3); }
+.restable tr.mv-off td:not(:first-child) { text-decoration: line-through; text-decoration-color: var(--border-strong); }
+.mv-note { white-space: normal !important; color: var(--text-2); font-size: 12px; min-width: 160px; }
+.mv-flags { margin: 0; padding-left: 18px; color: var(--warn); font-size: 12px; }
+.mv-flags:empty { display: none; }
+.mv-refcard .empty[hidden] { display: none; }
+
+#mvProto table.mv-editing td { padding: 3px 4px; }
+#mvProto input, #mvProto select { width: 100%; min-width: 60px; font-size: 13px; }
+#mvProto input.mv-numin { width: 64px; min-width: 0; }
+.mv-params { display: flex; flex-wrap: wrap; gap: 10px 14px; }
+.mv-params label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--text-2); }
+.mv-params input { width: 96px; }
+.mv-method { font-size: 12.5px; color: var(--text-2); }
+.mv-method summary { cursor: pointer; font-weight: 600; color: var(--text); }
+.mv-method ul { margin: 6px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.view[data-view="mvc"] .divider { margin-top: 4px; }
+
+@media (max-width: 900px) { .mv-grid { grid-template-columns: minmax(0, 1fr); } }
+/* no IMU recording here: the transport bar only shows while a task recording runs */
+body[data-route="mvc"] .transport:not(.rec) { display: none; }
+body[data-route="mvc"] { padding-bottom: 16px; }
+.mv-run .calrow .tgl { display: inline-flex; align-items: center; gap: 6px; flex-direction: row; white-space: nowrap; }
+.mv-kind.rest { background: var(--surface-2); color: var(--text-2); }
+#erSecs.disabled { opacity: .5; pointer-events: none; }
+.restable th.mv-nocase { text-transform: none; }
+
+/* Step 6: the live EMG is the main area (left), the cue / references at the side (2026-12-04, user) */
+.mv-main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 16px; align-items: start; margin-bottom: 16px; }
+.mv-sig { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.mv-side { display: flex; flex-direction: column; gap: 16px; position: sticky; top: 72px; min-width: 0; }
+.mv-side .mv-cue { min-height: 96px; }
+.mv-side .mv-pick .mv-test { min-width: 0; }
+/* every sensor's trace on one screen, no scrolling: the rows share the window height (--emg-n = rows, set by app.js).
+   Above the rows: top bar, page title, EMG head (~215 px); below: the hint line (~40 px); per row 22 px of padding / gap */
+.view[data-view="mvc"] .emgplot { height: clamp(34px, calc((100vh - 262px) / var(--emg-n, 6) - 22px), 220px); }
+.view[data-view="mvc"] .viewhead { margin-bottom: 8px; }
+#mvStart.stop { background: var(--bad); }
+.view[data-view="mvc"] .emgrow { grid-template-columns: 96px minmax(0, 1fr); }
+.mv-sighint { color: var(--text-3); margin: 0 2px; }
+.mv-sw { display: inline-block; width: 12px; height: 10px; border-radius: 2px; vertical-align: -1px; }
+.mv-sw.ready { background: var(--warn-soft); border: 1px solid var(--warn); }
+.mv-sw.go { background: var(--bad-soft); border: 1px solid var(--bad); }
+@media (max-width: 1100px) { .mv-main { grid-template-columns: minmax(0, 1fr); } .mv-side { position: static; } }
