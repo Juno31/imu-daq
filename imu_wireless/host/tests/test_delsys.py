@@ -15,6 +15,12 @@
   D10 live view: streams between trials (5 ms min/max/sum-of-squares bins, nothing written); a trial joins the
       stream without a new START, starts on a whole sample with exact values and a valid sync window; Stop keeps the
       stream, Live view off sends STOP
+  D11 Trigno Control Utility from the GUI: with nothing on the command port of this PC, Connect starts the utility
+      (setting tcu_path) once and connects when it answers; a trial's Start and the start-up connect wait for the same
+      connect; no start when the path is missing, the host is another PC, or "Start the utility" is off; a clear
+      error when it never answers
+  D12 sensor watch: between trials the paired / active state of every slot is re-read (a sensor switched off, a
+      sensor paired later), not while the base streams; a closed utility is noticed and shown as disconnected
   D8  tools/emg_sync.py: on a synthetic trial with a known IMU <-> EMG offset and a tap in both, the tap offset is
       within the tap accuracy (10 ms + 3.4 ms) of the truth and inside the timestamp window (error_ms 0)
 
@@ -237,7 +243,7 @@ class EmgWithRecordings(unittest.TestCase):
         port = s.getsockname()[1]
         s.close()                                      # nothing listens here
         self.app.emg.ports = (port, port + 3, port + 4)
-        self.app.emg.set_cfg({"enabled": True})
+        self.app.emg.set_cfg({"enabled": True, "tcu_auto": False})
         t0 = time.time()
         d, r = self.record(secs=0.1)
         self.assertLess(time.time() - t0, 5.0)
@@ -285,6 +291,186 @@ class EmgWithRecordings(unittest.TestCase):
         self.assertEqual(self.app.emg.cfg["names"], {"1": "ESL"})
         with self.assertRaises(ValueError):
             self.app.emg.set_cfg({"host": "bad host"})
+
+
+def free_base_port():
+    """A port P with P, P + 3 and P + 4 free (the simulator's command / EMG / AUX ports)."""
+    import socket
+    for _ in range(50):
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        p = s.getsockname()[1]
+        s.close()
+        if p + 4 > 65535:
+            continue
+        ok = True
+        for q in (p + 3, p + 4):
+            t = socket.socket()
+            try:
+                t.bind(("127.0.0.1", q))
+            except OSError:
+                ok = False
+            finally:
+                t.close()
+        if ok:
+            return p
+    raise RuntimeError("no free ports")
+
+
+class TcuLaunch(unittest.TestCase):
+    """D11: Connect starts the Trigno Control Utility (a stand-in that brings up the simulator after a delay)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="imu_tcu_test_")
+        self._settings = server.SETTINGS_FILE
+        server.SETTINGS_FILE = os.path.join(self.tmp, "settings.json")
+        self.app = server.App(os.path.join(self.tmp, "data"))
+        self.emg = self.app.emg
+        self.exe = os.path.join(self.tmp, "SensorBaseControl.exe")
+        open(self.exe, "w").close()
+        self.p = free_base_port()
+        self.emg.ports = (self.p, self.p + 3, self.p + 4)
+        self.emg.cfg.update(enabled=True, host="127.0.0.1", tcu_auto=True, tcu_path=self.exe)
+        self.spawned, self.sim = [], None
+
+        def spawn(path, delay=1.0):
+            self.spawned.append(path)
+
+            def up():
+                time.sleep(delay)
+                self.sim = sim_delsys.SimTrigno(base_port=self.p, pattern=True)
+            import threading
+            threading.Thread(target=up, daemon=True).start()
+            return None
+        self.emg._spawn_tcu = spawn
+
+    def tearDown(self):
+        self.emg.shutdown()
+        if self.sim:
+            self.sim.close()
+        server.SETTINGS_FILE = self._settings
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_connect_starts_the_utility(self):
+        t0 = time.time()
+        snap = self.emg.connect()
+        self.assertEqual(self.spawned, [self.exe])
+        self.assertTrue(snap["connected"])
+        self.assertGreater(time.time() - t0, 0.9)
+        self.assertEqual(snap["busy_text"], "")
+        self.assertFalse(self.emg.busy)
+        self.emg.connect()                             # already running: no second start
+        self.assertEqual(len(self.spawned), 1)
+
+    def test_startup_connect_and_trial_start_share_it(self):
+        board = TimedBoard(self.app)
+        self.app.link.send = board.send
+        self.app.link.connected = True
+        self.app.link.kind, self.app.link.addr = "wifi", "test:3333"
+        board.text(INFO)
+        self.app.settings["record_extras"] = False
+        self.app.emg_autoconnect()                     # as the GUI does on start-up with Record EMG on
+        time.sleep(0.2)
+        self.assertTrue(self.emg.busy)
+        self.assertTrue(self.emg.snapshot()["busy_text"])
+        board.stream(20)
+        r = self.app.start({"date": "261204", "subject": "E01", "task": "flexion", "trial": 1})
+        board.stream(30)
+        time.sleep(0.4)
+        self.app.stop()
+        board.stream(10)
+        self.assertTrue(r["emg"])
+        self.assertEqual(len(self.spawned), 1, "one utility start for both")
+        self.assertTrue(os.path.exists(os.path.join(self.app.data_dir, r["rel"], "emg.csv")))
+
+    def test_no_start_when_not_wanted(self):
+        os.remove(self.exe)
+        t0 = time.time()
+        with self.assertRaises(RuntimeError) as e:
+            self.emg.connect()
+        self.assertIn("not at", str(e.exception))
+        open(self.exe, "w").close()
+        self.emg.cfg["tcu_auto"] = False
+        with self.assertRaises(RuntimeError) as e:
+            self.emg.connect()
+        self.assertIn("start the Trigno Control Utility", str(e.exception))
+        self.emg.cfg.update(tcu_auto=True, host="127.0.0.2")   # another PC (refused at once on loopback)
+        with self.assertRaises(RuntimeError) as e:
+            self.emg.connect()
+        self.assertIn("on 127.0.0.2", str(e.exception))
+        self.assertEqual(self.spawned, [])
+        self.assertLess(time.time() - t0, 10.0)
+        self.assertFalse(self.emg.busy)
+
+    def test_never_answers(self):
+        import delsys
+        self.emg._spawn_tcu = lambda path: self.spawned.append(path)
+        old, delsys.TCU_WAIT_S = delsys.TCU_WAIT_S, 1.0
+        try:
+            with self.assertRaises(RuntimeError) as e:
+                self.emg.connect()
+        finally:
+            delsys.TCU_WAIT_S = old
+        self.assertIn("nothing answered", str(e.exception))
+        self.assertEqual(self.spawned, [self.exe])
+        self.assertFalse(self.emg.busy)
+        self.assertEqual(self.emg.snapshot()["busy_text"], "")
+
+
+class SensorWatch(unittest.TestCase):
+    """D12"""
+
+    def setUp(self):
+        import delsys
+        self.delsys = delsys
+        self._w, delsys.WATCH_S = delsys.WATCH_S, 0.2
+        self.logs = []
+        self.sim = sim_delsys.SimTrigno(pattern=True, paired=(1, 2))
+        self.t = delsys.Trigno(lambda lvl, txt, src="emg": self.logs.append((lvl, txt)),
+                               {"enabled": True, "tcu_auto": False}, ports=self.sim.ports)
+        self.t.connect()
+
+    def tearDown(self):
+        self.t.shutdown()
+        self.sim.close()
+        self.delsys.WATCH_S = self._w
+
+    def state(self):
+        return {x["slot"]: x["active"] for x in self.t.sensors if x["paired"]}
+
+    def wait(self, cond, secs=3.0):
+        end = time.time() + secs
+        while time.time() < end and not cond():
+            time.sleep(0.05)
+        return cond()
+
+    def test_sensor_off_and_new_sensor(self):
+        self.assertEqual(self.state(), {1: True, 2: True})
+        self.sim.inactive.add(2)
+        self.assertTrue(self.wait(lambda: self.state() == {1: True, 2: False}))
+        self.assertTrue(any("sensor 2: paired, not active" in t for _, t in self.logs))
+        self.sim.paired.add(5)
+        self.sim.inactive.discard(2)
+        self.assertTrue(self.wait(lambda: self.state() == {1: True, 2: True, 5: True}))
+        s5 = next(x for x in self.t.sensors if x["slot"] == 5)
+        self.assertEqual(s5["start_index"], "5")
+        self.assertLess(self.t.snapshot()["sensors_age_s"], 1.0)
+
+    def test_not_while_streaming(self):
+        self.t.preview(True)
+        try:
+            time.sleep(0.3)
+            n0 = sum(1 for _, c in self.sim.commands if c.startswith("SENSOR"))
+            time.sleep(0.8)
+            n1 = sum(1 for _, c in self.sim.commands if c.startswith("SENSOR"))
+            self.assertEqual(n0, n1, "no sensor queries while the base streams")
+        finally:
+            self.t.preview(False)
+
+    def test_utility_closed(self):
+        self.sim.close()
+        self.assertTrue(self.wait(lambda: not self.t.connected))
+        self.assertRegex(self.t.snapshot()["error"], "lost the Trigno SDK|Trigno SDK closed")   # command or data port
 
 
 class TapTool(unittest.TestCase):

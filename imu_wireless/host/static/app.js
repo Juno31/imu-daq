@@ -576,6 +576,11 @@
     if (j) toast("Connected to the Trigno SDK");
   };
   $("btnEmgDisconnect").onclick = () => tryApi("/api/emg/action", { action: "disconnect" });
+  $("emgTcuAuto").addEventListener("change", () => emgCfg({ tcu_auto: $("emgTcuAuto").checked }));
+  $("emgTcuPath").addEventListener("change", async () => {
+    const j = await emgCfg({ tcu_path: $("emgTcuPath").value.trim() });
+    if (!j) $("emgTcuPath").value = (S.emg && S.emg.cfg.tcu_path) || "";
+  });
   $("emgFile").addEventListener("change", async () => {
     const j = await emgCfg({ file_name: $("emgFile").value.trim() || "emg" });
     if (!j) $("emgFile").value = (S.emg && S.emg.cfg.file_name) || "emg";   // refused: back to the saved pattern
@@ -620,9 +625,14 @@
     for (const [id, k] of [["emgSaveAux", "save_aux"], ["emgSaveTiming", "save_timing"]])
       if (document.activeElement !== $(id)) $(id).checked = cfg[k] !== false;
     for (const id of ["emgFile", "emgColumns", "emgSaveAux", "emgSaveTiming"]) $(id).disabled = lock;
+    if (document.activeElement !== $("emgTcuAuto")) $("emgTcuAuto").checked = cfg.tcu_auto !== false;
+    if (document.activeElement !== $("emgTcuPath")) $("emgTcuPath").value = cfg.tcu_path || "";
+    $("emgTcuAuto").disabled = $("emgTcuPath").disabled = lock;
+    $("emgTcuMissing").hidden = m.tcu_found !== false || cfg.tcu_auto === false || !/^(127\.0\.0\.1|localhost|::1)$/i.test(cfg.host || "127.0.0.1");
     emgPreview();
     $("btnEmgConnect").disabled = lock || m.busy;
     if (!m.busy) setTxt("btnEmgConnect", m.connected ? "Reconnect" : "Connect");
+    else setTxt("btnEmgConnect", m.busy_text ? "Starting TCU…" : "Connecting…");
     $("btnEmgDisconnect").disabled = lock || !m.connected;
     const live = m.live || {}, r = m.rates || {};
     const rate = (v, nom) => v == null ? (nom ? `${nom} Hz` : "—") : `${v.toFixed(0)} / ${nom || "?"} Hz`;
@@ -649,7 +659,7 @@
     // status tile
     const nAct = act.filter((s) => s.active).length;
     if (!cfg.enabled) tile("stEmg", "", "Off", "trials without EMG");
-    else if (m.busy) tile("stEmg", "warn", "Connecting…", "Trigno SDK");
+    else if (m.busy) tile("stEmg", "warn", m.busy_text ? "Starting utility…" : "Connecting…", "Trigno SDK");
     else if (!m.connected) tile("stEmg", m.error ? "bad" : "warn", "Not connected", m.error ? "SDK not found: Settings → Delsys EMG" : "Settings → Delsys EMG → Connect");
     else if (!nAct) tile("stEmg", "bad", "No sensors", "pair in Trigno Control Utility");
     else if (m.streaming) tile("stEmg", "ok live", "REC", `${nAct} sensors · ${live.emg_hz != null ? live.emg_hz.toFixed(0) : "…"} Hz`);

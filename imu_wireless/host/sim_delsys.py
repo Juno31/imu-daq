@@ -24,6 +24,8 @@ FRAME_S, EMG_PER_FRAME, AUX_PER_FRAME = 0.0135, 27, 2
 class SimTrigno:
     def __init__(self, base_port=0, paired=(1, 2, 3, 4), pattern=False, latency_s=0.0, start_delay_s=0.0):
         self.paired = set(paired)
+        self.inactive = set()                            # paired but switched off / out of range
+        self.cmd_conns = []
         self.pattern, self.latency_s = pattern, latency_s
         self.start_delay_s = start_delay_s                # as TCU 3.5.9: START / STOP answered 1.5-2.7 s later
         self.running = False
@@ -54,6 +56,7 @@ class SimTrigno:
                 c, _ = self.socks[0].accept()
             except OSError:
                 return
+            self.cmd_conns.append(c)
             threading.Thread(target=self._serve_cmd, args=(c,), daemon=True).start()
 
     def _accept_data(self, name, s):
@@ -93,7 +96,7 @@ class SimTrigno:
         if len(p) >= 3 and p[0] == "SENSOR" and p[1].isdigit():
             n, q = int(p[1]), " ".join(p[2:])
             on = n in self.paired
-            ans = {"PAIRED?": "YES" if on else "NO", "ACTIVE?": "YES" if on else "NO", "TYPE?": "A",
+            ans = {"PAIRED?": "YES" if on else "NO", "ACTIVE?": "YES" if on and n not in self.inactive else "NO", "TYPE?": "A",
                    "MODE?": "MODE 7", "STARTINDEX?": str(n), "EMGCHANNELCOUNT?": "1", "AUXCHANNELCOUNT?": "6"}
             if q in ans:
                 return ans[q]
@@ -169,6 +172,12 @@ class SimTrigno:
         for s in self.socks:
             try:
                 s.close()
+            except OSError:
+                pass
+        for c in self.cmd_conns:                         # the utility closed: its connections end too
+            try:
+                c.shutdown(socket.SHUT_RDWR)
+                c.close()
             except OSError:
                 pass
         for cs in self.data_conns.values():

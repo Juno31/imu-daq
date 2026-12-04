@@ -534,6 +534,13 @@
       <button class="btn small" id="btnEmgConnect" title="Connect to the Trigno Control Utility and read the sensors (again)">Connect</button>
       <button class="btn small ghost" id="btnEmgDisconnect" title="Close the connection to the Trigno SDK">Disconnect</button>
     </div>
+    <div class="row">
+      <label class="switch" title="When the host is this PC and the Trigno Control Utility is not running, Connect starts it and waits for it (about 8 s)"><input type="checkbox" id="emgTcuAuto"><span></span> Start the Trigno Control Utility on Connect</label>
+    </div>
+    <div class="row">
+      <label class="f-host f-emgfile" title="SensorBaseControl.exe, installed with EMGworks">Utility<input id="emgTcuPath" class="mono" autocomplete="off" spellcheck="false"></label>
+    </div>
+    <p class="cap warn" id="emgTcuMissing" hidden>SensorBaseControl.exe is not at this path.</p>
     <div class="camlist" id="emgList"></div>
     <h3 class="gpsub">Files <span class="hint">in each trial folder</span></h3>
     <div class="row">

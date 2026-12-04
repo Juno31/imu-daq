@@ -101,7 +101,7 @@
 @media (max-width: 1200px) { .cxrow { grid-template-columns: 1fr; } }
 .cx-card .cardhead { flex-wrap: wrap; gap: 8px; }
 .cx-card .cardhead .tools { display: flex; align-items: center; gap: 8px; }
-.ctiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+.ctiles { display: grid; grid-template-columns: repeat(var(--n, 4), minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
 @media (max-width: 900px) { .ctiles { grid-template-columns: 1fr 1fr; } }
 .ctile { text-align: left; font: inherit; color: var(--text); background: var(--surface-2); border: 1px solid var(--border);
   border-radius: 10px; padding: 9px 12px; display: flex; flex-direction: column; gap: 2px; cursor: pointer; min-width: 0; }

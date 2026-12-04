@@ -13,8 +13,10 @@ Source for every protocol detail: Delsys "Trigno SDK User's Guide" MAN-025-3-5 (
                         MAX SAMPLES EMG? / FRAME INTERVAL? (and AUX), as the guide says, and saved
 
 The EMGworks application is not used: the Trigno Control Utility (installed with EMGworks, or standalone for SDK
-users) must be running on this PC or on another PC on the network (setting "host"). Close EMGworks first; the guide
-does not say whether both can use the base station at once.
+users) must be running on this PC or on another PC on the network (setting "host"). When the host is this PC and
+nothing answers on the command port, Connect starts it (setting "tcu_auto", program "tcu_path", default the EMGworks
+install's SensorBaseControl.exe) and waits up to TCU_WAIT_S for its server; on the lab PC it answered 7.6 s after launch
+(2026-12-04). Close EMGworks first; the guide does not say whether both can use the base station at once.
 
 Per trial (<trial>/), <base> = the file-name pattern of the settings (default "emg"; {trial}, {subject}, {task},
 {date}, {trialno} are filled in, e.g. "{trial}_emg" -> sub01_walking_trial01_emg):
@@ -41,6 +43,7 @@ import json
 import os
 import socket
 import struct
+import subprocess
 import threading
 import time
 
@@ -182,13 +185,32 @@ class TrialWriter:
                     pass
 
 
+DEFAULT_TCU = r"C:\Program Files (x86)\Delsys, Inc\EMGworks\SensorBaseControl.exe"
+WATCH_S = 3.0                                            # between trials: re-read which sensors are paired / active
+TCU_WAIT_S = 45.0                                        # launch -> command port answering (lab PC: 7.6 s)
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+def emgworks_running():
+    """True when EMGworks (EW4App.exe) runs on this PC (Windows only; None when unknown)."""
+    if os.name != "nt":
+        return None
+    try:
+        out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq EW4App.exe", "/NH"], capture_output=True, text=True,
+                             timeout=5, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return "ew4app.exe" in out.lower()
+
+
 class Trigno:
     """The Trigno SDK server: connect, read the sensors, START / STOP with each trial, write the trial's EMG files."""
 
     def __init__(self, log, cfg=None, ports=(CMD_PORT, EMG_PORT, AUX_PORT)):
         self.log = log                                   # log(level, text, source)
         self.cfg = {"enabled": False, "host": "127.0.0.1", "require": False, "names": {},
-                    "file_name": "emg", "save_aux": True, "save_timing": True, "columns": "active"}
+                    "file_name": "emg", "save_aux": True, "save_timing": True, "columns": "active",
+                    "tcu_auto": True, "tcu_path": DEFAULT_TCU}
         self.cfg.update(cfg or {})
         self.ports = tuple(ports)
         self.lock = threading.RLock()
@@ -216,6 +238,11 @@ class Trigno:
         self.live = {"emg": 0, "aux": 0, "t": 0.0}       # samples seen since connect (live rate in the GUI)
         self.rate_hist = []
         self.busy = False
+        self.tcu_proc = None                             # the TCU this program started (left running on exit)
+        self.conn_lock = threading.Lock()
+        self.busy_text = ""
+        self.sensors_t = None                            # PC time the sensor states were last read
+        self.watch_gen = 0
 
     # ---------------- command port ----------------
     def _send(self, text, timeout=5.0):
@@ -254,8 +281,21 @@ class Trigno:
         except OSError as e:
             raise RuntimeError(f"Trigno SDK: {e}") from None
 
-    def connect(self):
-        """Open the command and both data ports, set the documented fixed rates, read the base and the sensors."""
+    def connect(self, if_needed=False):
+        """Open the command and both data ports, set the documented fixed rates, read the base and the sensors.
+        One connect at a time (Connect button, the start-up connect, a trial's Start); if_needed: keep a connection."""
+        with self.conn_lock:
+            if if_needed and self.connected:
+                return self.snapshot()
+            self.busy = True
+            try:
+                self._connect()
+            finally:
+                self.busy = False
+                self.busy_text = ""
+            return self.snapshot()
+
+    def _connect(self):
         if self.running and self.cmd:                    # live view on: stop the stream before reconnecting
             self.monitor = False
             self._end_stream()
@@ -264,8 +304,11 @@ class Trigno:
         try:
             c = socket.create_connection((host, self.ports[0]), timeout=3.0)
         except OSError as e:
-            self.error = f"no Trigno SDK at {host}:{self.ports[0]} ({e.strerror or e}): start the Trigno Control Utility"
-            raise RuntimeError(self.error) from None
+            if not (self.cfg.get("tcu_auto") and host.lower() in LOCAL_HOSTS):
+                self.error = (f"no Trigno SDK at {host}:{self.ports[0]} ({e.strerror or e}): start the Trigno Control "
+                              f"Utility" + ("" if host.lower() in LOCAL_HOSTS else f" on {host}"))
+                raise RuntimeError(self.error) from None
+            c = self._start_tcu(host)
         c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         with self.lock:
             self.cmd, self.cmd_buf = c, b""
@@ -296,10 +339,48 @@ class Trigno:
             self.error = str(e)
             self.disconnect(keep_error=True)
             raise RuntimeError(self.error) from None
+        self.watch_gen += 1
+        threading.Thread(target=self._watch, args=(self.watch_gen,), daemon=True, name="trigno-watch").start()
         n = sum(1 for s in self.sensors if s["paired"] and s["active"])
         self.log("ok", f"Trigno SDK {self.version or '?'} at {host}: {n} sensor(s) active, EMG {self.rates.get('emg_hz')} Hz, "
                        f"AUX {self.rates.get('aux_hz')} Hz", "emg")
-        return self.snapshot()
+
+    def _spawn_tcu(self, path):
+        """Start the Trigno Control Utility, detached so that it outlives this program."""
+        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        return subprocess.Popen([path], cwd=os.path.dirname(path) or None, creationflags=flags,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                close_fds=True)
+
+    def _start_tcu(self, host):
+        """Nothing answers on this PC: start the TCU (setting tcu_path) and wait for its command port."""
+        path = self.cfg.get("tcu_path") or DEFAULT_TCU
+        if not os.path.isfile(path):
+            self.error = (f"no Trigno SDK at {host}:{self.ports[0]} and the Trigno Control Utility is not at {path}: "
+                          f"set its path in Settings → Delsys EMG")
+            raise RuntimeError(self.error)
+        if emgworks_running():
+            self.log("warn", "EMGworks is running: close it if the base does not answer (both use the base station)",
+                     "emg")
+        self.log("info", f"starting the Trigno Control Utility ({os.path.basename(path)}) …", "emg")
+        self.busy_text = "Starting the Trigno Control Utility…"
+        try:
+            self.tcu_proc = self._spawn_tcu(path)
+        except OSError as e:
+            self.error = f"could not start the Trigno Control Utility ({e.strerror or e})"
+            raise RuntimeError(self.error) from None
+        t0 = time.time()
+        while time.time() - t0 < TCU_WAIT_S:
+            try:
+                c = socket.create_connection((host, self.ports[0]), timeout=1.0)
+            except OSError:
+                time.sleep(0.25)
+                continue
+            self.log("ok", f"Trigno Control Utility answered {time.time() - t0:.1f} s after start", "emg")
+            return c
+        self.error = (f"started the Trigno Control Utility but nothing answered on {host}:{self.ports[0]} within "
+                      f"{TCU_WAIT_S:.0f} s: check its window (base connected?)")
+        raise RuntimeError(self.error)
 
     def read_setup(self):
         """Fixed documented rates, little-endian, then the base and each sensor slot (Appendix I queries)."""
@@ -337,6 +418,53 @@ class Trigno:
             out.append(s)
         self.sensors = out
 
+    def _watch(self, gen):
+        """While connected and the base is not streaming: every WATCH_S, ask which sensors are paired and active
+        (sensor switched on / off, out of range, paired in the utility) and notice a closed utility."""
+        while self.watch_gen == gen:
+            time.sleep(WATCH_S)
+            if self.watch_gen != gen or not self.connected:
+                return
+            if self.running or self.streaming or self.busy:
+                continue
+            try:
+                self.refresh_sensors()
+            except RuntimeError as e:
+                if self.watch_gen != gen or self.running or self.busy:
+                    continue
+                self.error = f"lost the Trigno SDK ({e}): is the Trigno Control Utility still open?"
+                self.log("warn", self.error, "emg")
+                self.disconnect(keep_error=True)
+                return
+
+    def refresh_sensors(self):
+        """Paired / active of every slot (the rest of each sensor's details only when it is new or changed)."""
+        old = {x["slot"]: x for x in self.sensors}
+        out = []
+        for n in range(1, SLOTS + 1):
+            if self.running or self.busy:
+                return                                   # a trial or a connect took over: leave the list as it was
+            paired = self.query(f"SENSOR {n} PAIRED?").upper().startswith("YES")
+            s = {"slot": n, "paired": paired, "active": False}
+            if paired:
+                s["active"] = self.query(f"SENSOR {n} ACTIVE?").upper().startswith("YES")
+                o = old.get(n) or {}
+                if o.get("paired") and o.get("type") is not None:
+                    s.update({k: o.get(k) for k in ("type", "mode", "start_index", "emg_channels", "aux_channels")})
+                else:
+                    s.update(type=self.query(f"SENSOR {n} TYPE?"), mode=self.query(f"SENSOR {n} MODE?"),
+                             start_index=self.query(f"SENSOR {n} STARTINDEX?"),
+                             emg_channels=self.query(f"SENSOR {n} EMGCHANNELCOUNT?"),
+                             aux_channels=self.query(f"SENSOR {n} AUXCHANNELCOUNT?"))
+            out.append(s)
+        for s in out:
+            o = old.get(s["slot"]) or {}
+            if s["paired"] and (bool(o.get("active")) != s["active"] or not o.get("paired")):
+                self.log("info" if s["active"] else "warn",
+                         f"EMG sensor {s['slot']}: " + ("active" if s["active"] else "paired, not active"), "emg")
+        self.sensors = out
+        self.sensors_t = time.time()
+
     def disconnect(self, keep_error=False):
         with self.lock:
             socks = [self.cmd] + [p.sock for p in self.data.values()]
@@ -344,6 +472,7 @@ class Trigno:
             for p in self.data.values():
                 p.sock = None
             self.connected = self.streaming = self.running = self.monitor = False
+            self.watch_gen += 1
             if not keep_error:
                 self.error = ""
         for s in socks:
@@ -366,7 +495,7 @@ class Trigno:
                 break
             port.feed(data, time.time())
         if port.sock is sock and self.connected:
-            self.error = f"Trigno SDK closed the {port.name.upper()} data port"
+            self.error = f"Trigno SDK closed the {port.name.upper()} data port: is the Trigno Control Utility still open?"
             self.log("warn", self.error, "emg")
             self.connected = False
 
@@ -504,8 +633,7 @@ class Trigno:
             base = file_base(self.cfg.get("file_name"), fields or {"trial": os.path.basename(folder)})
         except ValueError as e:
             raise RuntimeError(f"EMG did not start: {e}") from None
-        if not self.connected:
-            self.connect()
+        self.connect(if_needed=True)                     # waits for a connect already under way
         joined = self.running                            # live view on: the stream goes on, the trial joins it
         if not joined:
             self.read_setup()                            # sensors may have been paired / switched since Connect
@@ -631,7 +759,12 @@ class Trigno:
             file_base(fn, {"trial": "sub01_task_trial01", "subject": "sub01", "task": "task", "date": "261204",
                            "trialno": "01"})         # ValueError when unusable
             self.cfg["file_name"] = fn
-        for k in ("save_aux", "save_timing"):
+        if "tcu_path" in cfg:
+            tp = str(cfg["tcu_path"]).strip().strip('"') or DEFAULT_TCU
+            if not tp.lower().endswith(".exe") and os.name == "nt":
+                raise ValueError("Trigno Control Utility: the path of SensorBaseControl.exe")
+            self.cfg["tcu_path"] = tp
+        for k in ("save_aux", "save_timing", "tcu_auto"):
             if k in cfg:
                 self.cfg[k] = bool(cfg[k])
         if "columns" in cfg:
@@ -647,7 +780,9 @@ class Trigno:
         return {"cfg": self.cfg, "connected": self.connected, "error": self.error, "version": self.version,
                 "base": self.base, "rates": self.rates, "sensors": self.sensors, "streaming": self.streaming,
                 "running": self.running, "monitor": self.monitor, "live_meta": self.live_meta(),
-                "busy": self.busy, "live": self.live_rates() if self.connected else None}
+                "busy": self.busy, "busy_text": self.busy_text,
+                "sensors_age_s": round(time.time() - self.sensors_t, 1) if self.sensors_t else None, "live": self.live_rates() if self.connected else None,
+                "tcu_found": os.path.isfile(self.cfg.get("tcu_path") or DEFAULT_TCU)}
 
     def shutdown(self):
         self.monitor = False
