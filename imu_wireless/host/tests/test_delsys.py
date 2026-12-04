@@ -10,6 +10,8 @@
   D5  sync window: emg.json emg_t0_window contains the simulator's true sample-0 time, with and without link latency,
       and its width is within latency + one frame interval (13.5 ms)
   D6  the IMU recording itself is unchanged (all frames, none missing); jig trials never start the EMG
+  D9  file names: the Settings pattern ({trial} {subject} {task} {date} {trialno}) names the EMG files, Save AUX /
+      Save timing off leave those out, columns "all" keeps 16 EMG columns (default: active sensors), emg.json lists them
   D8  tools/emg_sync.py: on a synthetic trial with a known IMU <-> EMG offset and a tap in both, the tap offset is
       within the tap accuracy (10 ms + 3.4 ms) of the truth and inside the timestamp window (error_ms 0)
 
@@ -104,13 +106,13 @@ class EmgWithRecordings(unittest.TestCase):
         self.assertEqual(meta["samples"]["aux"], self.sim.k_aux)
         with open(os.path.join(d, "emg.csv"), newline="") as f:
             rows = list(csv.reader(f))
-        self.assertEqual(rows[0][:4], ["sample", "t_s", "ESL_emg", "ESR_emg"])
+        self.assertEqual(rows[0], ["sample", "t_s", "ESL_emg", "ESR_emg", "S3_emg", "S4_emg"], "active sensors only")
         self.assertEqual(len(rows) - 1, self.sim.k_emg)
         for i, row in enumerate(rows[1:]):
             self.assertEqual(int(row[0]), i)
             self.assertAlmostEqual(float(row[1]), i / 2000.0, places=6)
-            for c in range(1, 17):
-                self.assertEqual(float(row[1 + c]), (i % 65536) + c / 16, f"sample {i} channel {c}")
+            for col, c in enumerate((1, 2, 3, 4)):
+                self.assertEqual(float(row[2 + col]), (i % 65536) + c / 16, f"sample {i} channel {c}")
         with open(os.path.join(d, "emg_aux.csv"), newline="") as f:
             rows = list(csv.reader(f))
         self.assertEqual(len(rows[0]), 2 + 4 * 9, "AUX columns of the 4 active sensors only")
@@ -152,6 +154,31 @@ class EmgWithRecordings(unittest.TestCase):
         self.assertEqual(meta["samples"]["emg"], self.sim.k_emg)
         self.assertLess(self.board.times["E"], self.cmd_time("STOP")[0])
         self.imu_ok(d)
+
+    def test_file_name_pattern_and_options(self):
+        """D9: the file-name pattern names the trial's EMG files; Save AUX / timing off leaves them out; 'all' keeps
+        16 EMG columns; emg.json keeps its name and lists the files; a bad pattern is refused in Settings."""
+        self.use_sim()
+        self.app.emg.set_cfg({"file_name": "{trial}_EMG", "save_aux": False, "save_timing": False, "columns": "all"})
+        d, r = self.record(secs=0.3)
+        name = os.path.basename(d)
+        self.assertEqual(sorted(f for f in os.listdir(d) if "EMG" in f or f.startswith("emg")),
+                         sorted([f"{name}_EMG.csv", "emg.json"]))
+        meta = json.load(open(os.path.join(d, "emg.json")))
+        self.assertEqual(meta["files"], {"emg": f"{name}_EMG.csv", "aux": None, "timing": None})
+        self.assertEqual(meta["samples"]["aux"], self.sim.k_aux, "AUX still counted when not saved")
+        with open(os.path.join(d, f"{name}_EMG.csv"), newline="") as f:
+            rows = list(csv.reader(f))
+        self.assertEqual(len(rows[0]), 2 + 16)
+        self.assertEqual(len(rows) - 1, self.sim.k_emg)
+        self.assertEqual(self.app.last_summary["emg_files"], [f"{name}_EMG.csv"])
+        self.app.emg.set_cfg({"file_name": "{subject}-{task}-{date}-t{trialno}"})
+        d2, _ = self.record(secs=0.2, body={"trial": 2})
+        self.assertTrue(os.path.isfile(os.path.join(d2, "E01-flexion-261203-t02.csv")))
+        for bad in ("a/b", "has space", "{nope}", "imu", "events", "{trial"):
+            with self.assertRaises(ValueError, msg=bad):
+                self.app.emg.set_cfg({"file_name": bad})
+        self.assertEqual(self.app.emg.cfg["file_name"], "{subject}-{task}-{date}-t{trialno}")
 
     def test_two_trials_in_a_row(self):
         self.use_sim()

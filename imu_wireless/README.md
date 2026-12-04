@@ -175,7 +175,7 @@ They feed packets built as the firmware builds them through the link parser into
 | `imu_filled.csv` | `imu.csv` with every missing frame taken from the SD copy (`src` = `link` or `sd`) |
 | `spine_cal.json`, `session_info.json`, `participant.json` | calibration and info at the time of recording |
 | `video/` | with GoPros on: `<trial>_cam1.mp4` (`_cam1_ch01.mp4`, … for long videos split into chapters on the card), and `video.json`: each camera's model, serial, video settings, PC times of the start request / answer / first "encoding" state and of the stop, and the files (copied, or still on the card with their SD path). `sync_tap.json` from `tools/gopro_sync.py`, `sync.json` = offsets set by hand in Review |
-| `emg.csv` · `emg_aux.csv` · `emg_timing.csv` · `emg.json` | with Delsys EMG on: EMG of the 16 sensor slots (`sample, t_s`, `<name>_emg`, 2000 Hz, as the Trigno SDK delivers it), the 9 AUX channels of each sensor active at Start (`<name>_aux1..9`, 148.148 Hz), the PC arrival time of every data block, and the base, sensors, rates, sample counts, START / STOP times and the sync window. `emg_sync_tap.json` from `tools/emg_sync.py` |
+| `<emg>.csv` · `<emg>_aux.csv` · `<emg>_timing.csv` · `emg.json` | with Delsys EMG on (`<emg>` = the file name set in Settings, default `emg`): EMG of the active sensors, or all 16 slots (`sample, t_s`, `<name>_emg`, 2000 Hz), the 9 AUX channels of each sensor active at Start (`<name>_aux1..9`, 148.148 Hz; optional), the PC arrival time of every data block (optional), and `emg.json` (always this name): base, sensors, rates, sample counts, START / STOP times, the sync window and `files` (the names used). `emg_sync_tap.json` from `tools/emg_sync.py` |
 | `imu_corrected.csv` · `imu_corrected.json` | optional, from `python host/sensor_correction.py <recording>`: every source column unchanged plus per IMU `ax_c … gz_c` (accelerometer / gyroscope corrected with the newest valid six-face jig calibration); the JSON names the calibration file (path, SHA-256) and the parameters used. The accelerometer is corrected only where a leave-one-face-out check shows the correction helps; the quaternions are not corrected. |
 
 ### Settings (⚙ in the top bar, key `S`)
@@ -186,7 +186,11 @@ A drawer on the right, as in the IMU DAQ GUI:
   not start), *Connect* / *Disconnect*, the cameras found (battery, SD card, recording, copy progress) and their video
   settings (resolution, frame rate, lens, HyperSmooth: same on all cameras, applied again whenever a camera connects).
 - **Delsys EMG:** *Record EMG*, *Require EMG*, the Trigno SDK host, *Connect* / *Disconnect*, the paired sensors (give
-  each slot a name, e.g. `ESL`, to name its columns), live EMG / AUX rates, base serial and firmware.
+  each slot a name, e.g. `ESL`, to name its columns), live EMG / AUX rates, base serial and firmware. **Files:** the
+  file name (fields `{trial}` = trial folder name, `{subject}`, `{task}`, `{date}`, `{trialno}`; e.g. `{trial}_emg` →
+  `sub01_walking_trial01_emg.csv`; letters, digits, `_ - .` only; the next trial's names are previewed), EMG columns
+  (active sensors, or all 16 slots; all 16 are kept anyway when an active sensor has several EMG channels), *Save AUX*
+  (needed for the tap sync check) and *Save timing log*.
 - **IMU recording:** record accelerometer + gyroscope in every trial, fill missing frames from the SD copy, reconnect
   to the last board at start; frame and accelerometer rates, firmware, IMUs streaming; *Restart IMUs*. The IMU rates
   themselves are firmware constants (`FRAME_PERIOD_US`, `EXTRAS_US`).

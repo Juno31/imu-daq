@@ -871,6 +871,10 @@ body.recording #setupGroup, body.recording #filesPanel { opacity: .4; pointer-ev
 /* Delsys EMG card (Settings drawer) */
 #emgCard .f-host { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); }
 #emgCard .f-host input { width: 150px; }
+#emgCard .f-emgfile input { width: 160px; }
+#emgCard .f-host select { height: 34px; width: 150px; }
+#emgFilePreview { margin: 2px 0 8px; overflow-wrap: anywhere; }
+#emgFilePreview.warn { color: var(--warn); }
 #emgList .camrow { width: 100%; }
 #emgList .emgname { width: 110px; height: 28px; padding: 0 8px; font-size: 13px; }
 #emgList .camrow span:last-child { margin-left: auto; }

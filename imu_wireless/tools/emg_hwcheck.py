@@ -50,7 +50,10 @@ def check_trial(t, folder, secs):
     names = meta.get("names") or {}
     active = [s["slot"] for s in meta["sensors"] if s.get("paired") and s.get("active")]
     h3, h5 = True, {}
-    for fn, key in (("emg.csv", "emg"), ("emg_aux.csv", "aux")):
+    for key in ("emg", "aux"):
+        fn = (meta.get("files") or {}).get(key)
+        if not fn:
+            continue
         with open(os.path.join(folder, fn), newline="") as f:
             rd = csv.reader(f)
             head = next(rd)

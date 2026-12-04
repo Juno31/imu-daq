@@ -488,7 +488,9 @@ class App:
             with self.lock:
                 self.state = "starting"
             try:                                       # EMG streaming before the IMU 'S': it covers the first frame
-                rec.emg = self.emg.start(rec.dir)
+                m = rec.meta
+                rec.emg = self.emg.start(rec.dir, {"trial": rec.name, "subject": m.get("subject"), "task": m.get("task"),
+                                                   "date": m.get("date"), "trialno": f"{int(m.get('trial') or 0):02d}"})
             except RuntimeError as e:
                 rec.event("emg_start_error", str(e))
                 self.log("warn" if not self.emg.cfg.get("require") else "error", str(e), "emg")
@@ -640,6 +642,7 @@ class App:
                     self._emg_events(rec, r["res"], "stop", ("t_stop_sent", "t_stop_ack"))
                     self.last_summary["emg_samples"] = r["samples"]
                     self.last_summary["emg_t0_window_ms"] = r["sync"]["emg_t0_window_ms"]
+                    self.last_summary["emg_files"] = [f for f in r["files"].values() if f]
                     if self.emg.stop_trigger:
                         rec.event("emg_stop_trigger", "the Trigno base stopped on its stop trigger", after_close=True)
             except Exception as e:  # noqa: BLE001

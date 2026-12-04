@@ -10,7 +10,8 @@ D8, true offset from a sync tap (one trial):
   Tap an IMU and a Trigno sensor together, sharply (e.g. tape them together and tap with a pen), ideally right after
   Start. The script finds the tap as the largest deviation of |acceleration| from its median in
     - the IMU's accelerometer (imu.csv, needs "Record accelerometer + gyroscope"; 50 Hz)
-    - the Trigno sensor's AUX channels --aux (default 1,2,3 of that slot in emg_aux.csv; 148 Hz). Which AUX channels
+    - the Trigno sensor's AUX channels --aux (default 1,2,3 of that slot in the AUX file named in emg.json;
+      148 Hz; on the lab's sensor AUX 1-3 are the accelerometer in g). Which AUX channels
       hold the accelerometer depends on the sensor and its mode (Trigno SDK guide, section 7): check in the Trigno
       Control Utility; the default assumes the accelerometer comes first.
   and gives:
@@ -55,9 +56,11 @@ def pc_to_imu(folder):
     return lambda pc: pc - best - t0
 
 
-def find_emg_tap(folder, slot, aux, names):
+def find_emg_tap(folder, slot, aux, names, aux_file="emg_aux.csv"):
     """(EMG time t_s of the largest | |a| - median | peak in the slot's AUX accelerometer, peak)."""
-    with open(os.path.join(folder, "emg_aux.csv"), newline="") as f:
+    if not aux_file:
+        raise SystemExit("this trial has no AUX file (Settings → Delsys EMG → Save AUX was off)")
+    with open(os.path.join(folder, aux_file), newline="") as f:
         rd = csv.reader(f)
         head = next(rd)
         lab = names.get(str(slot)) or f"S{slot}"
@@ -83,7 +86,8 @@ def tap(args):
     folder = args.trial
     meta = json.load(open(os.path.join(folder, "emg.json"), encoding="utf-8"))
     t_imu, p_imu = find_tap(folder, args.imu)
-    t_emg, p_emg = find_emg_tap(folder, args.slot, [int(x) for x in args.aux.split(",")], meta.get("names") or {})
+    t_emg, p_emg = find_emg_tap(folder, args.slot, [int(x) for x in args.aux.split(",")], meta.get("names") or {},
+                                (meta.get("files") or {"aux": "emg_aux.csv"}).get("aux"))
     f = pc_to_imu(folder)
     lo, hi = meta["sync"]["emg_t0_window"]
     win = (f(lo), f(hi))

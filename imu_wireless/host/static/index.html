@@ -516,6 +516,16 @@
       <button class="btn small ghost" id="btnEmgDisconnect" title="Close the connection to the Trigno SDK">Disconnect</button>
     </div>
     <div class="camlist" id="emgList"></div>
+    <h3 class="gpsub">Files <span class="hint">in each trial folder</span></h3>
+    <div class="row">
+      <label class="f-host f-emgfile" title="Name of the trial's EMG files, without .csv. Fields: {trial} (the trial folder name), {subject}, {task}, {date}, {trialno}. Letters, digits, _ - . only.">File name<input id="emgFile" class="mono" autocomplete="off" spellcheck="false" placeholder="emg"></label>
+      <label class="f-host" title="EMG columns in the file">Columns<select id="emgColumns"><option value="active">Active sensors</option><option value="all">All 16 slots</option></select></label>
+    </div>
+    <p class="cap mono" id="emgFilePreview"></p>
+    <div class="row">
+      <label class="switch" title="&lt;name&gt;_aux.csv: the 9 AUX channels (accelerometer etc., 148 Hz) of each active sensor; needed for the tap sync check"><input type="checkbox" id="emgSaveAux"><span></span> Save AUX (accelerometer)</label>
+      <label class="switch" title="&lt;name&gt;_timing.csv: PC arrival time of every data block (for timing analysis)"><input type="checkbox" id="emgSaveTiming"><span></span> Save timing log</label>
+    </div>
     <dl class="stats" id="emgStats">
       <div><dt>EMG</dt><dd id="emgRateEmg">—</dd></div>
       <div><dt>AUX</dt><dd id="emgRateAux">—</dd></div>
@@ -524,8 +534,8 @@
     </dl>
     <p class="note">Runs through the Trigno Control Utility (Delsys Trigno SDK, license-free), not EMGworks: close EMGworks,
       start the Trigno Control Utility, pair the sensors there, then Connect. The EMG starts before the IMUs and stops
-      after them; each trial gets emg.csv (2000 Hz), emg_aux.csv (148 Hz, the sensors' accelerometer etc.), emg.json
-      with the sync window, and emg_* rows in events.csv. Name a sensor (e.g. ESL) to name its columns.</p>
+      after them; each trial gets the EMG (2000 Hz) and AUX (148 Hz, the sensors' accelerometer etc.) files named above,
+      emg.json with the sync window, and emg_* rows in events.csv. Name a sensor (e.g. ESL) to name its columns.</p>
   </section>
 
   <section class="card" id="imuCard">

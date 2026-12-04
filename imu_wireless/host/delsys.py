@@ -16,12 +16,16 @@ The EMGworks application is not used: the Trigno Control Utility (installed with
 users) must be running on this PC or on another PC on the network (setting "host"). Close EMGworks first; the guide
 does not say whether both can use the base station at once.
 
-Per trial (<trial>/):
-  emg.csv           sample, t_s (= sample / fs), one column per EMG channel 1..16 (<name>_emg)
-  emg_aux.csv       sample, t_s, the 9 AUX channels of every sensor that was paired + active at Start (<name>_aux1..9);
-                    all 16 slots if none was reported
-  emg_timing.csv    port, pc_time_s, samples: PC time each block of data arrived and the sample count after it
-  emg.json          base, sensors, rates, sample counts, the start / stop times and the sync window (below)
+Per trial (<trial>/), <base> = the file-name pattern of the settings (default "emg"; {trial}, {subject}, {task},
+{date}, {trialno} are filled in, e.g. "{trial}_emg" -> sub01_walking_trial01_emg):
+  <base>.csv        sample, t_s (= sample / fs), the EMG of each active sensor (<name>_emg); setting columns = "all":
+                    all 16 slots (always all 16 when an active sensor has more than one EMG channel)
+  <base>_aux.csv    sample, t_s, the 9 AUX channels of every sensor that was paired + active at Start (<name>_aux1..9);
+                    all 16 slots if none was reported (setting save_aux)
+  <base>_timing.csv port, pc_time_s, samples: PC time each block of data arrived and the sample count after it
+                    (setting save_timing)
+  emg.json          always this name: base, sensors, rates, sample counts, the start / stop times, the sync window
+                    (below) and "files" = the names of the files above
 
 Sync (PC clock, as events.csv; IMU frames are mapped through events.csv / imu.csv pc_time_s):
   EMG sample 0 was taken after the START command was sent (t_start_sent) and no later than
@@ -72,23 +76,57 @@ class Port:
             self.on_samples(self, buf[:n * self.width], n, t)
 
 
-class TrialWriter:
-    """The open files of one trial."""
+FILE_FIELDS = ("trial", "subject", "task", "date", "trialno")
+RESERVED = {"imu", "imu_filled", "imu_corrected", "events", "session", "summary", "emg", "spine_cal", "participant",
+            "session_info", "jig_alignment", "jig_calibration"}
+SAFE = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.")
 
-    def __init__(self, folder, sensors, names, endian="<"):
+
+def file_base(pattern, fields):
+    """The trial's EMG file name (no extension) from the pattern, e.g. '{trial}_emg' -> sub01_walking_trial01_emg.
+    Fields: {trial} (folder name), {subject}, {task}, {date}, {trialno} (two digits). ValueError if unusable."""
+    p = str(pattern or "").strip() or "emg"
+    try:
+        base = p.format(**{k: str(fields.get(k, "")) for k in FILE_FIELDS})
+    except (KeyError, IndexError, ValueError):
+        raise ValueError("EMG file name: use only {trial}, {subject}, {task}, {date}, {trialno} in braces") from None
+    if not base or len(base) > 100 or any(ch not in SAFE for ch in base) or base.startswith("."):
+        raise ValueError("EMG file name: letters, digits, _ - . only (no spaces or folders), at most 100 characters")
+    if base.lower() in RESERVED - {"emg"} or base.lower().endswith(".csv"):
+        raise ValueError(f"EMG file name '{base}' would clash with the trial's other files")
+    return base
+
+
+class TrialWriter:
+    """The open files of one trial: <base>.csv (EMG), <base>_aux.csv, <base>_timing.csv (the last two optional)."""
+
+    def __init__(self, folder, sensors, names, endian="<", base="emg", save_aux=True, save_timing=True,
+                 columns="active"):
         self.dir = folder
         self.endian = endian
-        self.aux_slots = [s["slot"] for s in sensors if s.get("active") and s.get("paired")] or list(range(1, SLOTS + 1))
+        act = [s for s in sensors if s.get("active") and s.get("paired")]
+        self.aux_slots = [s["slot"] for s in act] or list(range(1, SLOTS + 1))
+        # EMG columns: the active sensors' slots, or all 16. A sensor with more than one EMG channel (Quattro, Duo)
+        # is spread over other slots (guide 6.1.3), so then all 16 are kept.
+        multi = any(_f(s.get("emg_channels"), 1) > 1 for s in act)
+        self.emg_slots = ([s["slot"] for s in act] if columns == "active" and act and not multi
+                          else list(range(1, EMG_CH + 1)))
+        self.emg_idx = [k - 1 for k in self.emg_slots]
         lab = lambda slot: names.get(str(slot)) or f"S{slot}"   # noqa: E731
-        self.fe = open(os.path.join(folder, "emg.csv"), "w", newline="", buffering=1 << 20)
+        self.files = {"emg": base + ".csv", "aux": base + "_aux.csv" if save_aux else None,
+                      "timing": base + "_timing.csv" if save_timing else None}
+        self.fe = open(os.path.join(folder, self.files["emg"]), "w", newline="", buffering=1 << 20)
         self.we = csv.writer(self.fe)
-        self.we.writerow(["sample", "t_s"] + [f"{lab(k)}_emg" for k in range(1, EMG_CH + 1)])
-        self.fa = open(os.path.join(folder, "emg_aux.csv"), "w", newline="", buffering=1 << 18)
-        self.wa = csv.writer(self.fa)
-        self.wa.writerow(["sample", "t_s"] + [f"{lab(s)}_aux{j}" for s in self.aux_slots for j in range(1, AUX_PER_SENSOR + 1)])
-        self.ft = open(os.path.join(folder, "emg_timing.csv"), "w", newline="")
-        self.wt = csv.writer(self.ft)
-        self.wt.writerow(["port", "pc_time_s", "samples"])
+        self.we.writerow(["sample", "t_s"] + [f"{lab(k)}_emg" for k in self.emg_slots])
+        self.fa = self.wa = self.ft = self.wt = None
+        if save_aux:
+            self.fa = open(os.path.join(folder, self.files["aux"]), "w", newline="", buffering=1 << 18)
+            self.wa = csv.writer(self.fa)
+            self.wa.writerow(["sample", "t_s"] + [f"{lab(s)}_aux{j}" for s in self.aux_slots for j in range(1, AUX_PER_SENSOR + 1)])
+        if save_timing:
+            self.ft = open(os.path.join(folder, self.files["timing"]), "w", newline="")
+            self.wt = csv.writer(self.ft)
+            self.wt.writerow(["port", "pc_time_s", "samples"])
         self.aux_idx = [(s - 1) * AUX_PER_SENSOR + j for s in self.aux_slots for j in range(AUX_PER_SENSOR)]
         self.n = {"emg": 0, "aux": 0}
         self.first = {"emg": None, "aux": None}
@@ -106,16 +144,18 @@ class TrialWriter:
             k0 = self.n[port.name]
             fs = self.fs[port.name]
             if port.name == "emg":
-                w, idx = self.we, None
+                w, idx = self.we, self.emg_idx
             else:
                 w, idx = self.wa, self.aux_idx
-            for i in range(n):
-                row = vals[i * port.nch:(i + 1) * port.nch]
-                k = k0 + i
-                ts = f"{k / fs:.6f}" if fs else ""
-                w.writerow([k, ts] + [repr(v) for v in (row if idx is None else (row[j] for j in idx))])
+            if w is not None:                            # AUX not saved: still counted (sync window, rates)
+                for i in range(n):
+                    row = vals[i * port.nch:(i + 1) * port.nch]
+                    k = k0 + i
+                    ts = f"{k / fs:.6f}" if fs else ""
+                    w.writerow([k, ts] + [repr(row[j]) for j in idx])
             self.n[port.name] = k0 + n
-            self.wt.writerow([port.name, f"{t:.6f}", k0 + n])
+            if self.wt is not None:
+                self.wt.writerow([port.name, f"{t:.6f}", k0 + n])
             self.arrivals[port.name].append((t, k0 + n))
             if self.first[port.name] is None:
                 self.first[port.name] = t
@@ -130,6 +170,8 @@ class TrialWriter:
                 return
             self.closed = True
             for f in (self.fe, self.fa, self.ft):
+                if f is None:
+                    continue
                 try:
                     f.close()
                 except OSError:
@@ -141,7 +183,8 @@ class Trigno:
 
     def __init__(self, log, cfg=None, ports=(CMD_PORT, EMG_PORT, AUX_PORT)):
         self.log = log                                   # log(level, text, source)
-        self.cfg = {"enabled": False, "host": "127.0.0.1", "require": False, "names": {}}
+        self.cfg = {"enabled": False, "host": "127.0.0.1", "require": False, "names": {},
+                    "file_name": "emg", "save_aux": True, "save_timing": True, "columns": "active"}
         self.cfg.update(cfg or {})
         self.ports = tuple(ports)
         self.lock = threading.RLock()
@@ -330,13 +373,20 @@ class Trigno:
         return {"emg_hz": round((b[1] - a[1]) / dt, 1), "aux_hz": round((b[2] - a[2]) / dt, 1)}
 
     # ---------------- trials ----------------
-    def start(self, folder):
-        """Open the files and START; returns once the first EMG data arrived. Raises RuntimeError on failure."""
+    def start(self, folder, fields=None):
+        """Open the files and START; returns once the first EMG data arrived. Raises RuntimeError on failure.
+        fields: trial / subject / task / date / trialno for the file-name pattern."""
+        try:
+            base = file_base(self.cfg.get("file_name"), fields or {"trial": os.path.basename(folder)})
+        except ValueError as e:
+            raise RuntimeError(f"EMG did not start: {e}") from None
         if not self.connected:
             self.connect()
         else:
             self.read_setup()                            # sensors may have been paired / switched since Connect
-        w = TrialWriter(folder, self.sensors, self.cfg.get("names") or {})
+        w = TrialWriter(folder, self.sensors, self.cfg.get("names") or {}, base=base,
+                        save_aux=self.cfg.get("save_aux", True), save_timing=self.cfg.get("save_timing", True),
+                        columns=self.cfg.get("columns", "active"))
         w.fs = {"emg": self.rates.get("emg_hz"), "aux": self.rates.get("aux_hz")}
         res = {"t_start_sent": None, "t_start_ack": None, "t_first_emg": None, "reply": None}
         for p in self.data.values():
@@ -372,7 +422,7 @@ class Trigno:
         """START failed: close and remove this trial's EMG files (the trial goes on without EMG)."""
         self.streaming, self.writer = False, None
         w.close()
-        for fn in ("emg.csv", "emg_aux.csv", "emg_timing.csv"):
+        for fn in (x for x in w.files.values() if x):
             try:
                 os.remove(os.path.join(w.dir, fn))
             except OSError:
@@ -408,7 +458,8 @@ class Trigno:
                     measured[k + "_hz"] = round((b[-1][1] - b[0][1]) / (b[-1][0] - b[0][0]), 3)
         meta = {"source": "Trigno SDK (Trigno Control Utility), MAN-025-3-5", "host": self.cfg.get("host"),
                 "sdk_version": self.version, "base": self.base, "rates": self.rates, "sensors": self.sensors,
-                "names": self.cfg.get("names") or {}, "aux_slots": w.aux_slots,
+                "names": self.cfg.get("names") or {}, "files": w.files, "emg_slots": w.emg_slots,
+                "aux_slots": w.aux_slots if w.files["aux"] else [],
                 "samples": dict(w.n), "measured_on_pc_clock": measured, "start": st, "stop": res, "stop_trigger": self.stop_trigger,
                 "sync": {"clock": "PC time (s), as events.csv pc_time_s",
                          "emg_t0_window": [st["t_start_sent"], w.t0_latest["emg"]],
@@ -422,7 +473,7 @@ class Trigno:
                                  "as that answer took (1.5-2.7 s on TCU 3.5.9); use tools/emg_sync.py (tap) for the offset"}}
         with open(os.path.join(tk["folder"], "emg.json"), "w", encoding="utf-8") as f:
             json.dump(meta, f, indent=1)
-        return {"res": res, "samples": dict(w.n), "sync": meta["sync"]}
+        return {"res": res, "samples": dict(w.n), "sync": meta["sync"], "files": w.files}
 
     def abort(self):
         if getattr(self, "take", None):
@@ -441,6 +492,18 @@ class Trigno:
             if not h or any(ch.isspace() for ch in h):
                 raise ValueError("Trigno SDK host: an address like 127.0.0.1")
             self.cfg["host"] = h
+        if "file_name" in cfg:
+            fn = str(cfg["file_name"]).strip() or "emg"
+            file_base(fn, {"trial": "sub01_task_trial01", "subject": "sub01", "task": "task", "date": "261204",
+                           "trialno": "01"})         # ValueError when unusable
+            self.cfg["file_name"] = fn
+        for k in ("save_aux", "save_timing"):
+            if k in cfg:
+                self.cfg[k] = bool(cfg[k])
+        if "columns" in cfg:
+            if cfg["columns"] not in ("active", "all"):
+                raise ValueError("EMG columns: 'active' or 'all'")
+            self.cfg["columns"] = cfg["columns"]
         if isinstance(cfg.get("names"), dict):
             self.cfg["names"] = {str(int(k)): str(v).strip()[:16] for k, v in cfg["names"].items()
                                  if str(k).isdigit() and 1 <= int(k) <= SLOTS and str(v).strip()}

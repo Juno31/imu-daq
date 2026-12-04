@@ -575,6 +575,28 @@
     if (j) toast("Connected to the Trigno SDK");
   };
   $("btnEmgDisconnect").onclick = () => tryApi("/api/emg/action", { action: "disconnect" });
+  $("emgFile").addEventListener("change", async () => {
+    const j = await emgCfg({ file_name: $("emgFile").value.trim() || "emg" });
+    if (!j) $("emgFile").value = (S.emg && S.emg.cfg.file_name) || "emg";   // refused: back to the saved pattern
+  });
+  $("emgFile").addEventListener("input", () => emgPreview());
+  $("emgColumns").addEventListener("change", () => emgCfg({ columns: $("emgColumns").value }));
+  for (const id of ["emgSaveAux", "emgSaveTiming"])
+    $(id).addEventListener("change", () => emgCfg({ save_aux: $("emgSaveAux").checked, save_timing: $("emgSaveTiming").checked }));
+  function emgPreview() {                          // the next trial's EMG file names, from the "saved to" path
+    const pat = $("emgFile").value.trim() || "emg";
+    const m = ($("takePath").textContent || "").match(/([^/\\]+)[/\\]([^/\\]+)[/\\]([^/\\]+)[/\\]?\s*$/);
+    const trial = m ? m[3] : "sub01_task_trial01", tm = trial.match(/^(.*?)_(.*)_trial(\d+)$/);
+    const f = { trial, subject: tm ? tm[1] : "sub01", task: tm ? tm[2] : "task", date: m ? m[1] : "", trialno: tm ? tm[3].padStart(2, "0") : "01" };
+    let base = pat, bad = false;
+    base = pat.replace(/\{(\w+)\}/g, (x, k) => (k in f ? f[k] : (bad = true, x)));
+    bad = bad || /[{}]/.test(base) || !/^[A-Za-z0-9_.-]+$/.test(base);
+    const aux = $("emgSaveAux").checked, tim = $("emgSaveTiming").checked;
+    const t = bad ? "Not usable: fields {trial} {subject} {task} {date} {trialno}; letters, digits, _ - . only"
+      : `Next trial: ${base}.csv${aux ? ` · ${base}_aux.csv` : ""}${tim ? ` · ${base}_timing.csv` : ""} · emg.json`;
+    setTxt("emgFilePreview", t);
+    $("emgFilePreview").className = "cap mono" + (bad ? " warn" : "");
+  }
   $("emgList").addEventListener("change", (e) => {
     const inp = e.target.closest("input[data-slot]");
     if (!inp) return;
@@ -592,6 +614,12 @@
     }
     if (document.activeElement !== $("emgHost")) $("emgHost").value = cfg.host || "";
     $("emgHost").disabled = lock;
+    if (document.activeElement !== $("emgFile")) $("emgFile").value = cfg.file_name || "emg";
+    if (document.activeElement !== $("emgColumns")) $("emgColumns").value = cfg.columns || "active";
+    for (const [id, k] of [["emgSaveAux", "save_aux"], ["emgSaveTiming", "save_timing"]])
+      if (document.activeElement !== $(id)) $(id).checked = cfg[k] !== false;
+    for (const id of ["emgFile", "emgColumns", "emgSaveAux", "emgSaveTiming"]) $(id).disabled = lock;
+    emgPreview();
     $("btnEmgConnect").disabled = lock || m.busy;
     if (!m.busy) setTxt("btnEmgConnect", m.connected ? "Reconnect" : "Connect");
     $("btnEmgDisconnect").disabled = lock || !m.connected;
