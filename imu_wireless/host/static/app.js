@@ -17,7 +17,7 @@
   const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
   let S = null;                                   // last server status
   let names = [];                                 // IMU names (board order)
-  const VIEWS = ["connect", "session", "participant", "mvc", "cal", "record"];   // "sensorcal" hidden (flownav.js)
+  const VIEWS = ["connect", "session", "participant", "cal", "record", "mvc"];   // "sensorcal" hidden (flownav.js)
   let ROUTE = "connect";
 
   // ---------------- quaternions ----------------
@@ -516,7 +516,7 @@
     // on different participants take turns forever (each select is a new revision), so the calibration flickered.
     if (S.spine_cal_rev != null && calRev !== S.spine_cal_rev) { calRev = S.spine_cal_rev; if (calRev > 1) readSpineCal(); }
     if (st.length) bn.push(["warn", `${st.join(", ")} restarted after the spine calibration: its heading changed. ` +
-      "Redo step 5 (jig alignment, then still hold and forward bend) before recording."]);
+      "Redo step 4 (jig alignment, then still hold and forward bend) before recording."]);
     const html = bn.map(([c, t, x]) => `<div class="banner ${c}">${esc(t)}${x ? `<button class="btn small" data-b="${esc(x)}">${esc(x)}</button>` : ""}</div>`).join("");
     if ($("banners").dataset.h !== html) {
       $("banners").innerHTML = html; $("banners").dataset.h = html;
@@ -1211,7 +1211,7 @@
     $("filesFoot").textContent = S ? `data folder: ${S.data_dir}` : "";
   }
 
-  // ---------------- 5a · jig alignment (per participant) ----------------
+  // ---------------- 4a · jig alignment (per participant) ----------------
   let jigCap = null, jigSecs = LS.get("jigSecs", 5);
   for (const b of $("jigSecs").querySelectorAll("button")) {
     b.classList.toggle("on", +b.dataset.s === jigSecs);
@@ -1290,7 +1290,7 @@
       (o.ok ? "" : ' · <span class="warn">tilt ≥ 3° or the jig moved: check the boards sit flat, capture again</span>') + "</p>";
   }
 
-  // ---------------- 5b / 5c · still hold and forward bend (same maths as the Spine view) ----------------
+  // ---------------- 4b / 4c · still hold and forward bend (same maths as the Spine view) ----------------
   // cal = {q0: {imu: quaternion}, B: body axes quaternion, map: {segment: imu}, when, height_cm}; the server keeps it
   let CAL = null, capture = null, calSecs = LS.get("calSecs", 5);
   for (const b of $("calSecs").querySelectorAll("button")) {
@@ -1298,7 +1298,7 @@
     b.onclick = () => { calSecs = +b.dataset.s; LS.set("calSecs", calSecs); for (const x of $("calSecs").querySelectorAll("button")) x.classList.toggle("on", x === b); };
   }
   // The calibration belongs to the participant (data/<date>/<subject>/spine_cal.json): tell the server whose it is.
-  // Jig alignment (5a) puts every IMU into the reference IMU's world frame: q_aligned = conj(offset) * q.
+  // Jig alignment (4a) puts every IMU into the reference IMU's world frame: q_aligned = conj(offset) * q.
   let JIG = null, CAL_STALE = [], calRev = null;
   window.addEventListener("hashchange", () => { if (location.hash === "#cal") loadCalSources(); });
   const alignQ = (al, n, q) => (al && al[n] ? qmul(qconj(al[n]), q) : q);
@@ -1340,16 +1340,16 @@
     $("btnBend").disabled = !still || !!capture; $("btnBendRec").disabled = !still || !$("calSrcBend").value;
     $("calStale").classList.toggle("hidden", !stale);
     if (stale) $("calStale").innerHTML = `<b>${esc(CAL_STALE.join(", "))} restarted after this calibration</b>: its heading changed, so ` +
-      `the spine view is wrong. Capture the jig alignment again (5a), then redo the still hold and forward bend.`;
+      `the spine view is wrong. Capture the jig alignment again (4a), then redo the still hold and forward bend.`;
     $("calAlign").textContent = !c.q0 ? "" : c.align ? `Headings aligned with the jig alignment of ${c.align_when ? new Date(c.align_when).toLocaleTimeString() : "?"}.`
-      : "No jig alignment was used: the IMUs' headings are not aligned (do 5a first, then the still hold).";
+      : "No jig alignment was used: the IMUs' headings are not aligned (do 4a first, then the still hold).";
     $("calAlign").className = "cap " + (c.q0 && !c.align ? "warn" : "");
     markFlow("cal-still", still); markFlow("cal-bend", bend);
     const h = $("spineHint");
     h.textContent = stale ? "recalibrate: IMU restarted" : bend ? "calibrated" : still ? "forward bend missing" : "not calibrated";
     h.className = "hint " + (bend ? "" : "warn");
   }
-  // 5b / 5c from saved recordings (the default): the participant's Static and flexion trials
+  // 4b / 4c from saved recordings (the default): the participant's Static and flexion trials
   async function loadCalSources() {
     const j = await api("/api/spine_cal/sources").catch(() => null);
     if (!j) return;
@@ -1378,7 +1378,7 @@
         (r.twist_deg > 25 ? ` · ${r.twist_deg.toFixed(0)}° of twist in the bend: use a straighter trial if angles look mixed` : "") + "</span>";
     if (kind === "still") $("bendRes").innerHTML = "";
   }
-  // 5b / 5c recorded right here: a Static or Upper Body Flexion trial of this participant (same files as step 6),
+  // 4b / 4c recorded right here: a Static or Upper Body Flexion trial of this participant (same files as step 5),
   // then selected and used as soon as it stops
   const CALREC = { still: { btn: "btnCalRecNew", task: "static", name: "Static (quiet standing)", sel: "calSrcStill" },
     bend: { btn: "btnBendRecNew", task: "flexion", name: "Upper Body Flexion", sel: "calSrcBend" } };
@@ -1632,7 +1632,7 @@
         if (pods.join() !== names.join()) { names = pods; buildPods(); jigRefOptions(); }
         if (first) route();
         renderStatus();
-        window.dispatchEvent(new CustomEvent("imustate", { detail: S }));   // mvc.js (step 5)
+        window.dispatchEvent(new CustomEvent("imustate", { detail: S }));   // mvc.js (steps 4 and 6)
         const dj = JSON.stringify(S.last_dump);
         if (dj !== lastDump) { if (lastDump !== null) loadFiles(); lastDump = dj; }
         if (wasRec !== !!S.rec) { refreshTrial(); loadFiles(); }

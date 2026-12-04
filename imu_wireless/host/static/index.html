@@ -366,101 +366,31 @@
         </div>
       </section>
     </div>
-    <div class="viewnext"><a class="btn ghost" href="#session">‹ 2 · Session</a><a class="btn" href="#mvc">Next: 4 · MVC / RVC ›</a></div>
+    <div class="viewnext"><a class="btn ghost" href="#session">‹ 2 · Session</a><a class="btn" href="#cal">Next: 4 · Calibration ›</a></div>
   </section>
 
   <!-- ================= 4 · MVC / RVC (EMG only, mvc.js / host/mvc.py) ================= -->
-  <section class="view" data-view="mvc">
-    <div class="viewhead"><span class="stepn">4</span><h1>MVC / RVC</h1>
-      <span class="hint">EMG only (Delsys Trigno): maximal and reference contractions for EMG normalization · the IMU board is not used</span></div>
-    <div class="formgrid mv-grid">
-      <section class="card stepcard mv-run">
-        <h2>Run a contraction <span class="pill" id="mvEmgPill">—</span></h2>
-        <div class="mv-pick">
-          <label class="mv-test">Test<select id="mvTest"></select></label>
-          <label class="f-trialn">Rep<input id="mvRep" type="number" min="1" step="1" autocomplete="off"></label>
-        </div>
-        <p class="cap" id="mvTestInfo"></p>
-        <div class="mv-cue" id="mvCue" data-phase="idle" aria-live="polite">
-          <div class="mv-word" id="mvWord">—</div>
-          <div class="mv-sub mono" id="mvSub"></div>
-          <div class="mv-bar"><i id="mvBar"></i></div>
-        </div>
-        <div class="calrow">
-          <button class="btn calbtn" id="mvStart"><i class="ic ic-play" aria-hidden="true"></i>Start rep <kbd class="k">Space</kbd></button>
-          <button class="btn ghost" id="mvAbort" disabled><i class="ic ic-x" aria-hidden="true"></i>Abort</button>
-          <label class="tgl" title="Beeps: countdown, go (high), relax (low)"><input type="checkbox" id="mvBeep"> Beep</label>
-        </div>
-        <p class="cap mono mv-path" id="mvPath"></p>
-      </section>
-      <section class="card stepcard mv-refcard">
-        <h2>References <span class="hint">&nbsp;per sensor, mV</span><span class="pill" id="mvRefPill">NONE</span></h2>
-        <div class="restable" id="mvRefs"></div>
-        <div class="empty" id="mvRefsEmpty">No contraction recorded for this participant yet.</div>
-        <ul class="mv-flags" id="mvFlags"></ul>
-        <p class="cap mono mv-path" id="mvRefPath"></p>
-      </section>
-      <section class="card stepcard wide">
-        <h2>Repetitions <span class="hint">&nbsp;untick "use" to leave a rep out of the references</span><span class="pill" id="mvTrialPill">0</span></h2>
-        <div class="restable" id="mvTrials"></div>
-      </section>
-      <section class="card stepcard wide">
-        <h2>Protocol <span class="hint">&nbsp;saved in settings · the same for every participant</span><span class="spacer"></span>
-          <button class="btn small ghost" id="mvEdit">Edit</button>
-          <button class="btn small ghost hidden" id="mvAdd">+ Test</button>
-          <button class="btn small ghost hidden" id="mvCancel">Cancel</button>
-          <button class="btn small hidden" id="mvSave">Save</button></h2>
-        <div class="restable" id="mvProto"></div>
-        <div class="mv-params" id="mvParams"></div>
-        <details class="mv-method"><summary>Method and sources</summary>
-          <ul>
-            <li><b>Signal:</b> raw Trigno EMG with its mean removed, no other filter (the same raw files as the task trials).</li>
-            <li><b>MVC value</b> of a rep: the largest RMS in a moving window (default 0.5 s) inside the hold.
-              <b>MVC reference</b> per sensor: the largest value over all MVC tests and reps, because no single trunk MVC
-              test gave the maximum in every participant (Vera-Garcia, Moreside &amp; McGill 2010, <i>J Electromyogr Kinesiol</i> 20:10–16,
-              <a href="https://doi.org/10.1016/j.jelekin.2009.03.010" target="_blank" rel="noopener">doi</a>; 0.5 s moving window as there).</li>
-            <li><b>RVC value</b> of a rep: the RMS over the hold without its first and last trim seconds. <b>RVC reference</b>: the mean of the reps of that test.
-              Submaximal references were more reliable than MVC between days for trunk muscles
-              (Dankaerts et al. 2004, <i>J Electromyogr Kinesiol</i> 14:333–342, <a href="https://doi.org/10.1016/j.jelekin.2003.07.001" target="_blank" rel="noopener">doi</a>).
-              Default RVC test: unresisted horizontal (Sorensen-type) hold (Biviá-Roig et al. 2019, <i>PeerJ</i> 7:e7824,
-              <a href="https://doi.org/10.7717/peerj.7824" target="_blank" rel="noopener">doi</a>; journal rank not checked).</li>
-            <li><b>What to report</b> (normalization approach, task, contraction, window): CEDE matrix, Besomi et al. 2020,
-              <i>J Electromyogr Kinesiol</i> 53:102438, <a href="https://doi.org/10.1016/j.jelekin.2020.102438" target="_blank" rel="noopener">doi</a>.</li>
-            <li><b>Lab defaults without a cited source:</b> 3 reps, 5 s hold, 60 s rest, 3 s ready, 10 % rep-spread flag.</li>
-            <li><b>Timing:</b> cue times and EMG are on the PC clock; EMG sample 0 is placed at the latest time it can have been taken
-              (emg.json), so the analysis window is late by the network / TCU delay at most. <b>Onset</b> = when the 50 ms RMS passes
-              half the peak, relative to the go cue (&lt; 0: started early).</li>
-            <li><b>Files:</b> data/&lt;date&gt;/&lt;subject&gt;/mvc_rvc/ (one folder per rep, normalization.json / .csv); every later
-              task trial with EMG gets a copy as emg_normalization.json.</li>
-          </ul>
-        </details>
-      </section>
-    </div>
-    <div class="divider"><span>Live EMG</span></div>
-    <div class="slot" data-slot="emg"></div>
-    <div class="viewnext"><a class="btn ghost" href="#participant">‹ 3 · Participant</a><a class="btn" href="#cal">Next: 5 · Calibration ›</a></div>
-  </section>
 
   <!-- ================= 5 · Calibration (per participant) ================= -->
   <section class="view" data-view="cal">
-    <div class="viewhead"><span class="stepn">5</span><h1>Calibration</h1>
-      <span class="hint">per participant: jig alignment (5a) · record a Static and a Flexion trial here (5b, 5c)</span></div>
+    <div class="viewhead"><span class="stepn">4</span><h1>Calibration</h1>
+      <span class="hint">per participant: jig alignment (4a) · record a Static and a Flexion trial here (4b, 4c)</span></div>
     <div class="formgrid">
       <section class="card stepcard wide protocol" id="calProtocol">
         <h2>Protocol <span class="hint">&nbsp;which steps need the same facing direction</span></h2>
         <table class="proto">
           <thead><tr><th>Step</th><th>Same facing direction?</th><th>Why / what to keep</th></tr></thead>
           <tbody>
-            <tr><td>5a · Jig alignment</td><td class="no">No</td><td>Heading differences between the IMUs. <b>No IMU reset or restart</b> afterwards, or capture it again.</td></tr>
-            <tr><td>5b · Static (still hold)</td><td class="yes">Yes</td><td>Defines neutral and "forward" for this participant.</td></tr>
-            <tr><td>5c · Forward bend</td><td class="yes">Yes</td><td>Fixes the forward / back axis in the room.</td></tr>
+            <tr><td>4a · Jig alignment</td><td class="no">No</td><td>Heading differences between the IMUs. <b>No IMU reset or restart</b> afterwards, or capture it again.</td></tr>
+            <tr><td>4b · Static (still hold)</td><td class="yes">Yes</td><td>Defines neutral and "forward" for this participant.</td></tr>
+            <tr><td>4c · Forward bend</td><td class="yes">Yes</td><td>Fixes the forward / back axis in the room.</td></tr>
             <tr><td>6 · Every task</td><td class="yes">Yes</td><td>Start from the marked spot, facing the same way, neutral posture.</td></tr>
           </tbody>
         </table>
         <ol class="proto-list">
-          <li><b>Mark the spot and direction</b> on the floor (tape footprints or a wall target) before 5b.</li>
+          <li><b>Mark the spot and direction</b> on the floor (tape footprints or a wall target) before 4b.</li>
           <li><b>Start every recording standing still for 2–3 s</b> there: it lets the analysis correct heading drift per trial.</li>
-          <li><b>Redo 5b + 5c</b> after an IMU reset or restart, when the participant was repositioned, or every 15–20 min.</li>
+          <li><b>Redo 4b + 4c</b> after an IMU reset or restart, when the participant was repositioned, or every 15–20 min.</li>
           <li>Tasks that turn or walk are fine: they <b>start</b> from the marked direction. Room angles then mean "relative to the start";
             angles between segments stay correct throughout.</li>
         </ol>
@@ -525,7 +455,7 @@
         <h2>EMG offset <span class="hint">&nbsp;resting baseline · Delsys only</span><span class="pill" id="erPill">NOT DONE</span></h2>
         <p class="cap">With the EMG sensors on, the participant <b>relaxes completely and stays still</b> in the calibration posture
           (no talking). The RMS of each sensor over the hold is saved as its resting offset (noise floor) in
-          normalization.json, with the MVC / RVC references of step 4.</p>
+          normalization.json, with the MVC / RVC references of step 6.</p>
         <div class="calrow">
           <div class="seg" id="erSecs" title="Hold duration">
             <button data-s="5">5 s</button><button data-s="10" class="on">10 s</button><button data-s="20">20 s</button></div>
@@ -539,14 +469,14 @@
     </div>
     <div class="slot" data-slot="imu"></div>
     <div class="slot" data-slot="emg"></div>
-    <div class="viewnext"><a class="btn ghost" href="#mvc">‹ 4 · MVC / RVC</a><a class="btn" href="#record">Next: 6 · Task recording ›</a></div>
+    <div class="viewnext"><a class="btn ghost" href="#participant">‹ 3 · Participant</a><a class="btn" href="#record">Next: 5 · Task recording ›</a></div>
   </section>
 
   <!-- ================= 6 · Task recording ================= -->
   <section class="view" data-view="record">
     <div class="slot" data-slot="tiles"></div>
     <section class="card stepcard recmain">
-      <h2><span class="stepn">6</span>Record trials</h2>
+      <h2><span class="stepn">5</span>Record trials</h2>
       <div class="rm-grid">
         <div class="rm-col rm-task">
           <div class="taskrow">
@@ -564,7 +494,77 @@
     <div class="slot" data-slot="imu"></div>
     <div class="slot" data-slot="emg"></div>
     <div class="slot" data-slot="log"></div>
-    <div class="viewnext"><a class="btn ghost" href="#cal">‹ 5 · Calibration</a><a class="btn" href="/review">Next: 7 · Data review ›</a></div>
+    <div class="viewnext"><a class="btn ghost" href="#cal">‹ 4 · Calibration</a><a class="btn" href="#mvc">Next: 6 · MVC / RVC ›</a></div>
+  </section>
+
+  <section class="view" data-view="mvc">
+    <div class="viewhead"><span class="stepn">6</span><h1>MVC / RVC</h1>
+      <span class="hint">EMG only (Delsys Trigno), after the task trials: maximal and reference contractions for EMG normalization · the IMU board is not used</span></div>
+    <div class="formgrid mv-grid">
+      <section class="card stepcard mv-run">
+        <h2>Run a contraction <span class="pill" id="mvEmgPill">—</span></h2>
+        <div class="mv-pick">
+          <label class="mv-test">Test<select id="mvTest"></select></label>
+          <label class="f-trialn">Rep<input id="mvRep" type="number" min="1" step="1" autocomplete="off"></label>
+        </div>
+        <p class="cap" id="mvTestInfo"></p>
+        <div class="mv-cue" id="mvCue" data-phase="idle" aria-live="polite">
+          <div class="mv-word" id="mvWord">—</div>
+          <div class="mv-sub mono" id="mvSub"></div>
+          <div class="mv-bar"><i id="mvBar"></i></div>
+        </div>
+        <div class="calrow">
+          <button class="btn calbtn" id="mvStart"><i class="ic ic-play" aria-hidden="true"></i>Start rep <kbd class="k">Space</kbd></button>
+          <button class="btn ghost" id="mvAbort" disabled><i class="ic ic-x" aria-hidden="true"></i>Abort</button>
+          <label class="tgl" title="Beeps: countdown, go (high), relax (low)"><input type="checkbox" id="mvBeep"> Beep</label>
+        </div>
+        <p class="cap mono mv-path" id="mvPath"></p>
+      </section>
+      <section class="card stepcard mv-refcard">
+        <h2>References <span class="hint">&nbsp;per sensor, mV</span><span class="pill" id="mvRefPill">NONE</span></h2>
+        <div class="restable" id="mvRefs"></div>
+        <div class="empty" id="mvRefsEmpty">No contraction recorded for this participant yet.</div>
+        <ul class="mv-flags" id="mvFlags"></ul>
+        <p class="cap mono mv-path" id="mvRefPath"></p>
+      </section>
+      <section class="card stepcard wide">
+        <h2>Repetitions <span class="hint">&nbsp;untick "use" to leave a rep out of the references</span><span class="pill" id="mvTrialPill">0</span></h2>
+        <div class="restable" id="mvTrials"></div>
+      </section>
+      <section class="card stepcard wide">
+        <h2>Protocol <span class="hint">&nbsp;saved in settings · the same for every participant</span><span class="spacer"></span>
+          <button class="btn small ghost" id="mvEdit">Edit</button>
+          <button class="btn small ghost hidden" id="mvAdd">+ Test</button>
+          <button class="btn small ghost hidden" id="mvCancel">Cancel</button>
+          <button class="btn small hidden" id="mvSave">Save</button></h2>
+        <div class="restable" id="mvProto"></div>
+        <div class="mv-params" id="mvParams"></div>
+        <details class="mv-method"><summary>Method and sources</summary>
+          <ul>
+            <li><b>Signal:</b> raw Trigno EMG with its mean removed, no other filter (the same raw files as the task trials).</li>
+            <li><b>MVC value</b> of a rep: the largest RMS in a moving window (default 0.5 s) inside the hold.
+              <b>MVC reference</b> per sensor: the largest value over all MVC tests and reps, because no single trunk MVC
+              test gave the maximum in every participant (Vera-Garcia, Moreside &amp; McGill 2010, <i>J Electromyogr Kinesiol</i> 20:10–16,
+              <a href="https://doi.org/10.1016/j.jelekin.2009.03.010" target="_blank" rel="noopener">doi</a>; 0.5 s moving window as there).</li>
+            <li><b>RVC value</b> of a rep: the RMS over the hold without its first and last trim seconds. <b>RVC reference</b>: the mean of the reps of that test.
+              Submaximal references were more reliable than MVC between days for trunk muscles
+              (Dankaerts et al. 2004, <i>J Electromyogr Kinesiol</i> 14:333–342, <a href="https://doi.org/10.1016/j.jelekin.2003.07.001" target="_blank" rel="noopener">doi</a>).
+              Default tests (lab protocol): RVC and MVC of erector spinae + multifidus, MVC of the obliques; their postures are not set by a cited source.</li>
+            <li><b>What to report</b> (normalization approach, task, contraction, window): CEDE matrix, Besomi et al. 2020,
+              <i>J Electromyogr Kinesiol</i> 53:102438, <a href="https://doi.org/10.1016/j.jelekin.2020.102438" target="_blank" rel="noopener">doi</a>.</li>
+            <li><b>Lab defaults without a cited source:</b> 3 reps, 5 s hold, 60 s rest, 3 s ready, 10 % rep-spread flag, test postures.</li>
+            <li><b>Timing:</b> cue times and EMG are on the PC clock; EMG sample 0 is placed at the latest time it can have been taken
+              (emg.json), so the analysis window is late by the network / TCU delay at most. <b>Onset</b> = when the 50 ms RMS passes
+              half the peak, relative to the go cue (&lt; 0: started early).</li>
+            <li><b>Files:</b> data/&lt;date&gt;/&lt;subject&gt;/mvc_rvc/ (one folder per rep, normalization.json / .csv); every task trial
+              of the participant with EMG gets the current references as emg_normalization.json (updated after each rep).</li>
+          </ul>
+        </details>
+      </section>
+    </div>
+    <div class="divider"><span>Live EMG</span></div>
+    <div class="slot" data-slot="emg"></div>
+    <div class="viewnext"><a class="btn ghost" href="#record">‹ 5 · Task recording</a><a class="btn" href="/review">Next: 7 · Data review ›</a></div>
   </section>
 </main>
 
@@ -712,7 +712,7 @@
       <dt><kbd>Space</kbd></dt><dd>Start / stop recording (Task recording page) · start a rep (MVC / RVC page)</dd>
       <dt><kbd>M</kbd></dt><dd>Event marker</dd>
       <dt><kbd>Z</kbd></dt><dd>Zero the IMU display (data unchanged)</dd>
-      <dt><kbd>C</kbd></dt><dd>Still hold (step 5 · Calibration)</dd>
+      <dt><kbd>C</kbd></dt><dd>Still hold (step 4 · Calibration)</dd>
       <dt><kbd>B</kbd></dt><dd>Forward bend (after the still hold)</dd>
       <dt><kbd>1</kbd> <kbd>2</kbd></dt><dd>Open / close IMU · Event log</dd>
       <dt><kbd>Esc</kbd></dt><dd>Leave a text field · close panels</dd>

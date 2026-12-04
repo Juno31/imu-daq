@@ -1,4 +1,4 @@
-"""MVC / RVC (step 5): EMG-only contractions for amplitude normalization, recorded from the Delsys Trigno through the
+"""MVC / RVC (step 6, after the task trials): EMG-only contractions for amplitude normalization, recorded from the Delsys Trigno through the
 same Trigno SDK connection as the trials (delsys.Trigno.start / stop). The IMU board is not used.
 
 One trial = one cued repetition of one protocol test:
@@ -10,7 +10,7 @@ TCU delay over the stream), so the analysis window is late by that delay at most
 Folder: data/<date>/<subject>/mvc_rvc/
   <subject>_<kind>-<test>_repNN/   <emg files from the Delsys settings pattern>, emg.json, mvc.json (cues, protocol
                                    row, result per sensor, excluded / aborted)
-  normalization.json / .csv        the references from all included reps; copied into every later task trial with EMG
+  normalization.json / .csv        the references from all included reps; copied into every task trial of the participant with EMG
                                    (emg_normalization.json)
 
 Analysis per sensor (EMG column of the trial's EMG csv), on the raw signal with its mean removed (no other filter):
@@ -42,26 +42,24 @@ import recorder
 
 FOLDER = "mvc_rvc"
 KINDS = ("MVC", "RVC")
-# Calibration (step 6) "EMG offset": a resting baseline of every sensor with the muscles relaxed (built in, not part
+# Calibration (step 4) "EMG offset": a resting baseline of every sensor with the muscles relaxed (built in, not part
 # of the editable protocol). Its value is the RMS over the hold; normalization.json keeps rest_mV per sensor (the
 # noise floor / resting offset, e.g. for (EMG - rest) / (MVC - rest)). Duration: a lab default, no cited source.
 REST_TEST = {"key": "rest", "kind": "REST", "name": "Resting EMG baseline (offset)", "muscles": "all sensors", "reps": 1,
              "hold_s": 10.0, "rest_s": 0.0, "note": "Relaxed and still in the calibration posture; no talking or movement"}
-# Editable in the GUI. Reps / hold / rest are lab defaults (no cited source); the tests follow the trunk MVC
-# techniques compared by Vera-Garcia et al. 2010 (resisted trunk extension, flexion, lateral bend) and the unresisted
-# horizontal (modified Sorensen) hold of Bivia-Roig et al. 2019 (PeerJ 7:e7824) as the reference contraction.
+# Editable in the GUI. The three tests are the lab's protocol (user, 2026-12-04): RVC and MVC of erector spinae +
+# multifidus, MVC of the obliques. Postures in "note" and reps / hold / rest are lab defaults with no cited source.
+# The MVC reference of a sensor is the largest value over all MVC tests (Vera-Garcia et al. 2010, JEK 20:10-16).
 DEFAULT_PROTOCOL = [
-    {"key": "ext", "kind": "MVC", "name": "Trunk extension (resisted, prone)", "muscles": "erector spinae",
-     "reps": 3, "hold_s": 5.0, "rest_s": 60.0, "note": "Prone, pelvis and legs strapped, push the upper trunk up against the strap"},
-    {"key": "flex", "kind": "MVC", "name": "Trunk flexion (resisted, sit-up)", "muscles": "rectus abdominis, obliques",
-     "reps": 3, "hold_s": 5.0, "rest_s": 60.0, "note": "Supine, knees bent, feet held, curl up against the resistance"},
-    {"key": "bendl", "kind": "MVC", "name": "Lateral bend left (resisted)", "muscles": "obliques, erector spinae",
-     "reps": 3, "hold_s": 5.0, "rest_s": 60.0, "note": "Side-lying, legs held, lift the trunk sideways against the strap"},
-    {"key": "bendr", "kind": "MVC", "name": "Lateral bend right (resisted)", "muscles": "obliques, erector spinae",
-     "reps": 3, "hold_s": 5.0, "rest_s": 60.0, "note": "Side-lying, legs held, lift the trunk sideways against the strap"},
-    {"key": "sorensen", "kind": "RVC", "name": "Horizontal trunk hold (unresisted Sorensen)", "muscles": "erector spinae",
-     "reps": 3, "hold_s": 5.0, "rest_s": 60.0, "note": "Prone on the bench edge, trunk unsupported and horizontal, arms crossed"},
+    {"key": "esmfrvc", "kind": "RVC", "name": "Erector spinae + multifidus", "muscles": "erector spinae, multifidus",
+     "reps": 3, "hold_s": 5.0, "rest_s": 60.0, "note": "Submaximal reference hold; set the posture used by the lab protocol"},
+    {"key": "esmf", "kind": "MVC", "name": "Erector spinae + multifidus", "muscles": "erector spinae, multifidus",
+     "reps": 3, "hold_s": 5.0, "rest_s": 60.0, "note": "Maximal resisted trunk extension; set the posture used by the lab protocol"},
+    {"key": "obl", "kind": "MVC", "name": "Obliques", "muscles": "external / internal obliques",
+     "reps": 3, "hold_s": 5.0, "rest_s": 60.0, "note": "Maximal resisted trunk effort for the obliques; set the posture used by the lab protocol"},
 ]
+# The first default (before 2026-12-04 16:50 KST): a saved protocol with exactly these keys is replaced by the one above.
+OLD_DEFAULT_KEYS = {"ext", "flex", "bendl", "bendr", "sorensen"}
 DEFAULT_PARAMS = {"window_s": 0.5, "pre_s": 3.0, "post_s": 1.0, "rvc_trim_s": 0.5, "spread_pct": 10.0}
 PARAM_LIMITS = {"window_s": (0.05, 5.0), "pre_s": (1.0, 30.0), "post_s": (0.2, 10.0), "rvc_trim_s": (0.0, 5.0),
                 "spread_pct": (1.0, 100.0)}
@@ -268,7 +266,7 @@ def references(items, params=None):
             "flags": flags, "n_trials": len(use),
             "method": {"mvc": "largest peak moving-window RMS (window_s) over all included MVC reps of all MVC tests",
                        "rvc": "mean over the included reps of each RVC test of the RMS over the hold without rvc_trim_s at both ends",
-                       "rest": "rest_mV = mean over the included resting-baseline recordings (step 6) of the RMS over the hold",
+                       "rest": "rest_mV = mean over the included resting-baseline recordings (step 4 · Calibration) of the RMS over the hold",
                        "processing": "raw Trigno EMG, mean removed, no other filter; values in mV",
                        "source": "Vera-Garcia et al. 2010 J Electromyogr Kinesiol 20:10-16 (several MVC tests, maximum, "
                                  "0.5 s window); report items: Besomi et al. 2020 (CEDE) J Electromyogr Kinesiol 53:102438"}}
@@ -289,7 +287,19 @@ def write_references(root, date, subject, params=None):
             w.writerow([lab, s["mvc_mV"] if s["mvc_mV"] is not None else "", fr.get("test", ""), fr.get("rep", "")]
                        + [s["rvc"].get(k, {}).get("mean_mV", "") for k in rvc_keys]
                        + [s["rest_mV"] if s.get("rest_mV") is not None else ""])
+    refresh_trials(root, date, subject, ref)
     return ref
+
+
+def refresh_trials(root, date, subject, ref):
+    """MVC / RVC is recorded after the task trials (step 6): put the current references into every task trial of
+    this participant that has EMG (emg_normalization.json), so each trial folder stays self-contained."""
+    n, sd = 0, recorder.subject_dir(root, date, subject)
+    for d in sorted(glob.glob(os.path.join(sd, "*"))):
+        if os.path.basename(d) != FOLDER and os.path.isfile(os.path.join(d, "emg.json")):
+            recorder.write_json(os.path.join(d, "emg_normalization.json"), ref)
+            n += 1
+    return n
 
 
 # ---------------- cued trials ----------------
@@ -302,7 +312,10 @@ class MvcRunner:
         self.busy = busy or (lambda: None)               # busy() -> text when the IMU side is recording, else None
         cfg = cfg or {}
         try:
-            self.protocol = check_protocol(cfg.get("protocol") or DEFAULT_PROTOCOL)
+            saved = cfg.get("protocol")
+            if saved and {str(r.get("key")) for r in saved} == OLD_DEFAULT_KEYS:
+                saved = None                             # untouched first default -> the lab's protocol
+            self.protocol = check_protocol(saved or DEFAULT_PROTOCOL)
         except ValueError:
             self.protocol = check_protocol(DEFAULT_PROTOCOL)
         try:

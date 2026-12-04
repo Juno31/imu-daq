@@ -1,6 +1,6 @@
 // Experiment workflow strip in the top bar of every page (same look and API as the IMU DAQ GUI's nav.js):
-// 1 Connect & check · 2 Session · 3 Participant · 4 MVC / RVC (EMG only, mvc.js) · 5 Calibration (per participant:
-// a jig alignment, b still hold, c forward bend) · 6 Task recording · 7 Data review. Steps 1-6 are views of the main
+// 1 Connect & check · 2 Session · 3 Participant · 4 Calibration (per participant: a jig alignment, b still hold,
+// c forward bend) · 5 Task recording · 6 MVC / RVC (EMG only, mvc.js; after the tasks) · 7 Data review. Steps 1-6 are views of the main
 // page (/#route), 7 is its own page. The six-face sensor calibration view (#sensorcal) is hidden from the workflow
 // (2026-12-04: its result is not applied to recordings yet; host/sensor_correction.py is a command-line tool). Each page writes what is done into
 // localStorage "imuwl.flow"; every page shows it.
@@ -9,9 +9,9 @@
     { key: "connect", n: 1, label: "Connect & check", href: "/#connect" },
     { key: "session", n: 2, label: "Session", href: "/#session" },
     { key: "participant", n: 3, label: "Participant", href: "/#participant" },
-    { key: "mvc", n: 4, label: "MVC / RVC", href: "/#mvc" },
-    { key: "cal", n: 5, label: "Calibration", href: "/#cal", subs: [["cal-jig", "a", "Jig alignment"], ["cal-still", "b", "Still hold"], ["cal-bend", "c", "Forward bend"]] },
-    { key: "record", n: 6, label: "Task recording", href: "/#record" },
+    { key: "cal", n: 4, label: "Calibration", href: "/#cal", subs: [["cal-jig", "a", "Jig alignment"], ["cal-still", "b", "Still hold"], ["cal-bend", "c", "Forward bend"]] },
+    { key: "record", n: 5, label: "Task recording", href: "/#record" },
+    { key: "mvc", n: 6, label: "MVC / RVC", href: "/#mvc" },
     { key: "review", n: 7, label: "Data review", href: "/review" },
   ];
   const read = () => { try { return JSON.parse(localStorage.getItem("imuwl.flow") || "{}") || {}; } catch { return {}; } };

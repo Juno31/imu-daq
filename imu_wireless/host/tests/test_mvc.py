@@ -249,6 +249,44 @@ class Mvc(unittest.TestCase):
         self.app.stop()
         self.assertIsNone(review_data.load(os.path.join(self.app.data_dir, r2["rel"]), self.app.data_dir)["emg"])
 
+    def test_mvc_after_task_trials(self):
+        """M8: MVC / RVC after the task trials (step 6): the trials recorded before get the references, updated per rep."""
+        self.use_sim()
+        board = TimedBoard(self.app)
+        self.app.link.send = board.send
+        self.app.link.connected = True
+        self.app.link.kind, self.app.link.addr = "wifi", "test:3333"
+        board.text(INFO)
+        self.app.settings["record_extras"] = False
+        board.stream(20)
+        r = self.app.start({"date": "261204", "subject": "M01", "task": "flexion", "trial": 1})
+        board.stream(30)
+        time.sleep(0.4)
+        self.app.stop()
+        d = os.path.join(self.app.data_dir, r["rel"])
+        f = os.path.join(d, "emg_normalization.json")
+        self.assertFalse(os.path.exists(f), "no MVC yet: nothing to copy")
+        self.app.link.connected = False
+        self.run_trial("ext", 0.5)
+        first = jload(f)["sensors"]["ESL"]["mvc_mV"]
+        self.run_trial("ext", 1.0)
+        ref = jload(f)
+        self.assertGreater(ref["sensors"]["ESL"]["mvc_mV"], first * 1.5, "a stronger rep must update the trial's copy")
+        self.assertEqual(ref, jload(os.path.join(mvc.folder_of(self.app.data_dir, "261204", "M01"), "normalization.json")))
+        import review_data
+        self.assertEqual(review_data.load(d, self.app.data_dir)["emg"]["channels"][0]["ref_mv"], ref["sensors"]["ESL"]["mvc_mV"])
+
+    def test_default_protocol(self):
+        """M9: the lab's three tests by default; an untouched first default in settings is replaced."""
+        p = mvc.check_protocol(mvc.DEFAULT_PROTOCOL)
+        self.assertEqual([(t["kind"], t["key"]) for t in p], [("RVC", "esmfrvc"), ("MVC", "esmf"), ("MVC", "obl")])
+        old = [{"key": k, "kind": "MVC", "name": k} for k in mvc.OLD_DEFAULT_KEYS]
+        run = mvc.MvcRunner(self.app.emg, self.app.data_dir, lambda *a: None, {"protocol": old})
+        self.assertEqual([t["key"] for t in run.protocol], ["esmfrvc", "esmf", "obl"])
+        mine = [{"key": "ext", "kind": "MVC", "name": "Extension"}]
+        run = mvc.MvcRunner(self.app.emg, self.app.data_dir, lambda *a: None, {"protocol": mine})
+        self.assertEqual([t["key"] for t in run.protocol], ["ext"], "an edited protocol is kept")
+
     def test_review_emg_time_and_values(self):
         """R2: EMG time in Review = emg.json sample-0 time mapped through imu.csv pc_time_s (fastest arrival);
         a sync tap file overrides it; envelope min / max / RMS in mV."""

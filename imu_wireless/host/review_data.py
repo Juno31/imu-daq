@@ -14,7 +14,7 @@ load(folder, root)  -> {"ok", "meta", "imu", "emg", "events", "cal", "video"}
         t0_src, norm_source, norm_saved. t0 from, in order: emg_sync_tap.json (tools/emg_sync.py tap), else the PC
         clock: emg.json emg_t0_window[1] mapped to IMU time through imu.csv pc_time_s (smallest arrival delay).
         ref_mv: the MVC (else RVC) reference of that sensor from emg_normalization.json (copied in at the start) or
-        the participant's mvc_rvc/normalization.json (step 5).
+        the participant's mvc_rvc/normalization.json (step 6).
 """
 import csv
 import glob
