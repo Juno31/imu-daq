@@ -422,11 +422,13 @@
     recovered: "recovered", stuck: "still stuck" };
   function renderReset() {
     const W = (S.conn && S.conn.wires) || {}, conn = S.link && S.link.connected, wifi = S.link && S.link.kind === "wifi";
-    const fw = W.imu_rst != null, okOf = (n) => (S.pods.find((p) => p.name === n) || {}).ok;
+    const exI = S.excluded_imus || [];             // excluded IMUs (Connection check) are not marked as down
+    const fw = W.imu_rst != null, okOf = (n) => exI.includes(n) || (S.pods.find((p) => p.name === n) || {}).ok;
     const btn = (what, tgt, text, label, wired, bad) =>
       `<button class="btn small ghost${bad ? " bad" : ""}" data-rst="${what}" data-tgt="${tgt}" data-label="${esc(label)}"` +
       `${conn && wired ? "" : " disabled"} title="${esc(wired ? label : label + ": not wired in the firmware")}">${esc(text)}</button>`;
-    const names = S.pods.length ? S.pods.map((p) => p.name) : ["T1", "T7", "T12", "L3", "L5", "S2"];
+    const names = S.board_pods && S.board_pods.length ? S.board_pods     // every IMU of the board, in mux order
+      : S.pods.length ? S.pods.map((p) => p.name) : ["T1", "T7", "T12", "L3", "L5", "S2"];
     const ir = W.imu_rst || "", mr = W.mux_rst || "", bp = W.bus_pwr || "";
     const busDown = (b) => conn && names.filter((n, i) => (i < 3) === (b === "A")).every((n) => !okOf(n));
     const anyDown = conn && names.some((n) => !okOf(n));

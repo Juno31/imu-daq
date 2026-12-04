@@ -102,7 +102,10 @@ class App:
         s = load_settings()
         self.settings = {"auto_fill": s.get("auto_fill", True), "last_kind": s.get("last_kind"),
                          "last_addr": s.get("last_addr"), "auto_connect": s.get("auto_connect", True),
-                         "record_extras": s.get("record_extras", True), "auto_rezero": s.get("auto_rezero", True)}
+                         "record_extras": s.get("record_extras", True), "auto_rezero": s.get("auto_rezero", True),
+                         # IMUs the operator left out of this setup (Connection check): not shown as a fault, not in
+                         # the live views, not recorded, not part of the calibration checks. Board names (T1, ...).
+                         "excluded_imus": sorted({str(n) for n in (s.get("excluded_imus") or [])})}
         # after an IMU restart, re-zero its heading by itself once the participant stands still in the still-hold
         # posture (live stream, _auto_rezero_loop); state for the GUI
         self.rezero_live = {"state": "off"}
@@ -214,8 +217,62 @@ class App:
                 if not recording:
                     self.state = "disconnected"
 
+    # ---------------- sensors left out of the setup ----------------
+    @property
+    def excluded(self):
+        return set(self.settings.get("excluded_imus") or [])
+
+    @property
+    def used(self):
+        """Names of the IMUs in use, in board order (self.names without the excluded ones)."""
+        ex = self.excluded
+        return [n for n in self.names if n not in ex]
+
+    def _keep(self, n):
+        """Indices (board order) of the IMUs in use among the first n, or None when all n are."""
+        ex = self.excluded
+        keep = [k for k in range(n) if k >= len(self.names) or self.names[k] not in ex]
+        return None if len(keep) == n else keep
+
+    def _bus_unused(self, bus):
+        """True when every IMU on that mux / bus ('A' / 'B') is excluded (and the board named at least one there)."""
+        on = [p.split(":")[0] for p in (self.info.get("pods") or "").split(",")
+              if len(p.split(":")) > 1 and p.split(":")[1][:1].upper() == str(bus).upper()]
+        return bool(on) and all(n in self.excluded for n in on)
+
+    def set_excluded(self, body):
+        """Connection check: leave an IMU out of the setup, or take it in again. {"kind": "imu", "name": "T7",
+        "exclude": true}. Saved in settings.json "excluded_imus"."""
+        if self.state in ("recording", "starting", "stopping") or (self.rec is not None and not self.rec.closed):
+            raise RuntimeError("stop the recording first")
+        if self.mvc.active:
+            raise RuntimeError("an MVC / RVC trial is running (step 5): wait for it to finish")
+        on = bool(body.get("exclude"))
+        if body.get("kind", "imu") != "imu":             # Delsys EMG sensors: Settings > Delsys EMG (delsys.py)
+            raise ValueError("only IMUs are excluded here")
+        name = str(body.get("name") or "")
+        known = self.names or ["T1", "T7", "T12", "L3", "L5", "S2"]
+        if name not in known and not (not on and name in self.excluded):
+            raise ValueError(f"no IMU named '{name}'")
+        with self.lock:
+            cur = self.excluded
+            cur = (cur | {name}) if on else (cur - {name})
+            self.settings["excluded_imus"] = sorted(cur, key=lambda n: known.index(n) if n in known else 99)
+            self.frames.clear()                          # live rows change width: start the live view again
+            self.pending_x = self.last_x = None
+        save_settings({"excluded_imus": self.settings["excluded_imus"]})
+        self.log("info", f"{name}: " + ("excluded from this setup (not checked, shown or recorded)" if on else "in use again"))
+        return {"ok": True, "excluded_imus": self.settings["excluded_imus"]}
+
+    @staticmethod
+    def _pick(d, keys, keep):
+        return dict(d, **{k: [d[k][i] for i in keep if i < len(d[k])] for k in keys if k in d})
+
     def _on_extras(self, x):
         with self.lock:
+            keep = self._keep(len(x["acc"]))
+            if keep is not None:
+                x = self._pick(x, ("acc", "gyr", "acc_new", "gyr_new"), keep)
             self.pending_x = x
             self.last_x = dict(x, t=time.time())
 
@@ -270,7 +327,8 @@ class App:
                         self.scan_t = time.time()
                         if kv.get("state") != "ok":              # starting / reset / lost: the IMU starts again
                             self._mark_started([name], time.time())
-                            self.log("warn", f"{name}: {kv.get('state')} (mux {kv.get('bus')} ch{kv.get('ch')})", "board")
+                            if name not in self.excluded:        # an excluded IMU may be unplugged: not a fault
+                                self.log("warn", f"{name}: {kv.get('state')} (mux {kv.get('bus')} ch{kv.get('ch')})", "board")
                     return
                 if head == "reset":
                     self._on_reset(kv)
@@ -316,6 +374,8 @@ class App:
                     self._dump_text(kv)
                     return
         level = "warn" if any(w in text.lower() for w in ("no answer", "cannot", "missing", "did not", "no bno", "no card")) else "info"
+        if level == "warn" and any(re.search(rf"\b{re.escape(n)}\b", text) for n in self.excluded):
+            level = "info"                                # the scan's line about an excluded IMU
         self.log(level, text, "board")
 
     RESET_WORDS = {"pulse": "reset", "soft": "soft reset (no RST wire)", "off": "power off", "on": "power on",
@@ -357,7 +417,10 @@ class App:
         if what == "teensy":
             self.pod_diag.clear()
             self.scan_t = None
-        self.log("warn" if e in ("refused", "stuck") or by in ("auto", "boot") or what in ("teensy", "pwr") else "info", text, "board")
+        unused = ((what == "imu" and tgt in self.excluded) or (what in ("pwr", "bus", "mux") and by in ("auto", "boot")
+                                                               and self._bus_unused(tgt)))
+        self.log("warn" if not unused and (e in ("refused", "stuck") or by in ("auto", "boot") or what in ("teensy", "pwr"))
+                 else "info", text, "board")
 
     def reset(self, b):
         """POST /api/reset {what: imu|mux|pwr|bus|teensy|bridge|auto|all, target, force, on}.
@@ -428,6 +491,10 @@ class App:
             n = len(f["q"])
             if len(self.names) != n:
                 self.names = self.names[:n] + [f"IMU{k + 1}" for k in range(len(self.names), n)]
+            keep = self._keep(n)                          # excluded IMUs: dropped here, so the live rows, the status
+            if keep is not None:                          # and the recording hold the IMUs in use only
+                f = self._pick(f, ("q", "ok", "fresh", "age_us"), keep)
+                n = len(keep)
             row = [t, "F", f["frame"]]
             for k in range(n):
                 q = f["q"][k]
@@ -467,7 +534,12 @@ class App:
                                  "gyroscope run at the quaternion rate and slow the quaternions down; reflash the Teensy")
         meta.update(board=self.info, bridge={k: v for k, v in self.bridge.items() if k != "t"},
                     link=f"{self.link.kind} {self.link.addr}", app_version=APP_VERSION, frame_us=self.info.get("frame_us"))
-        rec = recorder.Recording(self.data_dir, meta, self.names, extras=extras)
+        with self.lock:
+            used, left_out = self.used, [n for n in self.names if n in self.excluded]
+        if not used:
+            raise RuntimeError("every IMU is excluded: take at least one in again (step 1, Connection check)")
+        meta["excluded_imus"] = left_out                # on the board, left out of this recording (Connection check)
+        rec = recorder.Recording(self.data_dir, meta, used, extras=extras)
         if rec.jig_ref:                                # jig-relative columns: still valid? (no IMU restart since)
             from datetime import datetime
             try:
@@ -859,7 +931,10 @@ class App:
             pinfo = {p.split(":")[0]: p.split(":") for p in self.info.get("pods", "").split(",") if p}
             last = self.frames[-1][1] if self.frames else None
             pods = []
-            for k, n in enumerate(self.names):
+            okbits = self.stat.get("ok") or ""
+            board_ok = bool(self.names) and len(okbits) >= len(self.names) and all(
+                okbits[k] == "1" for k, n in enumerate(self.names) if n not in self.excluded)
+            for k, n in enumerate(self.used):
                 pi = pinfo.get(n, [])
                 fr = [r[1][4 + 6 * k] for r in list(self.frames)[-120:] if len(r[1]) > 4 + 6 * k]
                 pods.append({"name": n, "ok": int(last[3 + 6 * k]) if last and len(last) > 3 + 6 * k else 0,
@@ -882,7 +957,10 @@ class App:
                          "note": self.link_note, "error": self.link.error, "rx_bytes": self.link.rx_bytes,
                          "bad_packets": self.link.parser.bad, "drops": self.link_drops,
                          "want": list(self.link.want) if self.link.want else None},
-                "hello": {"pods": ",".join(f"{n}:{pinfo.get(n, ['', '', ''])[2] if len(pinfo.get(n, [])) > 2 else ''}" for n in self.names)},
+                "hello": {"pods": ",".join(f"{n}:{pinfo.get(n, ['', '', ''])[2] if len(pinfo.get(n, [])) > 2 else ''}" for n in self.used)},
+                # IMUs in use only in "pods" / "hello" / the live rows; the board's full list and the excluded ones here
+                "board_pods": list(self.names), "excluded_imus": [n for n in self.names if n in self.excluded] +
+                sorted(self.excluded - set(self.names)), "board_ok_used": board_ok,
                 "info": self.info, "board": {k: v for k, v in self.stat.items() if k != "t"},
                 "board_age_s": round(time.time() - self.stat["t"], 1) if self.stat.get("t") else None,
                 "bridge": {k: v for k, v in br.items() if k != "t"} if br else None,
@@ -1010,7 +1088,7 @@ class App:
             return []
         t0 = min(times)
         per = c.get("align_when_imu") or {}            # heading re-zeroed later for these IMUs (cal_from_recording "rezero")
-        return [n for n in c["q0"] if self.imu_started.get(n, 0) > max([t0] + [t for t in [ts(per.get(n))] if t]) + 2]
+        return [n for n in c["q0"] if n not in self.excluded and self.imu_started.get(n, 0) > max([t0] + [t for t in [ts(per.get(n))] if t]) + 2]
 
     def set_spine_cal(self, body):
         old = self.spine_cal or {}
@@ -1036,7 +1114,7 @@ class App:
             return self.rezero_heading(rel)
         folder = self._folder(rel)
         cal = dict(self.spine_cal or {})
-        names = [n for n in (cal.get("map") or {}).values() if n] or self.names
+        names = [n for n in (cal.get("map") or {}).values() if n and n not in self.excluded] or self.used
         if kind == "still":
             d = recorder.subject_dir(self.data_dir, self.cal_who.get("date"), self.cal_who.get("subject"))
             jig = recorder.read_json(os.path.join(d, "jig_alignment.json"))
@@ -1131,7 +1209,9 @@ class App:
             return {"state": "paused", "stale": stale, "msg": "waits until nothing is recording"}
         if manual and not self.link.connected:
             return {"state": "waiting", "stale": stale, "msg": "the board is not connected"}
-        names = [n for n in cal["q0"] if n in self.names]
+        with self.lock:
+            used = self.used
+        names = [n for n in cal["q0"] if n in used]
         settle = max(self.imu_started.get(n, 0) for n in stale) + self.REZERO_SETTLE_S
         with self.lock:
             hist = list(self.board_hist)
@@ -1146,7 +1226,7 @@ class App:
         pc_last, t_last = hist[-1][0], hist[-1][2]
         t_min = t_last - self.REZERO_WIN_S * 1e6
         t_settle = t_last - (pc_last - settle) * 1e6
-        idx = {n: self.names.index(n) for n in names}
+        idx = {n: used.index(n) for n in names}
         Q = {n: [] for n in names}
         for r in rows:
             if r[0] < max(t_min, t_settle):
@@ -1593,6 +1673,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True})
             if path == "/api/fetch_sd":
                 return self._json(APP.fetch_sd(b.get("rel")))
+            if path == "/api/sensors/exclude":         # Connection check: leave a sensor out / take it in again
+                return self._json(APP.set_excluded(b))
             if path == "/api/settings":
                 for k in ("auto_fill", "auto_connect", "record_extras", "auto_rezero"):
                     if k in b:
