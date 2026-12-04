@@ -95,6 +95,7 @@
     }
     for (const f of view.querySelectorAll("iframe[data-src]")) if (!f.src) f.src = f.dataset.src;
     if (window.FlowNav) { FlowNav.current = r; FlowNav.redraw && FlowNav.redraw(); }
+    setTimeout(() => window.dispatchEvent(new Event("resize")), 0);   // canvases: each page sizes the traces its own way
     if (r === "connect") pollBoards();
     if (r === "record") refreshTrial();
     if (r === "cal") jigRefOptions();
@@ -1061,6 +1062,21 @@
     } else $("emgTraces").dataset.msg = "";
   }
   function st2busy() { return S && (S.state === "starting" || S.state === "stopping"); }
+  // cue phases of the MVC / RVC page (mvc.js): window.EMGMARKS = [{seq, phase}] at the live-view bin seen when the
+  // phase changed; "ready" and "go" spans are shaded until the next mark
+  window.emgSeq = () => (EMG.bins.length ? EMG.bins[EMG.bins.length - 1][0] : null);
+  function emgMarks(g, s0, s1, n, w, h) {
+    const M = window.EMGMARKS; if (!M || !M.length) return;
+    for (let i = 0; i < M.length; i++) {
+      const m = M[i], fill = { ready: "--warn-soft", go: "--bad-soft" }[m.phase];
+      if (!fill || m.seq > s1 + 50) continue;                  // a mark from an earlier stream
+      const e = i + 1 < M.length ? M[i + 1].seq : s1;
+      if (e < s0) continue;
+      const x0 = Math.max(0, (m.seq - s0) / n * w), x1 = Math.min(w, (e - s0) / n * w);
+      g.fillStyle = css(fill); g.fillRect(x0, 0, Math.max(1, x1 - x0), h);
+      if (m.phase === "go") { g.fillStyle = css("--bad"); g.fillRect(x0, 0, 1.5, h); }
+    }
+  }
   function drawEmg() {
     const B = EMG.bins; if (!B.length) { for (const r of EMG.rows) r.c.getContext("2d").clearRect(0, 0, r.c.width, r.c.height); return; }
     const n = Math.round(WIN / EMG.binS), s1 = B[B.length - 1][0], s0 = s1 - n;
@@ -1069,6 +1085,7 @@
     EMG.rows.forEach((r, j) => {
       const c = r.c, g = c.getContext("2d"), w = c.width, h = c.height, k = w / (c.clientWidth || w);
       g.clearRect(0, 0, w, h);
+      emgMarks(g, s0, s1, n, w, h);
       g.strokeStyle = css("--border"); g.lineWidth = 1; g.beginPath();
       const y0 = EMGVIEW === "rms" ? h - 2 : h / 2; g.moveTo(0, y0); g.lineTo(w, y0); g.stroke();
       // per pixel column: min / max (raw) or the RMS of the bins in it (moving 50 ms)

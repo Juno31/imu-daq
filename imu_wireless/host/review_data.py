@@ -257,7 +257,10 @@ def _emg(folder):
         else:
             t0 = pc0 - a
             w = (ej.get("sync") or {}).get("emg_t0_window_ms")
-            src = f"PC clock (EMG start window {w} ms wide; a sync tap gives the true offset)"
+            if (ej.get("start") or {}).get("joined_live_stream"):    # live view on: no START, the file began in a running stream
+                src = "PC clock (joined the live stream: sample 0 placed at the arrival of its block, so late by the unmeasured TCU / transfer delay; a sync tap gives the true offset)"
+            else:
+                src = f"PC clock (EMG start window {w} ms wide, sample 0 at its end; a sync tap gives the true offset)"
     # normalization references: copied into the trial at its start, else the participant's current file
     ref = _json(os.path.join(folder, "emg_normalization.json"))
     ref_src = "emg_normalization.json (saved with this trial)"

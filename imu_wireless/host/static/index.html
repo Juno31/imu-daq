@@ -500,33 +500,39 @@
   <section class="view" data-view="mvc">
     <div class="viewhead"><span class="stepn">6</span><h1>MVC / RVC</h1>
       <span class="hint">EMG only (Delsys Trigno), after the task trials: maximal and reference contractions for EMG normalization · the IMU board is not used</span></div>
+    <div class="mv-main">
+      <div class="mv-sig"><div class="slot" data-slot="emg"></div>
+        <p class="cap mv-sighint">Shaded on the traces: <span class="mv-sw ready"></span> get ready · <span class="mv-sw go"></span> contract (hold) · marks follow the cues as seen by this page (±0.1 s); the saved analysis uses the PC-clock cue times.</p></div>
+      <div class="mv-side">
+        <section class="card stepcard mv-run">
+          <h2>Run a contraction <span class="pill" id="mvEmgPill">—</span></h2>
+          <div class="mv-pick">
+            <label class="mv-test">Test<select id="mvTest"></select></label>
+            <label class="f-trialn">Rep<input id="mvRep" type="number" min="1" step="1" autocomplete="off"></label>
+          </div>
+          <p class="cap" id="mvTestInfo"></p>
+          <div class="mv-cue" id="mvCue" data-phase="idle" aria-live="polite">
+            <div class="mv-word" id="mvWord">—</div>
+            <div class="mv-sub mono" id="mvSub"></div>
+            <div class="mv-bar"><i id="mvBar"></i></div>
+          </div>
+          <div class="calrow">
+            <button class="btn calbtn" id="mvStart"><i class="ic ic-play" aria-hidden="true"></i>Start rep <kbd class="k">Space</kbd></button>
+            <button class="btn ghost" id="mvAbort" disabled><i class="ic ic-x" aria-hidden="true"></i>Abort</button>
+            <label class="tgl" title="Beeps: countdown, go (high), relax (low)"><input type="checkbox" id="mvBeep"> Beep</label>
+          </div>
+          <p class="cap mono mv-path" id="mvPath"></p>
+        </section>
+        <section class="card stepcard mv-refcard">
+          <h2>References <span class="hint">&nbsp;per sensor, mV</span><span class="pill" id="mvRefPill">NONE</span></h2>
+          <div class="restable" id="mvRefs"></div>
+          <div class="empty" id="mvRefsEmpty">No contraction recorded for this participant yet.</div>
+          <ul class="mv-flags" id="mvFlags"></ul>
+          <p class="cap mono mv-path" id="mvRefPath"></p>
+        </section>
+      </div>
+    </div>
     <div class="formgrid mv-grid">
-      <section class="card stepcard mv-run">
-        <h2>Run a contraction <span class="pill" id="mvEmgPill">—</span></h2>
-        <div class="mv-pick">
-          <label class="mv-test">Test<select id="mvTest"></select></label>
-          <label class="f-trialn">Rep<input id="mvRep" type="number" min="1" step="1" autocomplete="off"></label>
-        </div>
-        <p class="cap" id="mvTestInfo"></p>
-        <div class="mv-cue" id="mvCue" data-phase="idle" aria-live="polite">
-          <div class="mv-word" id="mvWord">—</div>
-          <div class="mv-sub mono" id="mvSub"></div>
-          <div class="mv-bar"><i id="mvBar"></i></div>
-        </div>
-        <div class="calrow">
-          <button class="btn calbtn" id="mvStart"><i class="ic ic-play" aria-hidden="true"></i>Start rep <kbd class="k">Space</kbd></button>
-          <button class="btn ghost" id="mvAbort" disabled><i class="ic ic-x" aria-hidden="true"></i>Abort</button>
-          <label class="tgl" title="Beeps: countdown, go (high), relax (low)"><input type="checkbox" id="mvBeep"> Beep</label>
-        </div>
-        <p class="cap mono mv-path" id="mvPath"></p>
-      </section>
-      <section class="card stepcard mv-refcard">
-        <h2>References <span class="hint">&nbsp;per sensor, mV</span><span class="pill" id="mvRefPill">NONE</span></h2>
-        <div class="restable" id="mvRefs"></div>
-        <div class="empty" id="mvRefsEmpty">No contraction recorded for this participant yet.</div>
-        <ul class="mv-flags" id="mvFlags"></ul>
-        <p class="cap mono mv-path" id="mvRefPath"></p>
-      </section>
       <section class="card stepcard wide">
         <h2>Repetitions <span class="hint">&nbsp;untick "use" to leave a rep out of the references</span><span class="pill" id="mvTrialPill">0</span></h2>
         <div class="restable" id="mvTrials"></div>
@@ -562,8 +568,6 @@
         </details>
       </section>
     </div>
-    <div class="divider"><span>Live EMG</span></div>
-    <div class="slot" data-slot="emg"></div>
     <div class="viewnext"><a class="btn ghost" href="#record">‹ 5 · Task recording</a><a class="btn" href="/review">Next: 7 · Data review ›</a></div>
   </section>
 </main>

@@ -862,3 +862,36 @@ body.recording #setupGroup, body.recording #filesPanel { opacity: .4; pointer-ev
 .emgplot { width: 100%; height: 90px; display: block; }
 #btnEmgLive.on { color: var(--accent); border-color: var(--accent); }
 @media (max-width: 700px) { .emgrow { grid-template-columns: 1fr; } }
+
+/* Step 5 · Task recording: live signals first (2026-12-04, user). Slim status tiles and trial card, compact IMU
+   pods in three columns and shorter EMG rows, so the IMU and EMG traces fill the page. */
+body[data-route="record"] .statusrow { gap: 8px; }
+body[data-route="record"] .stile { padding: 7px 10px; gap: 8px; box-shadow: none; }
+body[data-route="record"] .stile .sl { width: 10px; height: 10px; }
+body[data-route="record"] .stile b { font-size: 13px; }
+body[data-route="record"] .stile .sd { display: none; }
+body[data-route="record"] .recmain { padding-top: 8px; padding-bottom: 8px; }
+body[data-route="record"] .recmain > h2 { display: none; }
+body[data-route="record"] .recmain .rm-task { display: grid; grid-template-columns: minmax(260px, 1.1fr) minmax(0, 1fr); gap: 2px 16px; align-items: end; }
+body[data-route="record"] .recmain .taskrow { grid-row: span 3; }
+body[data-route="record"] .recmain .taskinfo, body[data-route="record"] .recmain #stSdLine { margin: 0; min-height: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+body[data-route="record"] .recmain .camstrip { grid-column: 1 / -1; margin-top: 6px; }
+body[data-route="record"] .view[data-view="record"] .divider { margin: 2px 0 0; }
+body[data-route="record"] .fold .pods { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+body[data-route="record"] .fold .pod { padding: 6px 10px; }
+body[data-route="record"] .fold .podhead { margin-bottom: 2px; gap: 6px; }
+body[data-route="record"] .fold .pod .podhead h2 { font-size: 13px; }
+body[data-route="record"] .fold .podhead .addr { display: none; }
+body[data-route="record"] .fold .pod .metric { margin-left: 8px; }
+body[data-route="record"] .fold .pod .metric b { font-size: 12px; }
+body[data-route="record"] .fold .pod .metric small { font-size: 9px; white-space: nowrap; }
+body[data-route="record"] .fold .podbody { grid-template-columns: 70px 1fr; gap: 6px; }
+body[data-route="record"] .fold .cube { width: 70px; height: 60px; }
+body[data-route="record"] .fold .plot { height: 68px; margin-top: 0; }
+body[data-route="record"] .view[data-view="record"] .emgplot { height: 42px; }
+body[data-route="record"] .view[data-view="record"] .emgrow { padding: 3px 8px; border-radius: 8px; }
+body[data-route="record"] .view[data-view="record"] .emgtraces { gap: 4px; }
+@media (max-width: 1250px) { body[data-route="record"] .fold .pods { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 760px) { body[data-route="record"] .fold .pods { grid-template-columns: minmax(0, 1fr); }
+  body[data-route="record"] .recmain .rm-task { grid-template-columns: minmax(0, 1fr); } }

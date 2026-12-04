@@ -153,6 +153,12 @@
       }
     }
     if (phase !== prevPhase) {
+      const seq = window.emgSeq ? window.emgSeq() : null;   // shade this phase on the live EMG traces (app.js)
+      if (seq != null) {
+        const M = (window.EMGMARKS = window.EMGMARKS || []);
+        M.push({ seq, phase });
+        if (M.length > 40) M.splice(0, M.length - 40);
+      }
       if (phase === "go") beep(1320, 350);
       if (phase === "relax") beep(440, 350);
       if (phase !== "ready") tickN = null;
@@ -194,7 +200,16 @@
       }
     }
     if (OV === null && !load.pending) { load.pending = true; load(); }
+    autoLive();
   });
+  // the EMG traces are the main view of this page: start the Trigno live view once per visit (the user can stop it)
+  let liveTried = false;
+  window.addEventListener("hashchange", () => { if (location.hash === "#mvc") { liveTried = false; autoLive(); } });
+  function autoLive() {
+    if (liveTried || document.body.dataset.route !== "mvc" || !EMGS || !EMGS.connected || EMGS.monitor || EMGS.busy || BUSY || (ST && ST.run)) return;
+    liveTried = true;
+    tryApi("/api/emg/live", { on: true });
+  }
   function advance(l) {                       // all reps of this test done: go on to the next test
     if (!OV || l.error || l.aborted) return;
     const t = testOf(l.test);
