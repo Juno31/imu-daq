@@ -55,7 +55,7 @@
       <label class="tgl"><input type="checkbox" id="spRibs"> Ribs</label>
       <label class="tgl"><input type="checkbox" id="spTrail"> <span>T7</span> trail</label>
     </div>
-    <p class="hint">Height: set it in step 4 · Participant</p>
+    <p class="hint">Height: set it in step 3 · Participant</p>
   </div>
 </aside>
 
@@ -196,11 +196,11 @@
       </section>
     </div>
     <div class="slot" data-slot="log"></div>
-    <div class="viewnext"><a class="btn" href="#sensorcal">Next: 2 · Sensor calibration ›</a></div>
+    <div class="viewnext"><a class="btn" href="#session">Next: 2 · Session ›</a></div>
   </section>
 
   <!-- ================= 2 · Sensor calibration (per board, before or apart from a session) ================= -->
-  <section class="view" data-view="sensorcal">
+  <section class="view" data-view="sensorcal" hidden><!-- hidden 2026-12-04: result not applied to recordings yet -->
     <div class="viewhead"><span class="stepn">2</span><h1>Sensor calibration</h1>
       <span class="hint">six-face jig calibration · per board · before or apart from the session</span></div>
     <div class="formgrid">
@@ -235,9 +235,9 @@
     <div class="viewnext"><a class="btn ghost" href="#connect">‹ 1 · Connect</a><a class="btn" href="#session">Next: 3 · Session ›</a></div>
   </section>
 
-  <!-- ================= 3 · Session ================= -->
+  <!-- ================= 2 · Session ================= -->
   <section class="view" data-view="session">
-    <div class="viewhead"><span class="stepn">3</span><h1>Session information</h1>
+    <div class="viewhead"><span class="stepn">2</span><h1>Session information</h1>
       <span class="hint">who, where, when, conditions · saved in the subject folder and copied into every trial</span></div>
     <div class="formgrid">
       <section class="card stepcard">
@@ -290,12 +290,12 @@
           <button class="btn" id="btnSessSave">Save session</button></div>
       </section>
     </div>
-    <div class="viewnext"><a class="btn ghost" href="#sensorcal">‹ 2 · Sensor calibration</a><a class="btn" href="#participant">Next: 4 · Participant ›</a></div>
+    <div class="viewnext"><a class="btn ghost" href="#connect">‹ 1 · Connect</a><a class="btn" href="#participant">Next: 3 · Participant ›</a></div>
   </section>
 
-  <!-- ================= 4 · Participant ================= -->
+  <!-- ================= 3 · Participant ================= -->
   <section class="view" data-view="participant">
-    <div class="viewhead"><span class="stepn">4</span><h1>Participant information</h1>
+    <div class="viewhead"><span class="stepn">3</span><h1>Participant information</h1>
       <span class="hint" id="piWho"></span></div>
     <div class="formgrid">
       <section class="card stepcard wide" id="ppCard">
@@ -307,7 +307,7 @@
           <button class="btn small ghost iconly" id="btnPpRefresh" type="button" title="Reload the list" aria-label="Reload the list"><i class="ic ic-refresh" aria-hidden="true"></i></button>
         </div>
         <div class="pp-list" id="ppList"></div>
-        <p class="cap" id="ppFoot">Select a participant to record them: it sets the Subject ID (step 3) and fills the form below.</p>
+        <p class="cap" id="ppFoot">Select a participant to record them: it sets the Subject ID (step 2) and fills the form below.</p>
       </section>
       <section class="card stepcard wide">
         <h2>Identification</h2>
@@ -315,7 +315,7 @@
           <label>Name<input id="pi_name" placeholder="participant's name" autocomplete="off"
             title="Kept in participant.json and participants.xlsx; file and folder names use the Subject ID only"></label>
           <label>Subject ID<input id="pi_subject" placeholder="sub01" autocomplete="off" spellcheck="false"
-            title="Folder name of this participant's recordings (letters, digits, _ and -). Same field as in step 3."></label>
+            title="Folder name of this participant's recordings (letters, digits, _ and -). Same field as in step 2."></label>
         </div>
         <p class="cap" id="piIdHint">Recordings are saved under the Subject ID; the name stays in the participant files.</p>
       </section>
@@ -366,12 +366,12 @@
         </div>
       </section>
     </div>
-    <div class="viewnext"><a class="btn ghost" href="#session">‹ 3 · Session</a><a class="btn" href="#mvc">Next: 5 · MVC / RVC ›</a></div>
+    <div class="viewnext"><a class="btn ghost" href="#session">‹ 2 · Session</a><a class="btn" href="#mvc">Next: 4 · MVC / RVC ›</a></div>
   </section>
 
-  <!-- ================= 5 · MVC / RVC (EMG only, mvc.js / host/mvc.py) ================= -->
+  <!-- ================= 4 · MVC / RVC (EMG only, mvc.js / host/mvc.py) ================= -->
   <section class="view" data-view="mvc">
-    <div class="viewhead"><span class="stepn">5</span><h1>MVC / RVC</h1>
+    <div class="viewhead"><span class="stepn">4</span><h1>MVC / RVC</h1>
       <span class="hint">EMG only (Delsys Trigno): maximal and reference contractions for EMG normalization · the IMU board is not used</span></div>
     <div class="formgrid mv-grid">
       <section class="card stepcard mv-run">
@@ -438,30 +438,29 @@
     </div>
     <div class="divider"><span>Live EMG</span></div>
     <div class="slot" data-slot="emg"></div>
-    <div class="viewnext"><a class="btn ghost" href="#participant">‹ 4 · Participant</a><a class="btn" href="#cal">Next: 6 · Calibration ›</a></div>
+    <div class="viewnext"><a class="btn ghost" href="#participant">‹ 3 · Participant</a><a class="btn" href="#cal">Next: 5 · Calibration ›</a></div>
   </section>
 
-  <!-- ================= 6 · Calibration (per participant) ================= -->
+  <!-- ================= 5 · Calibration (per participant) ================= -->
   <section class="view" data-view="cal">
-    <div class="viewhead"><span class="stepn">6</span><h1>Calibration</h1>
-      <span class="hint">per participant: jig alignment (6a) · record a Static and a Flexion trial here (6b, 6c)</span></div>
+    <div class="viewhead"><span class="stepn">5</span><h1>Calibration</h1>
+      <span class="hint">per participant: jig alignment (5a) · record a Static and a Flexion trial here (5b, 5c)</span></div>
     <div class="formgrid">
       <section class="card stepcard wide protocol" id="calProtocol">
         <h2>Protocol <span class="hint">&nbsp;which steps need the same facing direction</span></h2>
         <table class="proto">
           <thead><tr><th>Step</th><th>Same facing direction?</th><th>Why / what to keep</th></tr></thead>
           <tbody>
-            <tr><td>2 · Six-face jig calibration</td><td class="no">No</td><td>Sensor's own errors from gravity. Level, still table only.</td></tr>
-            <tr><td>6a · Jig alignment</td><td class="no">No</td><td>Heading differences between the IMUs. <b>No IMU reset or restart</b> afterwards, or capture it again.</td></tr>
-            <tr><td>6b · Static (still hold)</td><td class="yes">Yes</td><td>Defines neutral and "forward" for this participant.</td></tr>
-            <tr><td>6c · Forward bend</td><td class="yes">Yes</td><td>Fixes the forward / back axis in the room.</td></tr>
-            <tr><td>7 · Every task</td><td class="yes">Yes</td><td>Start from the marked spot, facing the same way, neutral posture.</td></tr>
+            <tr><td>5a · Jig alignment</td><td class="no">No</td><td>Heading differences between the IMUs. <b>No IMU reset or restart</b> afterwards, or capture it again.</td></tr>
+            <tr><td>5b · Static (still hold)</td><td class="yes">Yes</td><td>Defines neutral and "forward" for this participant.</td></tr>
+            <tr><td>5c · Forward bend</td><td class="yes">Yes</td><td>Fixes the forward / back axis in the room.</td></tr>
+            <tr><td>6 · Every task</td><td class="yes">Yes</td><td>Start from the marked spot, facing the same way, neutral posture.</td></tr>
           </tbody>
         </table>
         <ol class="proto-list">
-          <li><b>Mark the spot and direction</b> on the floor (tape footprints or a wall target) before 6b.</li>
+          <li><b>Mark the spot and direction</b> on the floor (tape footprints or a wall target) before 5b.</li>
           <li><b>Start every recording standing still for 2–3 s</b> there: it lets the analysis correct heading drift per trial.</li>
-          <li><b>Redo 6b + 6c</b> after an IMU reset or restart, when the participant was repositioned, or every 15–20 min.</li>
+          <li><b>Redo 5b + 5c</b> after an IMU reset or restart, when the participant was repositioned, or every 15–20 min.</li>
           <li>Tasks that turn or walk are fine: they <b>start</b> from the marked direction. Room angles then mean "relative to the start";
             angles between segments stay correct throughout.</li>
         </ol>
@@ -526,7 +525,7 @@
         <h2>EMG offset <span class="hint">&nbsp;resting baseline · Delsys only</span><span class="pill" id="erPill">NOT DONE</span></h2>
         <p class="cap">With the EMG sensors on, the participant <b>relaxes completely and stays still</b> in the calibration posture
           (no talking). The RMS of each sensor over the hold is saved as its resting offset (noise floor) in
-          normalization.json, with the MVC / RVC references of step 5.</p>
+          normalization.json, with the MVC / RVC references of step 4.</p>
         <div class="calrow">
           <div class="seg" id="erSecs" title="Hold duration">
             <button data-s="5">5 s</button><button data-s="10" class="on">10 s</button><button data-s="20">20 s</button></div>
@@ -540,14 +539,14 @@
     </div>
     <div class="slot" data-slot="imu"></div>
     <div class="slot" data-slot="emg"></div>
-    <div class="viewnext"><a class="btn ghost" href="#mvc">‹ 5 · MVC / RVC</a><a class="btn" href="#record">Next: 7 · Task recording ›</a></div>
+    <div class="viewnext"><a class="btn ghost" href="#mvc">‹ 4 · MVC / RVC</a><a class="btn" href="#record">Next: 6 · Task recording ›</a></div>
   </section>
 
-  <!-- ================= 7 · Task recording ================= -->
+  <!-- ================= 6 · Task recording ================= -->
   <section class="view" data-view="record">
     <div class="slot" data-slot="tiles"></div>
     <section class="card stepcard recmain">
-      <h2><span class="stepn">7</span>Record trials</h2>
+      <h2><span class="stepn">6</span>Record trials</h2>
       <div class="rm-grid">
         <div class="rm-col rm-task">
           <div class="taskrow">
@@ -565,7 +564,7 @@
     <div class="slot" data-slot="imu"></div>
     <div class="slot" data-slot="emg"></div>
     <div class="slot" data-slot="log"></div>
-    <div class="viewnext"><a class="btn ghost" href="#cal">‹ 6 · Calibration</a><a class="btn" href="/review">Next: 8 · Data review ›</a></div>
+    <div class="viewnext"><a class="btn ghost" href="#cal">‹ 5 · Calibration</a><a class="btn" href="/review">Next: 7 · Data review ›</a></div>
   </section>
 </main>
 
@@ -633,6 +632,9 @@
     </div>
     <p class="cap warn" id="emgTcuMissing" hidden>SensorBaseControl.exe is not at this path.</p>
     <div class="camlist" id="emgList"></div>
+    <div class="row">
+      <label class="f-host" title="Rate of the EMG / AUX data the GUI records. Fixed: the utility resamples every sensor to 2000 Hz EMG and 148.148 Hz AUX (Trigno SDK guide 6.1.2, backwards compatibility on). Sensor rate: no resampling to 2000 Hz; all EMG channels at the fastest sensor's own rate (backwards compatibility off), set by each sensor's mode above.">EMG rate<select id="emgRateMode"><option value="fixed">2000 Hz, resampled (fixed)</option><option value="native">Sensors' own rate (mode)</option></select></label>
+    </div>
     <h3 class="gpsub">Files <span class="hint">in each trial folder</span></h3>
     <div class="row">
       <label class="f-host f-emgfile" title="Name of the trial's EMG files, without .csv. Fields: {trial} (the trial folder name), {subject}, {task}, {date}, {trialno}. Letters, digits, _ - . only.">File name<input id="emgFile" class="mono" autocomplete="off" spellcheck="false" placeholder="emg"></label>
@@ -651,7 +653,7 @@
     </dl>
     <p class="note">Runs through the Trigno Control Utility (Delsys Trigno SDK, license-free), not EMGworks: close EMGworks,
       start the Trigno Control Utility, pair the sensors there, then Connect. The EMG starts before the IMUs and stops
-      after them; each trial gets the EMG (2000 Hz) and AUX (148 Hz, the sensors' accelerometer etc.) files named above,
+      after them; each trial gets the EMG (2000 Hz, or the sensors' own rate: EMG rate above) and AUX (148 Hz, the sensors' accelerometer etc.; set by each sensor's mode) files named above,
       emg.json with the sync window, and emg_* rows in events.csv. Name a sensor (e.g. ESL) to name its columns.</p>
   </section>
 
@@ -710,7 +712,7 @@
       <dt><kbd>Space</kbd></dt><dd>Start / stop recording (Task recording page) · start a rep (MVC / RVC page)</dd>
       <dt><kbd>M</kbd></dt><dd>Event marker</dd>
       <dt><kbd>Z</kbd></dt><dd>Zero the IMU display (data unchanged)</dd>
-      <dt><kbd>C</kbd></dt><dd>Still hold (step 6 · Calibration)</dd>
+      <dt><kbd>C</kbd></dt><dd>Still hold (step 5 · Calibration)</dd>
       <dt><kbd>B</kbd></dt><dd>Forward bend (after the still hold)</dd>
       <dt><kbd>1</kbd> <kbd>2</kbd></dt><dd>Open / close IMU · Event log</dd>
       <dt><kbd>Esc</kbd></dt><dd>Leave a text field · close panels</dd>

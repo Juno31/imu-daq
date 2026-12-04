@@ -186,6 +186,18 @@ class TrialWriter:
 
 
 DEFAULT_TCU = r"C:\Program Files (x86)\Delsys, Inc\EMGworks\SensorBaseControl.exe"
+# Avanti (sensor type O) modes offered in the Settings drawer: MAN-025-3-5 table 7.1 (its descriptions; the rates
+# shown in the GUI are not taken from here: after a change it shows what the utility reports, SENSOR n CHANNEL k
+# RATE?). Modes that take two sensor slots (84, 86-95) are left out. Other modes / sensor types: type the number.
+AVANTI_MODES = [
+    (0, "EMG + accelerometer ±2 g"), (1, "EMG + accelerometer ±4 g"), (2, "EMG + accelerometer ±8 g"),
+    (3, "EMG + accelerometer ±16 g"), (4, "EMG + gyroscope ±250 dps"), (5, "EMG + gyroscope ±500 dps"),
+    (6, "EMG + gyroscope ±1000 dps"), (7, "EMG + gyroscope ±2000 dps"), (39, "EMG + orientation"),
+    (40, "EMG only (2148 Hz)"), (42, "EMG (1926 Hz) + accelerometer 74 Hz ±2 g"),
+    (66, "EMG (1778 Hz) + orientation 74 Hz, 16 bit"), (67, "EMG (1482 Hz) + orientation 74 Hz, 32 bit"),
+]
+EMG_ONLY_MODE = 40   # Avanti "EMG (2148Hz)" (table 7.1): 1 channel, no AUX (lab sensor: AUXCHANNELCOUNT 0) = "IMU off"
+RATE_MODES = ("fixed", "native")   # BACKWARDS COMPATIBILITY ON + UPSAMPLE ON (2000 / 148.148 Hz) / OFF (sensors' rate)
 WATCH_S = 3.0                                            # between trials: re-read which sensors are paired / active
 TCU_WAIT_S = 45.0                                        # launch -> command port answering (lab PC: 7.6 s)
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
@@ -210,7 +222,7 @@ class Trigno:
         self.log = log                                   # log(level, text, source)
         self.cfg = {"enabled": False, "host": "127.0.0.1", "require": False, "names": {},
                     "file_name": "emg", "save_aux": True, "save_timing": True, "columns": "active",
-                    "tcu_auto": True, "tcu_path": DEFAULT_TCU}
+                    "tcu_auto": True, "tcu_path": DEFAULT_TCU, "rate_mode": "fixed", "modes": {}}
         self.cfg.update(cfg or {})
         self.ports = tuple(ports)
         self.lock = threading.RLock()
@@ -383,11 +395,20 @@ class Trigno:
         raise RuntimeError(self.error)
 
     def read_setup(self):
-        """Fixed documented rates, little-endian, then the base and each sensor slot (Appendix I queries)."""
-        for c in ("ENDIAN LITTLE", "BACKWARDS COMPATIBILITY ON", "UPSAMPLE ON"):
+        """Master, little-endian, the port rates of the settings (rate_mode), each sensor's mode of the settings
+        (modes), then the base and each sensor slot (Appendix I queries) with its channels' native rates."""
+        # MASTER (6.3.29): only the master connection may START (TCU 3.5.9 answers others "CONNECTION NOT MASTER")
+        bc = "OFF" if self.cfg.get("rate_mode") == "native" else "ON"
+        for c in ("MASTER", "ENDIAN LITTLE", f"BACKWARDS COMPATIBILITY {bc}", "UPSAMPLE ON"):
             r = self.query(c)
-            if r != "OK":
+            if r != "OK" and not (c == "MASTER" and r.upper() == "NEW MASTER"):   # TCU 3.5.9 answers MASTER so
                 self.log("warn", f"Trigno SDK: '{c}' answered '{r}'", "emg")
+        for k, m in sorted((self.cfg.get("modes") or {}).items(), key=lambda x: int(x[0])):
+            if not self.query(f"SENSOR {k} PAIRED?").upper().startswith("YES"):
+                continue
+            if self.query(f"SENSOR {k} MODE?").strip() != str(m):
+                r = self.query(f"SENSOR {k} SETMODE {m}", timeout=10.0)
+                self.log("info" if r.upper().startswith("SENSOR") else "warn", f"EMG sensor {k}: mode {m} ({r})", "emg")
         fi = _f(self.query("FRAME INTERVAL?"))
         me, ma = _f(self.query("MAX SAMPLES EMG?")), _f(self.query("MAX SAMPLES AUX?"))
         bc, up = self.query("BACKWARDS COMPATIBILITY?"), self.query("UPSAMPLING?")
@@ -410,13 +431,57 @@ class Trigno:
             paired = self.query(f"SENSOR {n} PAIRED?").upper().startswith("YES")
             s = {"slot": n, "paired": paired, "active": False}
             if paired:
-                s.update(active=self.query(f"SENSOR {n} ACTIVE?").upper().startswith("YES"),
-                         type=self.query(f"SENSOR {n} TYPE?"), mode=self.query(f"SENSOR {n} MODE?"),
-                         start_index=self.query(f"SENSOR {n} STARTINDEX?"),
-                         emg_channels=self.query(f"SENSOR {n} EMGCHANNELCOUNT?"),
-                         aux_channels=self.query(f"SENSOR {n} AUXCHANNELCOUNT?"))
+                s["active"] = self.query(f"SENSOR {n} ACTIVE?").upper().startswith("YES")
+                s.update(self._sensor_details(n))
             out.append(s)
         self.sensors = out
+        self.sensors_t = time.time()
+
+    def _sensor_details(self, n):
+        """Type, mode, channel counts and each channel's native rate / units (SENSOR n CHANNEL k RATE? / UNITS?)."""
+        d = {"type": self.query(f"SENSOR {n} TYPE?"), "mode": self.query(f"SENSOR {n} MODE?"),
+             "start_index": self.query(f"SENSOR {n} STARTINDEX?"),
+             "emg_channels": self.query(f"SENSOR {n} EMGCHANNELCOUNT?"),
+             "aux_channels": self.query(f"SENSOR {n} AUXCHANNELCOUNT?")}
+        nch = _f(self.query(f"SENSOR {n} CHANNELCOUNT?"))
+        ch = []
+        for k in range(1, min(int(nch or 0), 16) + 1):
+            r = _f(self.query(f"SENSOR {n} CHANNEL {k} RATE?"))
+            ch.append({"rate_hz": round(r, 3) if r else None, "units": self.query(f"SENSOR {n} CHANNEL {k} UNITS?")})
+        d["channels"] = ch
+        return d
+
+    def set_imu(self, slot, on):
+        """IMU on / off for an Avanti sensor: off = EMG-only mode 40 (its last mode is kept); on = that mode again
+        (mode 0, EMG + accelerometer ±2 g, if none was kept)."""
+        slot = int(slot)
+        s = next((x for x in self.sensors if x["slot"] == slot), None)
+        if not s or not s.get("paired"):
+            raise RuntimeError(f"sensor {slot} is not paired")
+        cur = int(_f(s.get("mode"), 0) or 0)
+        prev = self.cfg.setdefault("imu_prev", {})
+        if on:
+            return self.set_mode(slot, prev.get(str(slot), 0) if cur == EMG_ONLY_MODE else cur)
+        if cur != EMG_ONLY_MODE:
+            prev[str(slot)] = cur
+        return self.set_mode(slot, EMG_ONLY_MODE)
+
+    def set_mode(self, slot, mode):
+        """SENSOR n SETMODE m (between trials), kept in the settings so that Connect sets it again."""
+        slot, mode = int(slot), int(mode)
+        if not 1 <= slot <= SLOTS or not 0 <= mode <= 255:
+            raise ValueError("sensor slot 1-16, mode 0-255")
+        if self.running or self.streaming:
+            raise RuntimeError("stop the live view / recording first")
+        r = self.query(f"SENSOR {slot} SETMODE {mode}", timeout=10.0)   # TCU 3.5.9: "SENSOR 1 SET TO MODE 40", 0.6 s
+        if not r.upper().startswith(f"SENSOR {slot} SET TO MODE"):
+            raise RuntimeError(f"Trigno SDK: SETMODE answered '{r}'")
+        self.cfg.setdefault("modes", {})[str(slot)] = mode
+        self.read_setup()                                # rates on the port change with the fastest sensor
+        s = next((x for x in self.sensors if x["slot"] == slot), {})
+        rates = ", ".join(f"{c['rate_hz']:g} Hz {c['units']}" for c in s.get("channels") or [] if c.get("rate_hz"))
+        self.log("ok", f"EMG sensor {slot}: mode {mode}" + (f" ({rates})" if rates else ""), "emg")
+        return self.snapshot()
 
     def _watch(self, gen):
         """While connected and the base is not streaming: every WATCH_S, ask which sensors are paired and active
@@ -450,12 +515,10 @@ class Trigno:
                 s["active"] = self.query(f"SENSOR {n} ACTIVE?").upper().startswith("YES")
                 o = old.get(n) or {}
                 if o.get("paired") and o.get("type") is not None:
-                    s.update({k: o.get(k) for k in ("type", "mode", "start_index", "emg_channels", "aux_channels")})
+                    s.update({k: o.get(k) for k in ("type", "mode", "start_index", "emg_channels", "aux_channels",
+                                                     "channels")})
                 else:
-                    s.update(type=self.query(f"SENSOR {n} TYPE?"), mode=self.query(f"SENSOR {n} MODE?"),
-                             start_index=self.query(f"SENSOR {n} STARTINDEX?"),
-                             emg_channels=self.query(f"SENSOR {n} EMGCHANNELCOUNT?"),
-                             aux_channels=self.query(f"SENSOR {n} AUXCHANNELCOUNT?"))
+                    s.update(self._sensor_details(n))
             out.append(s)
         for s in out:
             o = old.get(s["slot"]) or {}
@@ -573,6 +636,11 @@ class Trigno:
         st = self.stream
         try:
             r = self.query("START", timeout=10.0)        # TCU 3.5.9: answered 1.5-2.7 s later, data follows
+            if r.upper() == "CONNECTION NOT MASTER":     # another client took master (6.3.29): take it back once
+                self.log("warn", "Trigno SDK: another program was master; taking it back", "emg")
+                self.query("MASTER")
+                st["t_start_sent"] = time.time()
+                r = self.query("START", timeout=10.0)
         except RuntimeError:
             self.running = False
             raise
@@ -767,6 +835,16 @@ class Trigno:
         for k in ("save_aux", "save_timing", "tcu_auto"):
             if k in cfg:
                 self.cfg[k] = bool(cfg[k])
+        if "rate_mode" in cfg:
+            if cfg["rate_mode"] not in RATE_MODES:
+                raise ValueError("EMG rate: 'fixed' or 'native'")
+            self.cfg["rate_mode"] = cfg["rate_mode"]
+        if isinstance(cfg.get("modes"), dict):
+            self.cfg["modes"] = {str(int(k)): int(v) for k, v in cfg["modes"].items()
+                                 if str(k).isdigit() and 1 <= int(k) <= SLOTS and str(v).isdigit() and 0 <= int(v) <= 255}
+        if isinstance(cfg.get("imu_prev"), dict):
+            self.cfg["imu_prev"] = {str(int(k)): int(v) for k, v in cfg["imu_prev"].items()
+                                    if str(k).isdigit() and 1 <= int(k) <= SLOTS and str(v).isdigit()}
         if "columns" in cfg:
             if cfg["columns"] not in ("active", "all"):
                 raise ValueError("EMG columns: 'active' or 'all'")
@@ -782,7 +860,8 @@ class Trigno:
                 "running": self.running, "monitor": self.monitor, "live_meta": self.live_meta(),
                 "busy": self.busy, "busy_text": self.busy_text,
                 "sensors_age_s": round(time.time() - self.sensors_t, 1) if self.sensors_t else None, "live": self.live_rates() if self.connected else None,
-                "tcu_found": os.path.isfile(self.cfg.get("tcu_path") or DEFAULT_TCU)}
+                "tcu_found": os.path.isfile(self.cfg.get("tcu_path") or DEFAULT_TCU),
+                "avanti_modes": AVANTI_MODES}
 
     def shutdown(self):
         self.monitor = False

@@ -1,4 +1,4 @@
-// Step 5 · MVC / RVC (EMG only): cued contractions for EMG normalization (server side: host/mvc.py).
+// Step 4 · MVC / RVC (EMG only): cued contractions for EMG normalization (server side: host/mvc.py).
 // Protocol table (editable, settings.json "mvc"), one cued rep at a time (ready -> go -> relax), the reps of this
 // participant with their values per sensor, and the references (normalization.json). The live EMG traces are the
 // EMG fold of app.js, moved into this page's slot. State comes from app.js's stream ("imustate" event, S.mvc).
@@ -249,7 +249,7 @@
     if (!sens.length) { box.innerHTML = ""; $("mvFlags").innerHTML = ""; return; }
     const tname = (k) => (testOf(k) || {}).name || k;
     const hasRest = sens.some((s) => ref.sensors[s].rest_mV != null);
-    box.innerHTML = `<table><thead><tr><th>Sensor</th><th class="num">MVC</th><th>from</th>${rvcKeys.map((k) => `<th class="num" title="${esc(tname(k))}">RVC ${esc(k)}</th>`).join("")}${hasRest ? '<th class="num" title="Resting baseline (EMG offset, step 6 · Calibration)">Rest</th>' : ""}</tr></thead><tbody>` +
+    box.innerHTML = `<table><thead><tr><th>Sensor</th><th class="num">MVC</th><th>from</th>${rvcKeys.map((k) => `<th class="num" title="${esc(tname(k))}">RVC ${esc(k)}</th>`).join("")}${hasRest ? '<th class="num" title="Resting baseline (EMG offset, step 5 · Calibration)">Rest</th>' : ""}</tr></thead><tbody>` +
       sens.map((s) => {
         const r = ref.sensors[s], f = r.mvc_from || {};
         return `<tr><th>${esc(s)}</th><td class="num mono"><b>${nf(r.mvc_mV, 3)}</b></td><td class="mono">${f.test ? `${esc(f.test)} #${f.rep}` : "—"}</td>` +
@@ -300,7 +300,7 @@
     EDIT = null; toast("Protocol saved"); load();
   };
 
-  // ---------------- step 6 · Calibration: EMG offset (resting baseline, test "rest") ----------------
+  // ---------------- step 5 · Calibration: EMG offset (resting baseline, test "rest") ----------------
   let erSecs = LS.get("erSecs", 10);
   for (const b of $("erSecs").querySelectorAll("button")) {
     b.classList.toggle("on", +b.dataset.s === erSecs);
@@ -336,7 +336,7 @@
     pill.textContent = sens.length ? "DONE" : "NOT DONE";
     const last = rest.filter((t) => !t.excluded && !t.aborted).pop();
     const w = who();
-    $("erPath").textContent = last ? `${last.rel}/ · ${rest.length} recording(s); exclude one on step 5's Repetitions table` : `data/${w.date}/${w.subject}/mvc_rvc/${w.subject}_rest_repNN/`;
+    $("erPath").textContent = last ? `${last.rel}/ · ${rest.length} recording(s); exclude one on step 4's Repetitions table` : `data/${w.date}/${w.subject}/mvc_rvc/${w.subject}_rest_repNN/`;
     $("erRes").innerHTML = !sens.length ? "" : `<table><thead><tr><th>Sensor</th><th class="num mv-nocase">Rest RMS (µV)</th><th class="num">% of MVC</th><th class="num">n</th></tr></thead><tbody>` +
       sens.map((s) => { const r = ref.sensors[s]; return `<tr><th>${esc(s)}</th><td class="num mono">${nf(r.rest_mV * 1000, 1)}</td><td class="num mono">${r.mvc_mV ? nf((100 * r.rest_mV) / r.mvc_mV, 1) : "—"}</td><td class="num mono">${r.rest_n}</td></tr>`; }).join("") + "</tbody></table>";
   }

@@ -1,7 +1,7 @@
 // IMU Wireless main page, laid out like the IMU DAQ GUI (host/static/index.html + workflow.js):
-//   1 Connect & check · 2 Sensor calibration (six-face jig, per board) · 3 Session · 4 Participant ·
-//   5 MVC / RVC (EMG only, mvc.js) · 6 Calibration (per participant: a jig alignment, b still hold, c forward bend) ·
-//   7 Task recording · 8 Review (own page).
+//   1 Connect & check · 2 Session · 3 Participant · 4 MVC / RVC (EMG only, mvc.js) · 5 Calibration (per participant:
+//   a jig alignment, b still hold, c forward bend) · 6 Task recording · 7 Review (own page). The six-face sensor
+//   calibration view stays in index.html but is hidden (not in VIEWS / flownav.js).
 // Live data: /api/stream (one connection shared by all tabs, stream.js). Rows: [t_us, "F", frame, then per IMU
 // ok, fresh, w, x, y, z]; while the board streams accelerometer + gyroscope (recordings) each row then has per IMU
 // ax ay az [m/s^2] gx gy gz [rad/s]. "s" = server status, "log" = new log lines.
@@ -17,7 +17,7 @@
   const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
   let S = null;                                   // last server status
   let names = [];                                 // IMU names (board order)
-  const VIEWS = ["connect", "sensorcal", "session", "participant", "mvc", "cal", "record"];
+  const VIEWS = ["connect", "session", "participant", "mvc", "cal", "record"];   // "sensorcal" hidden (flownav.js)
   let ROUTE = "connect";
 
   // ---------------- quaternions ----------------
@@ -516,7 +516,7 @@
     // on different participants take turns forever (each select is a new revision), so the calibration flickered.
     if (S.spine_cal_rev != null && calRev !== S.spine_cal_rev) { calRev = S.spine_cal_rev; if (calRev > 1) readSpineCal(); }
     if (st.length) bn.push(["warn", `${st.join(", ")} restarted after the spine calibration: its heading changed. ` +
-      "Redo step 6 (jig alignment, then still hold and forward bend) before recording."]);
+      "Redo step 5 (jig alignment, then still hold and forward bend) before recording."]);
     const html = bn.map(([c, t, x]) => `<div class="banner ${c}">${esc(t)}${x ? `<button class="btn small" data-b="${esc(x)}">${esc(x)}</button>` : ""}</div>`).join("");
     if ($("banners").dataset.h !== html) {
       $("banners").innerHTML = html; $("banners").dataset.h = html;
@@ -611,6 +611,39 @@
     for (const x of $("emgList").querySelectorAll("input[data-slot]")) if (x.value.trim()) names[x.dataset.slot] = x.value.trim();
     emgCfg({ names });
   });
+  function emgRates(s) {                            // "1925.9 Hz V · 3 × 148.1 Hz g" from SENSOR n CHANNEL k RATE? / UNITS?
+    const g = [];
+    for (const c of s.channels || []) {
+      if (!c.rate_hz) continue;
+      const k = `${(+c.rate_hz).toFixed(1)} Hz ${c.units || ""}`.trim(), x = g.find((y) => y.k === k);
+      if (x) x.n++; else g.push({ k, n: 1 });
+    }
+    return g.map((x) => (x.n > 1 ? `${x.n} × ` : "") + x.k).join(" · ");
+  }
+  function emgModeSel(s, modes) {                  // Avanti modes (guide table 7.1) + the sensor's current mode
+    const cur = String(s.mode ?? "").trim(), list = s.type === "O" ? modes.slice() : [];
+    if (cur !== "" && !list.some(([n]) => String(n) === cur)) list.push([cur, s.type === "O" ? "other mode" : `type ${s.type || "?"}`]);
+    if (!list.length) return "";
+    return `<select class="emgmode" data-mode="${s.slot}" title="Sensor mode (SENSOR ${s.slot} SETMODE): sets its EMG and accelerometer / gyroscope rates" aria-label="Mode of sensor ${s.slot}">` +
+      list.map(([n, t]) => `<option value="${n}"${String(n) === cur ? " selected" : ""}>${n} · ${esc(t)}</option>`).join("") + "</select>";
+  }
+  $("emgList").addEventListener("change", async (e) => {
+    const imu = e.target.closest("input[data-imu]");
+    if (imu) {
+      imu.disabled = true;
+      const j = await tryApi("/api/emg/mode", { slot: +imu.dataset.imu, imu: imu.checked });
+      if (j) toast(`Sensor ${imu.dataset.imu}: IMU ${imu.checked ? "on" : "off (EMG only)"}`);
+      $("emgList").dataset.sig = "";
+      return;
+    }
+    const sel = e.target.closest("select[data-mode]");
+    if (!sel) return;
+    sel.disabled = true;
+    const j = await tryApi("/api/emg/mode", { slot: +sel.dataset.mode, mode: +sel.value });
+    if (j) toast(`Sensor ${sel.dataset.mode}: mode ${sel.value}`);
+    $("emgList").dataset.sig = "";               // redraw with the rates the utility reports now
+  });
+  $("emgRateMode").addEventListener("change", () => emgCfg({ rate_mode: $("emgRateMode").value }));
   function renderEmg() {
     const m = S.emg;
     if (!m) return;
@@ -629,6 +662,8 @@
     if (document.activeElement !== $("emgTcuAuto")) $("emgTcuAuto").checked = cfg.tcu_auto !== false;
     if (document.activeElement !== $("emgTcuPath")) $("emgTcuPath").value = cfg.tcu_path || "";
     $("emgTcuAuto").disabled = $("emgTcuPath").disabled = lock;
+    if (document.activeElement !== $("emgRateMode")) $("emgRateMode").value = cfg.rate_mode || "fixed";
+    $("emgRateMode").disabled = lock || m.running;
     $("emgTcuMissing").hidden = m.tcu_found !== false || cfg.tcu_auto === false || !/^(127\.0\.0\.1|localhost|::1)$/i.test(cfg.host || "127.0.0.1");
     emgPreview();
     $("btnEmgConnect").disabled = lock || m.busy;
@@ -644,7 +679,7 @@
     set("emgVer", m.connected ? (m.version || "?") : "—", "ellip");
     $("emgHint").textContent = m.connected ? `Trigno SDK · ${cfg.host}` : "Trigno SDK";
     const names = cfg.names || {}, act = (m.sensors || []).filter((s) => s.paired);
-    const sig = JSON.stringify([m.connected, act.map((s) => [s.slot, s.active, s.type, s.mode])]);
+    const sig = JSON.stringify([m.connected, act.map((s) => [s.slot, s.active, s.type, s.mode, s.channels])]);
     const box = $("emgList");
     if (box.dataset.sig !== sig || !box.contains(document.activeElement)) {
       if (box.dataset.sig !== sig) {
@@ -653,9 +688,9 @@
           : !act.length ? `<div class="camrow warn"><i></i><span>No sensor paired: pair them in the Trigno Control Utility, then Reconnect</span></div>`
           : act.map((s) => `<div class="camrow ${s.active ? "ok" : "warn"}" title="type ${esc(s.type || "?")} · ${esc(s.mode || "")} · EMG ch ${esc(s.emg_channels || "?")} · AUX ch ${esc(s.aux_channels || "?")}">` +
               `<i></i><b>Slot ${s.slot}</b><input class="emgname" data-slot="${s.slot}" maxlength="16" placeholder="S${s.slot}" aria-label="Name of sensor ${s.slot}" value="${esc(names[s.slot] || "")}">` +
-              `<span>${s.active ? "active" : "not active"}</span></div>`).join("");
+              `<span>${s.active ? "active" : "not active"}</span>${emgModeSel(s, m.avanti_modes || [])}${s.type === "O" ? `<label class="switch emgimu" title="Off: EMG only (mode 40, 2148 Hz, no accelerometer / gyroscope channels). On: the sensor's last IMU mode again"><input type="checkbox" data-imu="${s.slot}"${+s.aux_channels > 0 ? " checked" : ""}><span></span> IMU</label>` : ""}<span class="emgrates mono">${esc(emgRates(s))}</span></div>`).join("");
       }
-      for (const x of box.querySelectorAll("input[data-slot]")) x.disabled = lock;
+      for (const x of box.querySelectorAll("input[data-slot], select[data-mode], input[data-imu]")) x.disabled = lock || m.running || m.busy;
     }
     // status tile
     const nAct = act.filter((s) => s.active).length;
@@ -1263,7 +1298,7 @@
     b.onclick = () => { calSecs = +b.dataset.s; LS.set("calSecs", calSecs); for (const x of $("calSecs").querySelectorAll("button")) x.classList.toggle("on", x === b); };
   }
   // The calibration belongs to the participant (data/<date>/<subject>/spine_cal.json): tell the server whose it is.
-  // Jig alignment (6a) puts every IMU into the reference IMU's world frame: q_aligned = conj(offset) * q.
+  // Jig alignment (5a) puts every IMU into the reference IMU's world frame: q_aligned = conj(offset) * q.
   let JIG = null, CAL_STALE = [], calRev = null;
   window.addEventListener("hashchange", () => { if (location.hash === "#cal") loadCalSources(); });
   const alignQ = (al, n, q) => (al && al[n] ? qmul(qconj(al[n]), q) : q);
@@ -1305,9 +1340,9 @@
     $("btnBend").disabled = !still || !!capture; $("btnBendRec").disabled = !still || !$("calSrcBend").value;
     $("calStale").classList.toggle("hidden", !stale);
     if (stale) $("calStale").innerHTML = `<b>${esc(CAL_STALE.join(", "))} restarted after this calibration</b>: its heading changed, so ` +
-      `the spine view is wrong. Capture the jig alignment again (6a), then redo the still hold and forward bend.`;
+      `the spine view is wrong. Capture the jig alignment again (5a), then redo the still hold and forward bend.`;
     $("calAlign").textContent = !c.q0 ? "" : c.align ? `Headings aligned with the jig alignment of ${c.align_when ? new Date(c.align_when).toLocaleTimeString() : "?"}.`
-      : "No jig alignment was used: the IMUs' headings are not aligned (do 6a first, then the still hold).";
+      : "No jig alignment was used: the IMUs' headings are not aligned (do 5a first, then the still hold).";
     $("calAlign").className = "cap " + (c.q0 && !c.align ? "warn" : "");
     markFlow("cal-still", still); markFlow("cal-bend", bend);
     const h = $("spineHint");

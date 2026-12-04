@@ -1258,6 +1258,14 @@ class Handler(BaseHTTPRequestHandler):
                     save_settings({"delsys": c})
                 if c.get("enabled") and not was:
                     APP.emg_autoconnect()
+                if "rate_mode" in b and APP.emg.connected and not APP.emg.running:
+                    APP.emg.busy = True
+                    try:
+                        APP.emg.read_setup()                # BACKWARDS COMPATIBILITY ON / OFF now, rates read back
+                    finally:
+                        APP.emg.busy = False
+                    APP.log("ok", f"EMG rate: {APP.emg.rates.get('emg_hz')} Hz EMG, {APP.emg.rates.get('aux_hz')} Hz AUX "
+                            f"({'fixed, resampled' if c['rate_mode'] == 'fixed' else 'native'})", "emg")
                 return self._json({"ok": True, "cfg": c})
             if path == "/api/mvc/start":               # step 5: one cued EMG-only repetition
                 return self._json(APP.mvc.start(b))
@@ -1268,6 +1276,20 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/mvc/exclude":             # leave a rep out of the references (or back in)
                 return self._json({"ok": True, "references": mvc.set_excluded(APP.data_dir, str(b.get("rel", "")),
                                                                              bool(b.get("excluded")), APP.mvc.params)})
+            if path == "/api/emg/mode":                # Settings drawer: a sensor's mode (SENSOR n SETMODE m)
+                if APP.state in ("recording", "starting", "stopping"):
+                    raise RuntimeError("stop the recording first")
+                if APP.mvc.active:
+                    raise RuntimeError("wait for the MVC / RVC trial to finish")
+                APP.emg.busy = True
+                try:
+                    snap = (APP.emg.set_imu(b.get("slot"), bool(b.get("imu"))) if "imu" in b
+                            else APP.emg.set_mode(b.get("slot"), b.get("mode")))
+                finally:
+                    APP.emg.busy = False
+                if not getattr(APP, "sim_delsys", False):
+                    save_settings({"delsys": APP.emg.cfg})
+                return self._json({"ok": True, "emg": snap})
             if path == "/api/emg/live":                # live view between trials: keep the base streaming
                 if APP.state in ("starting", "stopping"):
                     raise RuntimeError("wait for the recording to start / stop")
