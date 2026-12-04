@@ -63,6 +63,12 @@ def same_q0(a, b, tol=1e-4):
     return all(max(abs(x - y) for x, y in zip(a[k], b[k])) < tol for k in a)
 
 
+# IMU calibration recordings (step 3 a-c and the heading re-zero): IMU data only. They never START the Trigno base, so an
+# EMG problem (sensors off, base busy: "Trigno SDK answered 'NO'") cannot warn during or block an IMU calibration
+# (2026-12-04, user). EMG has its own calibration step (3d EMG offset, step 5 MVC / RVC).
+IMU_CAL_TASKS = ("jigcal", "calstill", "calbend", "calrezero")
+
+
 class App:
     def __init__(self, data_dir):
         self.data_dir = data_dir
@@ -496,7 +502,7 @@ class App:
                                      for n, r in rec.gopro.items()}
                 recorder.write_json(os.path.join(rec.dir, "session.json"), rec.meta)
         rec.emg = None
-        if self.emg.cfg.get("enabled") and body.get("emg", True) and body.get("task") != "jigcal":
+        if self.emg.cfg.get("enabled") and body.get("emg", True) and body.get("task") not in IMU_CAL_TASKS:
             with self.lock:
                 self.state = "starting"
             try:                                       # EMG streaming before the IMU 'S': it covers the first frame

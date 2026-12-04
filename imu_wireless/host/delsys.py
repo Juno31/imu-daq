@@ -647,7 +647,8 @@ class Trigno:
         st["t_start_ack"], st["reply"] = time.time(), r
         if r != "OK":
             self.running = False
-            raise RuntimeError(f"Trigno SDK answered '{r}'")
+            raise RuntimeError(f"Trigno SDK answered '{r}' to START (the Trigno Control Utility refused to stream: "
+                               "check the base and the sensors there)")
         return st
 
     def _end_stream(self):

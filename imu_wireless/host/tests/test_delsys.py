@@ -290,6 +290,30 @@ class EmgWithRecordings(unittest.TestCase):
         self.assertFalse(r["emg"])
         self.assertEqual(self.cmd_time("START"), [])
 
+    def test_imu_calibration_never_starts_emg(self):
+        """Step 3 recordings (still hold, forward bend, heading re-zero) are IMU only: no START, no EMG warning, also
+        when the SDK would refuse START and "Require EMG" is on."""
+        self.use_sim()
+        self.sim.refuse_start = True
+        self.app.emg.set_cfg({"require": True})
+        for i, task in enumerate(("calstill", "calbend", "calrezero")):
+            d, r = self.record(secs=0.1, body={"task": task, "trial": i + 1})
+            self.assertFalse(r["emg"], task)
+            self.assertNotIn("emg_start_error", [e["kind"] for e in self.events(d)], task)
+            self.assertFalse([f for f in os.listdir(d) if f.startswith("emg")], task)
+            self.imu_ok(d)
+        self.assertEqual(self.cmd_time("START"), [])
+
+    def test_imu_calibration_leaves_live_view_running(self):
+        self.use_sim()
+        self.app.emg.preview(True)
+        d, r = self.record(secs=0.1, body={"task": "calstill"})
+        self.assertFalse(r["emg"])
+        self.assertTrue(self.app.emg.running, "the live view keeps streaming")
+        self.assertEqual(self.cmd_time("STOP"), [])
+        self.assertFalse([f for f in os.listdir(d) if f.startswith("emg")])
+        self.app.emg.preview(False)
+
     def test_settings_saved(self):
         self.app.emg.set_cfg({"enabled": True, "host": "192.168.0.20", "names": {"1": " ESL ", "17": "x", "a": "y"}})
         self.assertEqual(self.app.emg.cfg["names"], {"1": "ESL"})
