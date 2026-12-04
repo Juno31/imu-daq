@@ -1251,7 +1251,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise RuntimeError("stop the recording first")
                 APP.emg.busy = True
                 try:
-                    snap = APP.emg.set_mode(b.get("slot"), b.get("mode"))
+                    snap = (APP.emg.set_imu(b.get("slot"), bool(b.get("imu"))) if "imu" in b
+                            else APP.emg.set_mode(b.get("slot"), b.get("mode")))
                 finally:
                     APP.emg.busy = False
                 if not getattr(APP, "sim_delsys", False):

@@ -196,6 +196,7 @@ AVANTI_MODES = [
     (40, "EMG only (2148 Hz)"), (42, "EMG (1926 Hz) + accelerometer 74 Hz ±2 g"),
     (66, "EMG (1778 Hz) + orientation 74 Hz, 16 bit"), (67, "EMG (1482 Hz) + orientation 74 Hz, 32 bit"),
 ]
+EMG_ONLY_MODE = 40   # Avanti "EMG (2148Hz)" (table 7.1): 1 channel, no AUX (lab sensor: AUXCHANNELCOUNT 0) = "IMU off"
 RATE_MODES = ("fixed", "native")   # BACKWARDS COMPATIBILITY ON + UPSAMPLE ON (2000 / 148.148 Hz) / OFF (sensors' rate)
 WATCH_S = 3.0                                            # between trials: re-read which sensors are paired / active
 TCU_WAIT_S = 45.0                                        # launch -> command port answering (lab PC: 7.6 s)
@@ -449,6 +450,21 @@ class Trigno:
             ch.append({"rate_hz": round(r, 3) if r else None, "units": self.query(f"SENSOR {n} CHANNEL {k} UNITS?")})
         d["channels"] = ch
         return d
+
+    def set_imu(self, slot, on):
+        """IMU on / off for an Avanti sensor: off = EMG-only mode 40 (its last mode is kept); on = that mode again
+        (mode 0, EMG + accelerometer ±2 g, if none was kept)."""
+        slot = int(slot)
+        s = next((x for x in self.sensors if x["slot"] == slot), None)
+        if not s or not s.get("paired"):
+            raise RuntimeError(f"sensor {slot} is not paired")
+        cur = int(_f(s.get("mode"), 0) or 0)
+        prev = self.cfg.setdefault("imu_prev", {})
+        if on:
+            return self.set_mode(slot, prev.get(str(slot), 0) if cur == EMG_ONLY_MODE else cur)
+        if cur != EMG_ONLY_MODE:
+            prev[str(slot)] = cur
+        return self.set_mode(slot, EMG_ONLY_MODE)
 
     def set_mode(self, slot, mode):
         """SENSOR n SETMODE m (between trials), kept in the settings so that Connect sets it again."""
@@ -826,6 +842,9 @@ class Trigno:
         if isinstance(cfg.get("modes"), dict):
             self.cfg["modes"] = {str(int(k)): int(v) for k, v in cfg["modes"].items()
                                  if str(k).isdigit() and 1 <= int(k) <= SLOTS and str(v).isdigit() and 0 <= int(v) <= 255}
+        if isinstance(cfg.get("imu_prev"), dict):
+            self.cfg["imu_prev"] = {str(int(k)): int(v) for k, v in cfg["imu_prev"].items()
+                                    if str(k).isdigit() and 1 <= int(k) <= SLOTS and str(v).isdigit()}
         if "columns" in cfg:
             if cfg["columns"] not in ("active", "all"):
                 raise ValueError("EMG columns: 'active' or 'all'")

@@ -627,6 +627,14 @@
       list.map(([n, t]) => `<option value="${n}"${String(n) === cur ? " selected" : ""}>${n} · ${esc(t)}</option>`).join("") + "</select>";
   }
   $("emgList").addEventListener("change", async (e) => {
+    const imu = e.target.closest("input[data-imu]");
+    if (imu) {
+      imu.disabled = true;
+      const j = await tryApi("/api/emg/mode", { slot: +imu.dataset.imu, imu: imu.checked });
+      if (j) toast(`Sensor ${imu.dataset.imu}: IMU ${imu.checked ? "on" : "off (EMG only)"}`);
+      $("emgList").dataset.sig = "";
+      return;
+    }
     const sel = e.target.closest("select[data-mode]");
     if (!sel) return;
     sel.disabled = true;
@@ -679,9 +687,9 @@
           : !act.length ? `<div class="camrow warn"><i></i><span>No sensor paired: pair them in the Trigno Control Utility, then Reconnect</span></div>`
           : act.map((s) => `<div class="camrow ${s.active ? "ok" : "warn"}" title="type ${esc(s.type || "?")} · ${esc(s.mode || "")} · EMG ch ${esc(s.emg_channels || "?")} · AUX ch ${esc(s.aux_channels || "?")}">` +
               `<i></i><b>Slot ${s.slot}</b><input class="emgname" data-slot="${s.slot}" maxlength="16" placeholder="S${s.slot}" aria-label="Name of sensor ${s.slot}" value="${esc(names[s.slot] || "")}">` +
-              `<span>${s.active ? "active" : "not active"}</span>${emgModeSel(s, m.avanti_modes || [])}<span class="emgrates mono">${esc(emgRates(s))}</span></div>`).join("");
+              `<span>${s.active ? "active" : "not active"}</span>${emgModeSel(s, m.avanti_modes || [])}${s.type === "O" ? `<label class="switch emgimu" title="Off: EMG only (mode 40, 2148 Hz, no accelerometer / gyroscope channels). On: the sensor's last IMU mode again"><input type="checkbox" data-imu="${s.slot}"${+s.aux_channels > 0 ? " checked" : ""}><span></span> IMU</label>` : ""}<span class="emgrates mono">${esc(emgRates(s))}</span></div>`).join("");
       }
-      for (const x of box.querySelectorAll("input[data-slot], select[data-mode]")) x.disabled = lock || m.running || m.busy;
+      for (const x of box.querySelectorAll("input[data-slot], select[data-mode], input[data-imu]")) x.disabled = lock || m.running || m.busy;
     }
     // status tile
     const nAct = act.filter((s) => s.active).length;

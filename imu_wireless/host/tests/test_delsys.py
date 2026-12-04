@@ -531,6 +531,23 @@ class Rates(unittest.TestCase):
         self.assertEqual(float(rows[100][2]), 100.0 + 1 / 16)     # pattern: sample index + channel / 16, nothing lost
         self.assertFalse([t for lvl, t in self.logs if lvl == "warn"], "no warnings (MASTER answers NEW MASTER)")
 
+    def test_imu_off_and_on(self):
+        self.t.set_mode(1, 3)                          # EMG + accelerometer ±16 g
+        self.t.set_imu(1, False)
+        self.assertEqual(self.sim.modes[1], 40)
+        self.assertEqual(self.sensor(1)["aux_channels"], "0")
+        self.assertEqual(self.t.cfg["imu_prev"], {"1": 3})
+        self.t.set_imu(1, False)                       # already off: stays, the kept mode too
+        self.assertEqual(self.t.cfg["imu_prev"], {"1": 3})
+        self.t.set_imu(1, True)
+        self.assertEqual(self.sim.modes[1], 3)
+        self.assertEqual(self.sensor(1)["aux_channels"], "3")
+        self.t.set_imu(2, False)
+        self.t.set_imu(2, True)                        # nothing kept before: mode 0
+        self.assertEqual(self.sim.modes[2], 0)
+        with self.assertRaises(RuntimeError):
+            self.t.set_imu(9, False)
+
     def test_mode_set_again_on_connect(self):
         self.t.set_mode(2, 4)
         self.sim.modes.clear()                         # e.g. the sensor was re-paired: back to mode 0
