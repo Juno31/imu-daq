@@ -695,6 +695,11 @@
     if (j) toast("Connected to the Trigno SDK");
   };
   $("btnEmgDisconnect").onclick = () => tryApi("/api/emg/action", { action: "disconnect" });
+  $("btnEmgRestart").onclick = async () => {
+    $("btnEmgRestart").disabled = true;
+    const j = await tryApi("/api/emg/action", { action: "restart_tcu" });
+    if (j) toast("Trigno Control Utility restarted and connected");
+  };
   $("emgTcuAuto").addEventListener("change", () => emgCfg({ tcu_auto: $("emgTcuAuto").checked }));
   $("emgTcuPath").addEventListener("change", async () => {
     const j = await emgCfg({ tcu_path: $("emgTcuPath").value.trim() });
@@ -761,6 +766,17 @@
     if (j) toast(`Sensor ${sel.dataset.mode}: mode ${sel.value}`);
     $("emgList").dataset.sig = "";               // redraw with the rates the utility reports now
   });
+  // Exclude a slot that is paired on the base but not used (e.g. an old pairing): it is then not expected anywhere
+  // (connection check, counts, files). Include brings it back. Saved in settings.json (delsys.exclude).
+  $("emgList").addEventListener("click", async (e) => {
+    const b = e.target.closest("button[data-excl]");
+    if (!b) return;
+    b.disabled = true;
+    const on = b.dataset.on === "1", slot = +b.dataset.excl;
+    const j = await tryApi("/api/emg/exclude", { slot, exclude: on });
+    if (j) toast(on ? `Sensor ${slot} excluded: no longer expected or recorded` : `Sensor ${slot} included again`);
+    $("emgList").dataset.sig = "";
+  });
   $("emgRateMode").addEventListener("change", () => emgCfg({ rate_mode: $("emgRateMode").value }));
   function renderEmg() {
     const m = S.emg;
@@ -786,8 +802,9 @@
     emgPreview();
     $("btnEmgConnect").disabled = lock || m.busy;
     if (!m.busy) setTxt("btnEmgConnect", m.connected ? "Reconnect" : "Connect");
-    else setTxt("btnEmgConnect", m.busy_text ? "Starting TCU…" : "Connecting…");
+    else setTxt("btnEmgConnect", m.busy_text ? (/^Restart/.test(m.busy_text) ? "Restarting TCU…" : "Starting TCU…") : "Connecting…");
     $("btnEmgDisconnect").disabled = lock || !m.connected;
+    $("btnEmgRestart").disabled = lock || m.busy || m.streaming || m.tcu_found === false || !/^(127\.0\.0\.1|localhost|::1)$/i.test(cfg.host || "127.0.0.1");
     const live = m.live || {}, r = m.rates || {};
     const rate = (v, nom) => v == null ? (nom ? `${nom} Hz` : "—") : `${v.toFixed(0)} / ${nom || "?"} Hz`;
     const set = (id, t, cls) => { const el = $(id); if (el.textContent !== t) el.textContent = t; el.className = cls || ""; };
@@ -797,18 +814,27 @@
     set("emgVer", m.connected ? (m.version || "?") : "—", "ellip");
     $("emgHint").textContent = m.connected ? `Trigno SDK · ${cfg.host}` : "Trigno SDK";
     const names = cfg.names || {}, act = (m.sensors || []).filter((s) => s.paired);
-    const sig = JSON.stringify([m.connected, act.map((s) => [s.slot, s.active, s.type, s.mode, s.channels])]);
+    // excluded slots (settings): listed under the sensors in use, with what the base says about them, to include again
+    const exSeen = (m.sensors || []).filter((s) => s.excluded);
+    const excl = (cfg.exclude || []).map((n) => exSeen.find((s) => s.slot === n) || { slot: n, excluded: true, unseen: true });
+    const exRows = excl.map((s) => `<div class="camrow excl" title="Excluded: not expected in the connection check, not counted, not recorded"><i></i><b>Slot ${s.slot}</b>` +
+      `<span>excluded${!m.connected ? "" : s.unseen ? " · not paired on the base" : ` · on the base: paired, ${s.base_active ? "active" : "not active"}`}</span>` +
+      `<button class="btn small ghost emgexcl" data-excl="${s.slot}" data-on="0" title="Use this sensor again">Include</button></div>`).join("");
+    const sig = JSON.stringify([m.connected, act.map((s) => [s.slot, s.active, s.type, s.mode, s.channels]), excl.map((s) => [s.slot, s.base_active, s.unseen])]);
     const box = $("emgList");
     if (box.dataset.sig !== sig || !box.contains(document.activeElement)) {
       if (box.dataset.sig !== sig) {
         box.dataset.sig = sig;
         box.innerHTML = !m.connected ? `<div class="camrow ${m.error ? "bad" : ""}"><i></i><span>${esc(m.error || "Not connected: start the Trigno Control Utility, then Connect")}</span></div>`
-          : !act.length ? `<div class="camrow warn"><i></i><span>No sensor paired: pair them in the Trigno Control Utility, then Reconnect</span></div>`
+          : !act.length ? `<div class="camrow warn"><i></i><span>${excl.length ? "Every paired sensor is excluded: include one below, or pair the sensors in the Trigno Control Utility" : "No sensor paired: pair them in the Trigno Control Utility, then Reconnect"}</span></div>`
           : act.map((s) => `<div class="camrow ${s.active ? "ok" : "warn"}" title="type ${esc(s.type || "?")} · ${esc(s.mode || "")} · EMG ch ${esc(s.emg_channels || "?")} · AUX ch ${esc(s.aux_channels || "?")}">` +
               `<i></i><b>Slot ${s.slot}</b><input class="emgname" data-slot="${s.slot}" maxlength="16" placeholder="S${s.slot}" aria-label="Name of sensor ${s.slot}" value="${esc(names[s.slot] || "")}">` +
-              `<span>${s.active ? "active" : "not active"}</span>${emgModeSel(s, m.avanti_modes || [])}${s.type === "O" ? `<label class="switch emgimu" title="Off: EMG only (mode 40, 2148 Hz, no accelerometer / gyroscope channels). On: the sensor's last IMU mode again"><input type="checkbox" data-imu="${s.slot}"${+s.aux_channels > 0 ? " checked" : ""}><span></span> IMU</label>` : ""}<span class="emgrates mono">${esc(emgRates(s))}</span></div>`).join("");
+              `<span>${s.active ? "active" : "not active"}</span>` + `<button class="btn small ghost emgexcl" data-excl="${s.slot}" data-on="1" title="Not using this sensor (for example an old pairing left on the base)? Excluded sensors are not expected in the connection check, not counted and not recorded. Include brings it back.">Exclude</button>` +
+              `${emgModeSel(s, m.avanti_modes || [])}${s.type === "O" ? `<label class="switch emgimu" title="Off: EMG only (mode 40, 2148 Hz, no accelerometer / gyroscope channels). On: the sensor's last IMU mode again"><input type="checkbox" data-imu="${s.slot}"${+s.aux_channels > 0 ? " checked" : ""}><span></span> IMU</label>` : ""}<span class="emgrates mono">${esc(emgRates(s))}</span></div>`).join("");
+        box.insertAdjacentHTML("beforeend", exRows);
       }
       for (const x of box.querySelectorAll("input[data-slot], select[data-mode], input[data-imu]")) x.disabled = lock || m.running || m.busy;
+      for (const x of box.querySelectorAll("button[data-excl]")) x.disabled = lock || m.busy || m.streaming;
     }
     // status tile
     const nAct = act.filter((s) => s.active).length;

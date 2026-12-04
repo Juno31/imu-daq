@@ -379,6 +379,43 @@ class TcuLaunch(unittest.TestCase):
         server.SETTINGS_FILE = self._settings
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def _hung(self):
+        """A utility that is open but sends nothing; _kill_tcu closes it (the test's stand-in for taskkill)."""
+        import delsys
+        self.sim = sim_delsys.SimTrigno(base_port=self.p, pattern=True)
+        self.sim.mute = True
+        self.killed = []
+
+        def kill():
+            self.killed.append(1)
+            self.sim.close()
+            self.sim = None
+            time.sleep(0.2)
+        self.emg._kill_tcu = kill
+        self._g, delsys.GREET_S = delsys.GREET_S, 0.5
+        self.addCleanup(lambda: setattr(delsys, "GREET_S", self._g))
+
+    def test_hung_utility_is_restarted_on_connect(self):
+        """D19: tcu_auto on, the utility is open but does not answer: Connect closes it, starts it and connects."""
+        self._hung()
+        snap = self.emg.connect()
+        self.assertTrue(snap["connected"])
+        self.assertEqual((len(self.killed), len(self.spawned)), (1, 1))
+        self.assertFalse(snap["tcu_hung"])
+
+    def test_restart_utility_button(self):
+        """D20: tcu_auto off: Connect reports the hung utility and leaves it; Restart utility closes it, starts it
+        again and connects."""
+        self._hung()
+        self.emg.cfg["tcu_auto"] = False
+        with self.assertRaises(RuntimeError):
+            self.emg.connect()
+        self.assertEqual((len(self.killed), len(self.spawned)), (0, 0))
+        self.assertTrue(self.emg.snapshot()["tcu_hung"])
+        snap = self.emg.connect(restart=True)
+        self.assertTrue(snap["connected"])
+        self.assertEqual((len(self.killed), len(self.spawned)), (1, 1))
+
     def test_connect_starts_the_utility(self):
         t0 = time.time()
         snap = self.emg.connect()
@@ -483,6 +520,125 @@ class SensorWatch(unittest.TestCase):
         s5 = next(x for x in self.t.sensors if x["slot"] == 5)
         self.assertEqual(s5["start_index"], "5")
         self.assertLess(self.t.snapshot()["sensors_age_s"], 1.0)
+
+    def test_excluded_slot_is_not_expected(self):
+        """D14: a pairing left on the base for a sensor the lab does not have (slot 8, never active) is excluded:
+        not paired for the app, no warning, kept over the 3 s checks and a reconnect, and back with Include."""
+        self.sim.paired.add(8)
+        self.sim.inactive.add(8)
+        self.assertTrue(self.wait(lambda: self.state() == {1: True, 2: True, 8: False}))
+        self.t.set_exclude(8, True)
+        self.assertEqual(self.t.cfg["exclude"], [8])
+        self.assertEqual(self.state(), {1: True, 2: True})
+        s8 = next(x for x in self.t.sensors if x["slot"] == 8)
+        self.assertEqual((s8["paired"], s8["excluded"], s8["base_active"]), (False, True, False))
+        n = len(self.logs)
+        time.sleep(0.7)                                  # a few sensor checks later: still excluded, no new warning
+        self.assertEqual(self.state(), {1: True, 2: True})
+        self.assertFalse([t for _, t in self.logs[n:] if "sensor 8" in t])
+        self.t.disconnect()
+        self.t.connect()
+        self.assertEqual(self.state(), {1: True, 2: True})
+        self.t.set_exclude(8, False)
+        self.assertEqual(self.t.cfg["exclude"], [])
+        self.assertEqual(self.state(), {1: True, 2: True, 8: False})
+        self.assertIsNotNone(next(x for x in self.t.sensors if x["slot"] == 8).get("type"))
+
+    def test_excluded_active_sensor_is_not_recorded(self):
+        self.t.set_exclude(2, True)
+        d = tempfile.mkdtemp(prefix="imu_emg_excl_")
+        try:
+            self.t.start(d, {"trial": "x"})
+            time.sleep(0.3)
+            self.t.stop()
+            with open(os.path.join(d, "emg.csv"), newline="") as f:
+                head = next(csv.reader(f))
+            self.assertEqual(head, ["sample", "t_s", "S1_emg"])   # only the sensor in use
+            self.assertEqual(self.t.live_meta()["slots"], [1])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_exclude_through_set_cfg_is_cleaned(self):
+        self.assertEqual(self.t.set_cfg({"exclude": [8, "8", 0, 17, "x", 3]})["exclude"], [3, 8])
+
+    def test_late_answer_is_not_read_as_the_next_commands(self):
+        """D15: replies are matched by order. A query answered after its timeout left its answer in the line, and
+        START then read it ("EMG did not start: Trigno SDK answered 'NO'"). The late answer is dropped."""
+        self.sim.slow["SENSOR 16 PAIRED?"] = 0.6
+        with self.assertRaises(RuntimeError):
+            self.t.query("SENSOR 16 PAIRED?", timeout=0.2)           # its "NO" arrives 0.4 s later
+        self.assertEqual(self.t.query("SENSOR 1 PAIRED?"), "YES")    # not the late NO
+        self.assertEqual(self.t.query("ENDIANNESS?"), "LITTLE")
+        self.assertTrue(any("late" in t for _, t in self.logs))
+        self.sim.slow["SENSOR 16 PAIRED?"] = 0.6
+        with self.assertRaises(RuntimeError):
+            self.t.query("SENSOR 16 PAIRED?", timeout=0.2)
+        self.t.preview(True)                                         # START is answered OK, not 'NO'
+        self.assertTrue(self.t.running)
+        self.t.preview(False)
+
+    def test_hung_utility_is_reported_not_connected(self):
+        """D16: the utility accepts the connection but sends no version line: a clear error, tcu_hung, no connection."""
+        self.t.disconnect()
+        self.sim.mute = True
+        g, self.delsys.GREET_S = self.delsys.GREET_S, 0.5
+        try:
+            with self.assertRaises(RuntimeError) as cm:
+                self.t.connect()
+        finally:
+            self.delsys.GREET_S = g
+        self.assertIn("open but does not answer", str(cm.exception))
+        self.assertTrue(self.t.snapshot()["tcu_hung"])
+        self.assertFalse(self.t.connected)
+        self.sim.mute = False
+        self.t.connect()
+        self.assertFalse(self.t.snapshot()["tcu_hung"])
+
+    def test_base_left_streaming_is_stopped_on_connect(self):
+        """D17: an earlier session left the base streaming: Connect stops it, and START then works."""
+        self.t.disconnect()
+        self.sim.reply("START")                          # streaming, nobody listening
+        self.assertTrue(self.sim.running)
+        self.t.connect()
+        self.assertFalse(self.sim.running)
+        self.assertTrue(any("still streaming" in x[1] for x in self.logs))
+        st = self.t._begin_stream()
+        self.assertEqual(st["reply"], "OK")
+        self.t._end_stream()
+
+    def test_failed_start_does_not_leave_the_base_streaming(self):
+        """D18: START answered too late to be read: the base is stopped again, and the next START is answered."""
+        self.t.watch_gen += 1                            # no watcher commands in between
+        time.sleep(0.3)
+        self.sim.slow["START"] = 1.0
+        orig = self.t.query
+        self.t.query = lambda text, timeout=5.0: orig(text, 0.3 if text == "START" else timeout)
+        with self.assertRaises(RuntimeError) as cm:
+            self.t._begin_stream()
+        self.assertIn("did not answer 'START'", str(cm.exception))
+        self.t.query = orig
+        self.assertFalse(self.sim.running)
+        self.assertFalse(self.t.running)
+        st = self.t._begin_stream()
+        self.assertEqual(st["reply"], "OK")
+        self.t._end_stream()
+
+    def test_no_answer_at_all_closes_the_connection(self):
+        self._r, self.delsys.RESYNC_S = self.delsys.RESYNC_S, 0.3
+        try:
+            self.sim.slow["SENSOR 16 PAIRED?"] = 1.2
+            self.sim.slow[self.delsys.RESYNC_CMD] = 1.2
+            with self.assertRaises(RuntimeError):
+                self.t.query("SENSOR 16 PAIRED?", timeout=0.1)
+            with self.assertRaises(RuntimeError):
+                self.t.query("ENDIANNESS?")
+            self.assertFalse(self.t.connected)
+            self.assertIn("in step", self.t.error)
+            time.sleep(1.5)
+            self.t.connect()                                         # a new connection is clean
+            self.assertEqual(self.t.query("ENDIANNESS?"), "LITTLE")
+        finally:
+            self.delsys.RESYNC_S = self._r
 
     def test_not_while_streaming(self):
         self.t.preview(True)

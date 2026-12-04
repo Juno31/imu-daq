@@ -197,8 +197,10 @@ AVANTI_MODES = [
     (66, "EMG (1778 Hz) + orientation 74 Hz, 16 bit"), (67, "EMG (1482 Hz) + orientation 74 Hz, 32 bit"),
 ]
 EMG_ONLY_MODE = 40   # Avanti "EMG (2148Hz)" (table 7.1): 1 channel, no AUX (lab sensor: AUXCHANNELCOUNT 0) = "IMU off"
+RESYNC_CMD, RESYNC_S = "RESYNC?", 6.0                # see Trigno._resync
 RATE_MODES = ("fixed", "native")   # BACKWARDS COMPATIBILITY ON + UPSAMPLE ON (2000 / 148.148 Hz) / OFF (sensors' rate)
 WATCH_S = 3.0                                            # between trials: re-read which sensors are paired / active
+GREET_S = 4.0                                            # connect -> the version line (TCU 3.5.9: 0.03 s)
 TCU_WAIT_S = 45.0                                        # launch -> command port answering (lab PC: 7.6 s)
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
 
@@ -222,12 +224,14 @@ class Trigno:
         self.log = log                                   # log(level, text, source)
         self.cfg = {"enabled": False, "host": "127.0.0.1", "require": False, "names": {},
                     "file_name": "emg", "save_aux": True, "save_timing": True, "columns": "active",
-                    "tcu_auto": True, "tcu_path": DEFAULT_TCU, "rate_mode": "fixed", "modes": {}}
+                    "tcu_auto": True, "tcu_path": DEFAULT_TCU, "rate_mode": "fixed", "modes": {},
+                    "exclude": []}                       # slots paired on the base that this lab does not use
         self.cfg.update(cfg or {})
         self.ports = tuple(ports)
         self.lock = threading.RLock()
         self.cmd = None
         self.cmd_buf = b""
+        self.cmd_late = 0                                # commands that timed out: their answers may still arrive
         self.connected = False
         self.error = ""
         self.version = ""
@@ -255,6 +259,7 @@ class Trigno:
         self.busy_text = ""
         self.sensors_t = None                            # PC time the sensor states were last read
         self.watch_gen = 0
+        self.tcu_hung = False                            # the utility accepted the connection but sent nothing
 
     # ---------------- command port ----------------
     def _send(self, text, timeout=5.0):
@@ -262,28 +267,61 @@ class Trigno:
         with self.lock:
             if not self.cmd:
                 raise RuntimeError("not connected to the Trigno SDK")
+            if self.cmd_late:
+                self._resync()
             self.cmd.sendall(text.encode("ascii") + b"\r\n\r\n")
-            end = time.time() + timeout
+            try:
+                return self._read_reply(time.time() + timeout)
+            except TimeoutError:
+                self.cmd_late += 1                       # its answer may still come: skipped before the next command
+                raise RuntimeError(f"Trigno SDK did not answer '{text}'") from None
+
+    def _read_reply(self, end):
+        """The next reply line on the command connection (TimeoutError after `end`); a STOPPED line from a stop
+        trigger is noted and skipped."""
+        while True:
+            while b"\r\n\r\n" in self.cmd_buf:
+                msg, self.cmd_buf = self.cmd_buf.split(b"\r\n\r\n", 1)
+                s = msg.decode("ascii", "replace").strip()
+                if s == "STOPPED":
+                    self.stop_trigger = True
+                    continue
+                if s:
+                    return s
+            left = end - time.time()
+            if left <= 0:
+                raise TimeoutError
+            self.cmd.settimeout(left)
+            try:
+                chunk = self.cmd.recv(4096)
+            except socket.timeout:
+                raise TimeoutError from None
+            if not chunk:
+                raise RuntimeError("Trigno SDK closed the connection")
+            self.cmd_buf += chunk
+
+    def _resync(self):
+        """After a command that was not answered in time: the protocol has no ids, replies are matched by order, so a
+        late answer would be read as the next command's (seen as "START answered 'NO'": the NO of an earlier
+        SENSOR n PAIRED? / ACTIVE?). Send a marker the server answers with INVALID COMMAND (guide 6.4) and drop
+        every reply before that answer. No marker answer: the connection is closed (Connect opens a clean one)."""
+        self.cmd.sendall(RESYNC_CMD.encode("ascii") + b"\r\n\r\n")
+        end, skipped = time.time() + RESYNC_S, []
+        try:
             while True:
-                while b"\r\n\r\n" in self.cmd_buf:
-                    msg, self.cmd_buf = self.cmd_buf.split(b"\r\n\r\n", 1)
-                    s = msg.decode("ascii", "replace").strip()
-                    if s == "STOPPED":
-                        self.stop_trigger = True
-                        continue
-                    if s:
-                        return s
-                left = end - time.time()
-                if left <= 0:
-                    raise RuntimeError(f"Trigno SDK did not answer '{text}'")
-                self.cmd.settimeout(left)
-                try:
-                    chunk = self.cmd.recv(4096)
-                except socket.timeout:
-                    raise RuntimeError(f"Trigno SDK did not answer '{text}'") from None
-                if not chunk:
-                    raise RuntimeError("Trigno SDK closed the connection")
-                self.cmd_buf += chunk
+                r = self._read_reply(end)
+                if r.upper() == "INVALID COMMAND":
+                    break
+                skipped.append(r)
+        except TimeoutError:
+            self.error = "the Trigno SDK stopped answering commands in step: connect again (Settings → Delsys EMG)"
+            self.log("error", self.error, "emg")
+            self.disconnect(keep_error=True)
+            raise RuntimeError(self.error) from None
+        self.cmd_late = 0
+        self.log("warn", "Trigno SDK: an earlier command was answered late"
+                 + (f"; dropped {len(skipped)} late answer(s): {', '.join(repr(x) for x in skipped[:4])}" if skipped
+                    else " or not at all") + ". Commands and answers are in step again.", "emg")
 
     def query(self, text, timeout=5.0):
         try:
@@ -293,52 +331,67 @@ class Trigno:
         except OSError as e:
             raise RuntimeError(f"Trigno SDK: {e}") from None
 
-    def connect(self, if_needed=False):
+    def connect(self, if_needed=False, restart=False):
         """Open the command and both data ports, set the documented fixed rates, read the base and the sensors.
-        One connect at a time (Connect button, the start-up connect, a trial's Start); if_needed: keep a connection."""
+        One connect at a time (Connect button, the start-up connect, a trial's Start); if_needed: keep a connection.
+        restart: close the Trigno Control Utility on this PC and start it again first (it stopped answering)."""
         with self.conn_lock:
             if if_needed and self.connected:
                 return self.snapshot()
             self.busy = True
             try:
-                self._connect()
+                self._connect(restart)
             finally:
                 self.busy = False
                 self.busy_text = ""
             return self.snapshot()
 
-    def _connect(self):
+    def _connect(self, restart=False):
         if self.running and self.cmd:                    # live view on: stop the stream before reconnecting
             self.monitor = False
             self._end_stream()
         self.disconnect()
         host = self.cfg.get("host") or "127.0.0.1"
-        try:
-            c = socket.create_connection((host, self.ports[0]), timeout=3.0)
-        except OSError as e:
-            if not (self.cfg.get("tcu_auto") and host.lower() in LOCAL_HOSTS):
-                self.error = (f"no Trigno SDK at {host}:{self.ports[0]} ({e.strerror or e}): start the Trigno Control "
-                              f"Utility" + ("" if host.lower() in LOCAL_HOSTS else f" on {host}"))
-                raise RuntimeError(self.error) from None
+        local = host.lower() in LOCAL_HOSTS
+        self.tcu_hung = False
+        if restart:
+            if not local:
+                self.error = f"the Trigno Control Utility runs on {host}: restart it there"
+                raise RuntimeError(self.error)
+            self._kill_tcu()
             c = self._start_tcu(host)
+        else:
+            try:
+                c = socket.create_connection((host, self.ports[0]), timeout=3.0)
+            except OSError as e:
+                if not (self.cfg.get("tcu_auto") and local):
+                    self.error = (f"no Trigno SDK at {host}:{self.ports[0]} ({e.strerror or e}): start the Trigno "
+                                  f"Control Utility" + ("" if local else f" on {host}"))
+                    raise RuntimeError(self.error) from None
+                c = self._start_tcu(host)
+        greet = self._greeting(c)
+        if not greet and not restart and local and self.cfg.get("tcu_auto"):
+            # seen on the lab PC (2026-12-04): the utility's window is open and port 50040 accepts the connection,
+            # but no version line comes and no command is answered until the utility is started again
+            self.log("warn", "the Trigno Control Utility is open but does not answer: starting it again", "emg")
+            self._close(c)
+            self._kill_tcu()
+            c = self._start_tcu(host)
+            greet = self._greeting(c)
+        if not greet:
+            self._close(c)
+            self.tcu_hung = True
+            self.error = (f"the Trigno Control Utility at {host} is open but does not answer (no version line on port "
+                          f"{self.ports[0]} within {GREET_S:.0f} s): "
+                          + ("restart it (Settings → Delsys EMG → Restart utility)" if local else "restart it there"))
+            raise RuntimeError(self.error)
         c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        with self.lock:
-            self.cmd, self.cmd_buf = c, b""
-        greet = b""                                      # 6.3.1: the server sends its version on connect
-        c.settimeout(1.0)
-        try:
-            while b"\r\n" not in greet:
-                chunk = c.recv(1024)
-                if not chunk:
-                    break
-                greet += chunk
-        except socket.timeout:
-            pass
         head, _, rest = greet.partition(b"\r\n")
         with self.lock:
-            self.cmd_buf = rest.lstrip(b"\r\n")
+            self.cmd, self.cmd_buf, self.cmd_late = c, rest.lstrip(b"\r\n"), 0
         self.version = head.decode("ascii", "replace").strip()
         try:
+            t_ports = time.time()
             for name in ("emg", "aux"):
                 p = self.data[name]
                 p.sock = socket.create_connection((host, self.ports[1 if name == "emg" else 2]), timeout=3.0)
@@ -346,6 +399,14 @@ class Trigno:
                 threading.Thread(target=self._reader, args=(p, p.sock), daemon=True, name=f"trigno-{name}").start()
             self.connected = True
             self.error = ""
+            time.sleep(0.3)
+            if self.live["t"] >= t_ports:
+                # data before any START of this connection: an earlier session left the base streaming (a START
+                # whose answer was lost, a closed program). Settings are refused and START is not answered while it
+                # streams, so stop it first.
+                self.log("warn", "the base was still streaming from an earlier session: stopping it", "emg")
+                self.query("MASTER")
+                self.query("STOP", timeout=10.0)
             self.read_setup()
         except Exception as e:  # noqa: BLE001
             self.error = str(e)
@@ -356,6 +417,48 @@ class Trigno:
         n = sum(1 for s in self.sensors if s["paired"] and s["active"])
         self.log("ok", f"Trigno SDK {self.version or '?'} at {host}: {n} sensor(s) active, EMG {self.rates.get('emg_hz')} Hz, "
                        f"AUX {self.rates.get('aux_hz')} Hz", "emg")
+
+    def _greeting(self, c):
+        """The version line the server sends on connect (guide 6.3.1); b"" when none comes within GREET_S."""
+        greet, end = b"", time.time() + GREET_S
+        try:
+            while b"\r\n" not in greet and time.time() < end:
+                c.settimeout(max(0.05, end - time.time()))
+                chunk = c.recv(1024)
+                if not chunk:
+                    break
+                greet += chunk
+        except OSError:
+            pass
+        return greet if greet.strip() else b""
+
+    @staticmethod
+    def _close(c):
+        try:
+            c.close()
+        except OSError:
+            pass
+
+    def _kill_tcu(self):
+        """Close the Trigno Control Utility of this PC (by the file name of tcu_path) and wait for its port to close."""
+        exe = os.path.basename(self.cfg.get("tcu_path") or DEFAULT_TCU)
+        self.log("warn", f"closing the Trigno Control Utility ({exe})", "emg")
+        self.busy_text = "Restarting the Trigno Control Utility…"
+        if os.name == "nt":
+            try:
+                subprocess.run(["taskkill", "/F", "/IM", exe], capture_output=True, timeout=15,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            except (OSError, subprocess.SubprocessError) as e:
+                self.log("warn", f"could not close {exe}: {e}", "emg")
+        end = time.time() + 10.0
+        while time.time() < end:                         # until nothing listens on the command port any more
+            try:
+                socket.create_connection(("127.0.0.1", self.ports[0]), timeout=0.5).close()
+            except OSError:
+                return
+            time.sleep(0.25)
+        self.error = f"could not close the Trigno Control Utility ({exe}): close its window and press Connect"
+        raise RuntimeError(self.error)
 
     def _spawn_tcu(self, path):
         """Start the Trigno Control Utility, detached so that it outlives this program."""
@@ -404,7 +507,7 @@ class Trigno:
             if r != "OK" and not (c == "MASTER" and r.upper() == "NEW MASTER"):   # TCU 3.5.9 answers MASTER so
                 self.log("warn", f"Trigno SDK: '{c}' answered '{r}'", "emg")
         for k, m in sorted((self.cfg.get("modes") or {}).items(), key=lambda x: int(x[0])):
-            if not self.query(f"SENSOR {k} PAIRED?").upper().startswith("YES"):
+            if int(k) in self._excluded() or not self.query(f"SENSOR {k} PAIRED?").upper().startswith("YES"):
                 continue
             if self.query(f"SENSOR {k} MODE?").strip() != str(m):
                 r = self.query(f"SENSOR {k} SETMODE {m}", timeout=10.0)
@@ -428,14 +531,46 @@ class Trigno:
                      "trigger": self.query("TRIGGER?")}
         out = []
         for n in range(1, SLOTS + 1):
-            paired = self.query(f"SENSOR {n} PAIRED?").upper().startswith("YES")
-            s = {"slot": n, "paired": paired, "active": False}
-            if paired:
-                s["active"] = self.query(f"SENSOR {n} ACTIVE?").upper().startswith("YES")
+            s = self._slot_state(n)
+            if s["paired"]:
                 s.update(self._sensor_details(n))
             out.append(s)
         self.sensors = out
         self.sensors_t = time.time()
+
+    def _excluded(self):
+        return {int(x) for x in self.cfg.get("exclude") or []}
+
+    def _slot_state(self, n):
+        """Paired / active of one slot as the app uses it. An excluded slot (settings "exclude": a pairing left on
+        the base for a sensor the lab does not have or use) counts as not paired everywhere: it is not expected, not
+        shown as a problem, not counted, not written. What the base says about it is kept in "base_active"."""
+        paired = self.query(f"SENSOR {n} PAIRED?").upper().startswith("YES")
+        active = paired and self.query(f"SENSOR {n} ACTIVE?").upper().startswith("YES")
+        if paired and n in self._excluded():
+            return {"slot": n, "paired": False, "active": False, "excluded": True, "base_active": active}
+        return {"slot": n, "paired": paired, "active": active}
+
+    def set_exclude(self, slot, on):
+        """Exclude a paired slot from the app (or include it again). Between trials; the list of sensors is read
+        again so that a trial or the live view started next uses it."""
+        slot = int(slot)
+        if not 1 <= slot <= SLOTS:
+            raise ValueError("sensor slot 1-16")
+        if self.streaming or self.take:
+            raise RuntimeError("stop the recording first")
+        ex = self._excluded()
+        (ex.add if on else ex.discard)(slot)
+        self.cfg["exclude"] = sorted(ex)
+        if self.connected and not self.running:
+            self.read_setup()                            # the port rates follow the sensors in use
+        else:                                            # not connected: only the saved list changes
+            self.sensors = [({"slot": x["slot"], "paired": False, "active": False, "excluded": True,
+                              "base_active": bool(x.get("active"))} if x["slot"] == slot and on and x.get("paired")
+                             else x) for x in self.sensors]
+        self.log("info", f"EMG sensor {slot}: " + ("excluded (not expected, not recorded)" if on else "included again"),
+                 "emg")
+        return self.snapshot()
 
     def _sensor_details(self, n):
         """Type, mode, channel counts and each channel's native rate / units (SENSOR n CHANNEL k RATE? / UNITS?)."""
@@ -509,10 +644,8 @@ class Trigno:
         for n in range(1, SLOTS + 1):
             if self.running or self.busy:
                 return                                   # a trial or a connect took over: leave the list as it was
-            paired = self.query(f"SENSOR {n} PAIRED?").upper().startswith("YES")
-            s = {"slot": n, "paired": paired, "active": False}
-            if paired:
-                s["active"] = self.query(f"SENSOR {n} ACTIVE?").upper().startswith("YES")
+            s = self._slot_state(n)
+            if s["paired"]:
                 o = old.get(n) or {}
                 if o.get("paired") and o.get("type") is not None:
                     s.update({k: o.get(k) for k in ("type", "mode", "start_index", "emg_channels", "aux_channels",
@@ -641,15 +774,28 @@ class Trigno:
                 self.query("MASTER")
                 st["t_start_sent"] = time.time()
                 r = self.query("START", timeout=10.0)
-        except RuntimeError:
-            self.running = False
+        except RuntimeError as e:
+            self._start_failed()
+            if "did not answer" in str(e):
+                raise RuntimeError(f"{e} within 10 s (the Trigno Control Utility is busy or stopped answering: "
+                                   "if Connect fails too, use Restart utility in Settings → Delsys EMG)") from None
             raise
         st["t_start_ack"], st["reply"] = time.time(), r
         if r != "OK":
-            self.running = False
+            self._start_failed()
             raise RuntimeError(f"Trigno SDK answered '{r}' to START (the Trigno Control Utility refused to stream: "
                                "check the base and the sensors there)")
         return st
+
+    def _start_failed(self):
+        """A START that failed here may still have started the base (answer late or lost): never leave it streaming
+        unseen, where it refuses settings and does not answer the next START."""
+        self.running = False
+        try:
+            if self.cmd:
+                self.query("STOP", timeout=10.0)
+        except (RuntimeError, OSError):
+            pass
 
     def _end_stream(self):
         res = {"t_stop_sent": time.time(), "t_stop_ack": None, "reply": None}
@@ -863,6 +1009,8 @@ class Trigno:
         if isinstance(cfg.get("imu_prev"), dict):
             self.cfg["imu_prev"] = {str(int(k)): int(v) for k, v in cfg["imu_prev"].items()
                                     if str(k).isdigit() and 1 <= int(k) <= SLOTS and str(v).isdigit()}
+        if isinstance(cfg.get("exclude"), (list, tuple)):
+            self.cfg["exclude"] = sorted({int(x) for x in cfg["exclude"] if str(x).isdigit() and 1 <= int(x) <= SLOTS})
         if "columns" in cfg:
             if cfg["columns"] not in ("active", "all"):
                 raise ValueError("EMG columns: 'active' or 'all'")
@@ -878,7 +1026,7 @@ class Trigno:
                 "running": self.running, "monitor": self.monitor, "live_meta": self.live_meta(),
                 "busy": self.busy, "busy_text": self.busy_text,
                 "sensors_age_s": round(time.time() - self.sensors_t, 1) if self.sensors_t else None, "live": self.live_rates() if self.connected else None,
-                "tcu_found": os.path.isfile(self.cfg.get("tcu_path") or DEFAULT_TCU),
+                "tcu_hung": self.tcu_hung, "tcu_found": os.path.isfile(self.cfg.get("tcu_path") or DEFAULT_TCU),
                 "avanti_modes": AVANTI_MODES}
 
     def shutdown(self):

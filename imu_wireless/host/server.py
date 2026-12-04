@@ -1522,6 +1522,20 @@ class Handler(BaseHTTPRequestHandler):
                 if not getattr(APP, "sim_delsys", False):
                     save_settings({"delsys": APP.emg.cfg})
                 return self._json({"ok": True, "emg": snap})
+            if path == "/api/emg/exclude":             # a slot paired on the base that is not used: {slot, exclude}
+                if APP.state in ("recording", "starting", "stopping"):
+                    raise RuntimeError("stop the recording first")
+                if APP.mvc.active:
+                    raise RuntimeError("wait for the MVC / RVC trial to finish")
+                APP.emg.busy = True
+                try:
+                    APP.emg.pausing_live(lambda: APP.emg.set_exclude(b.get("slot"), bool(b.get("exclude", True))))
+                    snap = APP.emg.snapshot()
+                finally:
+                    APP.emg.busy = False
+                if not getattr(APP, "sim_delsys", False):
+                    save_settings({"delsys": APP.emg.cfg})
+                return self._json({"ok": True, "emg": snap})
             if path == "/api/emg/live":                # live view between trials: keep the base streaming
                 if APP.state in ("starting", "stopping"):
                     raise RuntimeError("wait for the recording to start / stop")
@@ -1540,6 +1554,8 @@ class Handler(BaseHTTPRequestHandler):
                 act = str(b.get("action", ""))
                 if act == "connect":
                     return self._json({"ok": True, "emg": APP.emg.connect()})
+                if act == "restart_tcu":               # the utility stopped answering: close it, start it, connect
+                    return self._json({"ok": True, "emg": APP.emg.connect(restart=True)})
                 if act == "disconnect":
                     if APP.emg.running:
                         APP.emg.preview(False)
