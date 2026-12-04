@@ -26,6 +26,7 @@ sys.path.insert(0, HERE)
 
 import link as linkmod                    # noqa: E402
 from gopro import GoProRig                # noqa: E402
+from delsys import Trigno                  # noqa: E402
 import participants                       # noqa: E402
 import recorder                           # noqa: E402
 
@@ -37,6 +38,9 @@ MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=ut
         ".json": "application/json", ".ico": "image/x-icon", ".png": "image/png", ".svg": "image/svg+xml",
         ".woff2": "font/woff2"}
 PAGES = {"/": "index.html", "/spine": "spine.html", "/review": "review.html"}
+
+
+EMG_TAIL_S = 0.3                                     # EMG keeps recording this long after the IMUs stopped
 
 
 def load_settings():
@@ -95,6 +99,9 @@ class App:
         # GoPros on the USB cable (gopro.py, the IMU DAQ GUI's module): started before and stopped after every trial
         # (not six-face jig trials). Their settings live in settings.json "gopro" (Settings drawer).
         self.gopro = GoProRig(lambda level, text, src="gopro": self.log(level, text, src), s.get("gopro"))
+        # Delsys Trigno EMG through the Trigno SDK (delsys.py): started after the GoPros and before the IMUs, stopped
+        # after the IMUs. Settings in settings.json "delsys" (Settings drawer).
+        self.emg = Trigno(lambda level, text, src="emg": self.log(level, text, src), s.get("delsys"))
         self.board_hist = collections.deque(maxlen=3000)  # (PC time, frame, board t_us) of the frames that arrived, ~30 s
         # Spine calibration per participant: data/<date>/<subject>/spine_cal.json. The GUI tells the server whose
         # calibration is active (its date / subject); new recordings get a copy of it.
@@ -476,6 +483,29 @@ class App:
                 rec.meta["gopro"] = {n: {k: r.get(k) for k in ("serial", "model", "ok", "settings", "error")}
                                      for n, r in rec.gopro.items()}
                 recorder.write_json(os.path.join(rec.dir, "session.json"), rec.meta)
+        rec.emg = None
+        if self.emg.cfg.get("enabled") and body.get("emg", True) and body.get("task") != "jigcal":
+            with self.lock:
+                self.state = "starting"
+            try:                                       # EMG streaming before the IMU 'S': it covers the first frame
+                m = rec.meta
+                rec.emg = self.emg.start(rec.dir, {"trial": rec.name, "subject": m.get("subject"), "task": m.get("task"),
+                                                   "date": m.get("date"), "trialno": f"{int(m.get('trial') or 0):02d}"})
+            except RuntimeError as e:
+                rec.event("emg_start_error", str(e))
+                self.log("warn" if not self.emg.cfg.get("require") else "error", str(e), "emg")
+                if self.emg.cfg.get("require"):
+                    with self.lock:
+                        self.state = "idle" if self.link.connected else "connecting"
+                    self._gopro_abort(rec)
+                    rec.close({"error": "EMG did not start"})
+                    self._remove_empty(rec.dir)
+                    raise
+            if rec.emg:
+                self._emg_events(rec, rec.emg, "start", ("t_start_sent", "t_start_ack", "t_first_emg"))
+                rec.meta["emg"] = {"source": "Trigno SDK", "host": self.emg.cfg.get("host"), "rates": self.emg.rates,
+                                   "sensors": [x["slot"] for x in self.emg.sensors if x.get("paired") and x.get("active")]}
+                recorder.write_json(os.path.join(rec.dir, "session.json"), rec.meta)
         with self.lock:
             self.rec_evt.clear()
             self.rec_reply = None
@@ -487,6 +517,7 @@ class App:
                 self.rec = None
                 self.state = "idle" if self.link.connected else "connecting"
             self.link.send("E")
+            self._emg_abort(rec)
             self._gopro_abort(rec)
             rec.close({"error": "the board did not confirm the start"})
             self._remove_empty(rec.dir)
@@ -496,6 +527,7 @@ class App:
             with self.lock:
                 self.rec = None
                 self.state = "idle"
+            self._emg_abort(rec)
             self._gopro_abort(rec)
             rec.close({"error": f"unexpected reply {sub}"})
             self._remove_empty(rec.dir)
@@ -505,8 +537,8 @@ class App:
         if kv.get("sd") in ("missing", "off"):
             self.log("warn", "no SD card in the Teensy: only the WiFi copy is saved")
         ok = [n for n, r in (rec.gopro or {}).items() if r.get("ok")]
-        self.log("ok", f"recording {rec.rel}" + (f" + video ({', '.join(ok)})" if ok else ""))
-        return {"ok": True, "rel": rec.rel, "name": rec.name, "sd_file": kv.get("file"), "video": ok}
+        self.log("ok", f"recording {rec.rel}" + (f" + video ({', '.join(ok)})" if ok else "") + (" + EMG" if rec.emg else ""))
+        return {"ok": True, "rel": rec.rel, "name": rec.name, "sd_file": kv.get("file"), "video": ok, "emg": bool(rec.emg)}
 
     # ---------------- GoPro timing in events.csv ----------------
     def board_at(self, pc):
@@ -531,6 +563,29 @@ class App:
                 rec.event(f"gopro_{what}_{step}", note, pc=t, frame=fr, t_us=tu, after_close=True)
             if not r.get("ok"):
                 rec.event(f"gopro_{what}_error", f"{name}: {r.get('error')}", after_close=True)
+
+    def _emg_events(self, rec, res, what, keys):
+        """events.csv rows emg_<what>_sent / _ack / _first_data at those PC times, with the IMU frame / board time that
+        had arrived by then (as the GoPro rows); text = ms after the command was sent."""
+        t_sent = res.get(keys[0])
+        for k in keys:
+            t = res.get(k)
+            if t is None:
+                continue
+            fr, tu = self.board_at(t)
+            step = {"t_first_emg": "first_data"}.get(k, k.split("_")[-1])
+            note = "Trigno SDK" + (f" +{1000 * (t - t_sent):.1f} ms" if k != keys[0] and t_sent else "")
+            rec.event(f"emg_{what}_{step}", note, pc=t, frame=fr, t_us=tu, after_close=True)
+        if res.get("error"):
+            rec.event(f"emg_{what}_error", str(res["error"]), after_close=True)
+
+    def _emg_abort(self, rec):
+        """The IMU recording did not start: stop the EMG again (its files stay in the trial folder until removed)."""
+        if getattr(rec, "emg", None):
+            try:
+                self.emg.stop()
+            except Exception as e:  # noqa: BLE001
+                self.log("warn", f"EMG stop failed: {e}", "emg")
 
     def _gopro_abort(self, rec):
         """The IMU recording did not start: stop the cameras again (their clips stay on the SD cards)."""
@@ -577,6 +632,21 @@ class App:
             summ = rec.close(extra)
             self.last_summary = dict(summ, rel=rec.rel)
             self.state = "idle" if self.link.connected else ("connecting" if self.link.want else "disconnected")
+        if getattr(rec, "emg", None):                  # EMG after the IMUs, so it covers the last IMU frame
+            try:
+                # TCU 3.5.9 stops the stream as soon as STOP arrives (its answer comes ~2.7 s later): without this tail
+                # the last EMG sample was ~5 ms before the last IMU frame arrived (lab test 2026-12-04)
+                time.sleep(EMG_TAIL_S)
+                r = self.emg.stop()
+                if r:
+                    self._emg_events(rec, r["res"], "stop", ("t_stop_sent", "t_stop_ack"))
+                    self.last_summary["emg_samples"] = r["samples"]
+                    self.last_summary["emg_t0_window_ms"] = r["sync"]["emg_t0_window_ms"]
+                    self.last_summary["emg_files"] = [f for f in r["files"].values() if f]
+                    if self.emg.stop_trigger:
+                        rec.event("emg_stop_trigger", "the Trigno base stopped on its stop trigger", after_close=True)
+            except Exception as e:  # noqa: BLE001
+                self.log("warn", f"EMG stop failed: {e}", "emg")
         if rec.gopro:                                  # GoPros last, so the video covers the last IMU frame
             try:
                 gp = self.gopro.stop_all(time.time)
@@ -771,7 +841,7 @@ class App:
                 "last_dump": getattr(self, "last_dump", None), "stop_pending": self.stop_pending,
                 "last_summary": self.last_summary, "data_dir": self.data_dir, "settings": self.settings,
                 "spine_cal_rev": self.spine_cal_rev, "spine_cal_stale": self.cal_stale(), "spine_cal_who": self.cal_who,
-                "extras": self.extras_on, "gopro": self.gopro.snapshot(),
+                "extras": self.extras_on, "gopro": self.gopro.snapshot(), "emg": self.emg.snapshot(),
                 "accel": ({"acc": self.last_x["acc"], "gyr": self.last_x["gyr"]}
                           if self.extras_on and self.last_x and time.time() - self.last_x["t"] < 1 else None),
                 "conn": {"pod_diag": self.pod_diag, "scan_t": self.scan_t, "now": time.time(),
@@ -941,6 +1011,7 @@ class App:
                 pass
         self.link.close()
         self.gopro.shutdown()
+        self.emg.shutdown()
 
 
 APP = None
@@ -1143,6 +1214,27 @@ class Handler(BaseHTTPRequestHandler):
                 APP.log("info", "GoPro: " + ("on" if c["enabled"] else "off") + (", download after stop" if c["download"]
                         else ", keep on SD card") + (", required" if c["require"] else ""), "user")
                 return self._json({"ok": True, "cfg": c})
+            if path == "/api/emg":                     # Settings drawer: Record EMG / Require / SDK host / sensor names
+                if APP.state in ("recording", "starting", "stopping"):
+                    raise RuntimeError("stop the recording first")
+                c = APP.emg.set_cfg(b)
+                if not getattr(APP, "sim_delsys", False):
+                    save_settings({"delsys": c})
+                return self._json({"ok": True, "cfg": c})
+            if path == "/api/emg/action":              # "connect" (also re-reads the sensors) / "disconnect"
+                if APP.state in ("recording", "starting", "stopping"):
+                    raise RuntimeError("stop the recording first")
+                act = str(b.get("action", ""))
+                if act == "connect":
+                    APP.emg.busy = True
+                    try:
+                        return self._json({"ok": True, "emg": APP.emg.connect()})
+                    finally:
+                        APP.emg.busy = False
+                if act == "disconnect":
+                    APP.emg.disconnect()
+                    return self._json({"ok": True})
+                raise ValueError("unknown action")
             if path == "/api/gopro/action":            # "connect" / "disconnect" / "settings"
                 if APP.state in ("recording", "starting", "stopping"):
                     raise RuntimeError("stop the recording first")
@@ -1244,6 +1336,7 @@ def main():
     ap.add_argument("--sim-gopro", type=int, default=0, metavar="N",
                     help="also N simulated GoPros (sim_gopro.py) instead of cameras on USB")
     ap.add_argument("--sim-gopro-mp4", default="", metavar="FILE", help="simulated GoPros record this MP4 (player tests)")
+    ap.add_argument("--sim-delsys", action="store_true", help="also a simulated Trigno SDK server (sim_delsys.py)")
     ap.add_argument("--sim-fault", default="", help="simulator faults, e.g. imu:T7,busB,rx (see sim_board.py)")
     a = ap.parse_args()
     url = f"http://127.0.0.1:{a.port}/"
@@ -1264,6 +1357,16 @@ def main():
             addrs.append(addr)
         APP.gopro.cfg.update(enabled=True, manual_ips=addrs)
         APP.gopro.request("connect")
+    if a.sim_delsys:                                 # not saved: the real SDK host setting stays as it was
+        import sim_delsys
+        APP.sim_delsys = True
+        sim = sim_delsys.start_background()
+        APP.emg.ports = sim.ports
+        APP.emg.cfg.update(enabled=True, host="127.0.0.1")
+        try:
+            APP.emg.connect()
+        except RuntimeError as e:
+            print(e)
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     srv.daemon_threads = True
     print(f"IMU Wireless {APP_VERSION}: {url}  (data: {APP.data_dir})")

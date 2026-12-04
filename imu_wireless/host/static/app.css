@@ -234,7 +234,7 @@ input:disabled, select:disabled, textarea:disabled { opacity: .6; }
 .hint.bad { color: var(--bad); }
 
 /* ---------- status tiles ---------- */
-.statusrow { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+.statusrow { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
 .stile {
   display: flex; align-items: center; gap: 12px; text-align: left; cursor: pointer; font: inherit; color: inherit;
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow);
@@ -836,3 +836,14 @@ body.recording #setupGroup, body.recording #filesPanel { opacity: .4; pointer-ev
 .gpsub { font-size: 13px; margin: 14px 0 6px; }
 .gpcur { display: block; font-size: 11px; color: var(--text-3); margin-top: 2px; min-height: 14px; }
 .gpcur.warn { color: var(--warn); }
+
+/* Delsys EMG card (Settings drawer) */
+#emgCard .f-host { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); }
+#emgCard .f-host input { width: 150px; }
+#emgCard .f-emgfile input { width: 160px; }
+#emgCard .f-host select { height: 34px; width: 150px; }
+#emgFilePreview { margin: 2px 0 8px; overflow-wrap: anywhere; }
+#emgFilePreview.warn { color: var(--warn); }
+#emgList .camrow { width: 100%; }
+#emgList .emgname { width: 110px; height: 28px; padding: 0 8px; font-size: 13px; }
+#emgList .camrow span:last-child { margin-left: auto; }

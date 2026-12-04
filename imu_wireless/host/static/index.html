@@ -35,7 +35,7 @@
   </div>
   <a class="btn small ghost" href="/spine" target="_blank" style="text-decoration:none" title="Calibrated 3D spine view (new tab)">Spine view<i class="ic ic-external" aria-hidden="true"></i></a>
   <button class="btn small ghost" id="btnKeys" title="Keyboard shortcuts (?)"><i class="ic ic-keyboard" aria-hidden="true"></i>Keys</button>
-  <button class="btn small ghost" id="btnSettings" title="GoPro cameras, IMU recording options, colour theme (S)"><i class="ic ic-settings" aria-hidden="true"></i>Settings</button>
+  <button class="btn small ghost" id="btnSettings" title="GoPro cameras, Delsys EMG, IMU recording options, colour theme (S)"><i class="ic ic-settings" aria-hidden="true"></i>Settings</button>
 </header>
 
 <div id="banners"></div>
@@ -72,6 +72,8 @@
         <span class="sl"></span><span class="st"><small>SD card</small><b>—</b><span class="sd">—</span></span></button>
       <button class="stile" id="stCam" data-go="drawerGopro" title="GoPro cameras: connected, battery, SD card (click for settings)">
         <span class="sl"></span><span class="st"><small>Cameras</small><b>—</b><span class="sd">—</span></span></button>
+      <button class="stile" id="stEmg" data-go="drawerEmg" title="Delsys Trigno EMG through the Trigno SDK (click for settings)">
+        <span class="sl"></span><span class="st"><small>EMG</small><b>—</b><span class="sd">—</span></span></button>
     </div>
     <section class="card fold open" id="foldImu" data-fold="imu">
       <div class="foldhead" tabindex="0" role="button" aria-expanded="true">
@@ -504,6 +506,40 @@
       camera's start / stop times with the IMU frame. Not in six-face jig trials.</p>
   </section>
 
+  <section class="card" id="emgCard">
+    <h2>Delsys EMG <span class="hint" id="emgHint">Trigno SDK</span></h2>
+    <div class="row">
+      <label class="switch" title="Start the Trigno base with each trial (before the IMUs) and stop it after them; EMG files go into the trial folder"><input type="checkbox" id="emgEnabled"><span></span> Record EMG</label>
+      <label class="switch" title="Refuse to start the recording if the EMG does not start"><input type="checkbox" id="emgRequire"><span></span> Require EMG</label>
+    </div>
+    <div class="row">
+      <label class="f-host" title="PC running the Trigno Control Utility (this PC: 127.0.0.1)">SDK host<input id="emgHost" class="mono" autocomplete="off" spellcheck="false" placeholder="127.0.0.1"></label>
+      <button class="btn small" id="btnEmgConnect" title="Connect to the Trigno Control Utility and read the sensors (again)">Connect</button>
+      <button class="btn small ghost" id="btnEmgDisconnect" title="Close the connection to the Trigno SDK">Disconnect</button>
+    </div>
+    <div class="camlist" id="emgList"></div>
+    <h3 class="gpsub">Files <span class="hint">in each trial folder</span></h3>
+    <div class="row">
+      <label class="f-host f-emgfile" title="Name of the trial's EMG files, without .csv. Fields: {trial} (the trial folder name), {subject}, {task}, {date}, {trialno}. Letters, digits, _ - . only.">File name<input id="emgFile" class="mono" autocomplete="off" spellcheck="false" placeholder="emg"></label>
+      <label class="f-host" title="EMG columns in the file">Columns<select id="emgColumns"><option value="active">Active sensors</option><option value="all">All 16 slots</option></select></label>
+    </div>
+    <p class="cap mono" id="emgFilePreview"></p>
+    <div class="row">
+      <label class="switch" title="&lt;name&gt;_aux.csv: the 9 AUX channels (accelerometer etc., 148 Hz) of each active sensor; needed for the tap sync check"><input type="checkbox" id="emgSaveAux"><span></span> Save AUX (accelerometer)</label>
+      <label class="switch" title="&lt;name&gt;_timing.csv: PC arrival time of every data block (for timing analysis)"><input type="checkbox" id="emgSaveTiming"><span></span> Save timing log</label>
+    </div>
+    <dl class="stats" id="emgStats">
+      <div><dt>EMG</dt><dd id="emgRateEmg">—</dd></div>
+      <div><dt>AUX</dt><dd id="emgRateAux">—</dd></div>
+      <div><dt>Base</dt><dd id="emgBase" class="ellip">—</dd></div>
+      <div><dt>SDK</dt><dd id="emgVer" class="ellip">—</dd></div>
+    </dl>
+    <p class="note">Runs through the Trigno Control Utility (Delsys Trigno SDK, license-free), not EMGworks: close EMGworks,
+      start the Trigno Control Utility, pair the sensors there, then Connect. The EMG starts before the IMUs and stops
+      after them; each trial gets the EMG (2000 Hz) and AUX (148 Hz, the sensors' accelerometer etc.) files named above,
+      emg.json with the sync window, and emg_* rows in events.csv. Name a sensor (e.g. ESL) to name its columns.</p>
+  </section>
+
   <section class="card" id="imuCard">
     <h2>IMU recording <span class="hint" id="imuHint"></span></h2>
     <label class="switch" title="Adds ax ay az (m/s&#178;) and gx gy gz (rad/s) per IMU to imu.csv and the SD copy. Jig trials always record them. 50 Hz with firmware 2.2; summary.json rates_hz shows the rates each IMU reached."><input type="checkbox" id="optExtras"><span></span> Record accelerometer + gyroscope in every trial</label>
@@ -563,7 +599,7 @@
       <dt><kbd>B</kbd></dt><dd>Forward bend (after the still hold)</dd>
       <dt><kbd>1</kbd> <kbd>2</kbd></dt><dd>Open / close IMU · Event log</dd>
       <dt><kbd>Esc</kbd></dt><dd>Leave a text field · close panels</dd>
-      <dt><kbd>S</kbd></dt><dd>Settings (GoPro cameras, IMU recording options)</dd>
+      <dt><kbd>S</kbd></dt><dd>Settings (GoPro cameras, Delsys EMG, IMU recording options)</dd>
       <dt><kbd>?</kbd></dt><dd>This list</dd>
     </dl>
     <p class="hint">Keys do nothing while typing in a text field: press <kbd>Esc</kbd> first. Space ignores a second press within 1 s.</p>
