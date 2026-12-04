@@ -634,6 +634,7 @@
       (rz.state === "waiting" || rz.state === "paused" ? `Re-zeroing automatically: have the participant stand still in the still-hold posture (${rz.msg || "waiting"}).`
         : "In step 3 (Calibration), re-zero the heading with a 5 s still stand before recording (sensors stay on).")]);
     renderAutoRezero(rz);
+    renderRecRezero();
     const html = bn.map(([c, t, x]) => `<div class="banner ${c}">${esc(t)}${x ? `<button class="btn small" data-b="${esc(x)}">${esc(x)}</button>` : ""}</div>`).join("");
     if ($("banners").dataset.h !== html) {
       $("banners").innerHTML = html; $("banners").dataset.h = html;
@@ -1584,6 +1585,39 @@
       if (!first) toast(`Heading re-zeroed automatically: ${Object.entries(last.imus).filter(([, v]) => v.role === "re-zeroed").map(([n, v]) => `${n} ${v.heading_deg >= 0 ? "+" : ""}${v.heading_deg.toFixed(1)}°`).join(", ")}`);
     }
   }
+  // "Re-zero heading now" (Calibration and Task recording): the server uses the last 3 s of the live stream, also while
+  // a trial records (that trial gets the new offset from the restart on: align_after_restart)
+  let rezeroBusy = false;
+  async function rezeroNow() {
+    rezeroBusy = true; renderRecRezero();
+    const j = await api("/api/spine_cal/rezero_now", {}).catch((e) => ({ failed: e.message }));
+    rezeroBusy = false;
+    if (j.failed) { toast("Not re-zeroed: " + j.failed, true); renderRecRezero(); return; }
+    rezeroSeen = j.when;
+    CAL = j.cal; CAL_STALE = j.stale || []; renderCal();
+    if (fr.contentWindow && fr.dataset.on === "1") fr.contentWindow.postMessage({ type: "spinecal", cal: CAL }, location.origin);
+    showRezero(j.result);
+    const r = j.result, imus = Object.entries(r.imus).filter(([, v]) => v.role === "re-zeroed")
+      .map(([n, v]) => `${n} ${v.heading_deg >= 0 ? "+" : ""}${v.heading_deg.toFixed(1)}°`).join(", ");
+    toast(r.ok ? `Heading re-zeroed: ${imus}` : `Heading re-zeroed (${imus}), but the posture differed from the still hold by ${r.tilt_mismatch_deg.toFixed(1)}°: stand as in the still hold and re-zero again`, !r.ok);
+    renderRecRezero();
+  }
+  function renderRecRezero() {
+    const c = CAL || {}, st = CAL_STALE, rz = (S && S.rezero) || {}, conn = !!(S && S.link && S.link.connected);
+    const recNow = !!(S && S.rec);
+    const txt = !c.q0 ? "Heading: no spine calibration for this participant yet (step 3)."
+      : !st.length ? "Heading OK: no IMU restarted since the calibration."
+      : !c.align ? `${st.join(", ")} restarted: this calibration has no jig alignment, so the heading cannot be re-zeroed.`
+      : `${st.join(", ")} restarted: participant stands still in the still-hold posture for 3 s, then Re-zero` +
+        (recNow ? " (this trial keeps recording)." : rz.state === "waiting" ? ` · automatic: ${rz.msg}.` : ".");
+    const m = $("recRezeroMsg");
+    if (m.textContent !== txt) { m.textContent = txt; m.title = txt; }
+    m.classList.toggle("warn", st.length > 0);
+    const dis = rezeroBusy || !conn || !st.length || !c.align;
+    for (const id of ["btnRezeroNow", "btnRezeroNowCal"]) $(id).disabled = dis;
+  }
+  $("btnRezeroNow").onclick = rezeroNow;
+  $("btnRezeroNowCal").onclick = rezeroNow;
   function showRezero(r) {
     const out = $("rezeroRes"), lvl = (v) => (v < 3 ? "good" : "warn");
     const rows = Object.entries(r.imus).map(([n, v]) => `<tr><td><b>${esc(n)}</b></td>` +

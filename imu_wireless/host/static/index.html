@@ -341,7 +341,7 @@
           <div id="calStaleMsg"></div>
           <div id="rezeroLive" class="mono"></div>
           <div class="calrow">
-            <button class="btn calbtn" id="btnRezero" title="The participant stands still in the still-hold posture for 5 s, sensors stay on: only the restarted IMUs' headings are reset"><i class="ic ic-rec" aria-hidden="true"></i>Re-zero heading (5 s still stand)</button>
+            <button class="btn calbtn" id="btnRezeroNowCal" title="Uses the last 3 s of the live stream: no recording is saved"><i class="ic ic-rec" aria-hidden="true"></i>Re-zero heading now (last 3 s)</button><button class="btn calbtn" id="btnRezero" title="The participant stands still in the still-hold posture for 5 s, sensors stay on: only the restarted IMUs' headings are reset"><i class="ic ic-rec" aria-hidden="true"></i>Re-zero heading (5 s still stand)</button>
           </div>
         </div>
         <div class="calres" id="rezeroRes"></div>
@@ -422,6 +422,7 @@
           <p class="cap taskinfo" id="taskInfo"></p>
           <div class="takepath mono" id="takePath" title="Where the next trial is saved"></div>
           <p class="cap mono" id="stSdLine"></p>
+          <div class="rzrow" id="recRezero"><span class="cap rzmsg" id="recRezeroMsg"></span><button class="btn small" id="btnRezeroNow" title="After an IMU restart: uses the last 3 s of the live stream (participant standing still in the still-hold posture, sensors stay on). Works while a trial records: that trial keeps the old heading before the restart and gets the new one from the restart on."><i class="ic ic-rec" aria-hidden="true"></i>Re-zero heading now</button></div>
           <div class="camstrip" id="camStrip" title="GoPro cameras over USB: started before and stopped after each trial (Settings → GoPro cameras)"></div>
         </div>
       </div>

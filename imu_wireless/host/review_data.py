@@ -226,8 +226,39 @@ def _cal(folder):
     if sc and sc.get("q0"):
         return {"q0": sc.get("q0"), "B": sc.get("B"), "map": sc.get("map"), "height_cm": sc.get("height_cm"),
                 "align": sc.get("align"),     # jig offsets q0 was taken with (q_aligned = conj(offset) * q)
+                "align_after": _align_after(folder, sc.get("align_after_restart")),
                 "source": "spine_cal.json (saved with this recording)"}
     return None
+
+
+def _align_after(folder, aar):
+    """An IMU that restarted while this trial ran and was re-zeroed later: {imu: {"t": s, "align": q}}, the new offset
+    from imu.t >= t on (t = the restart's PC time on the page's IMU time axis, through the fastest-arriving frame)."""
+    if not aar:
+        return None
+    try:
+        with open(_imu_path(folder), newline="") as f:
+            rd = csv.reader(f)
+            head = next(rd)
+            it, ip = head.index("t_us"), head.index("pc_time_s")
+            t0, best = None, None
+            for r in rd:
+                try:
+                    tu = int(float(r[it]))
+                except (ValueError, IndexError):
+                    continue
+                t0 = tu if t0 is None else t0
+                try:
+                    d = float(r[ip]) - (tu - t0) / 1e6
+                except (ValueError, IndexError):
+                    continue
+                best = d if best is None or d < best else best
+    except (OSError, StopIteration, ValueError):
+        return None
+    if best is None:
+        return None
+    return {n: {"t": round(float(v["pc_s"]) - best, 4), "align": v["align"]} for n, v in aar.items()
+            if isinstance(v, dict) and v.get("pc_s") is not None and v.get("align")}
 
 
 EMG_BIN_S = 0.005             # Review envelope bins (min / max / RMS per bin)

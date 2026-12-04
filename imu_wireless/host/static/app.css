@@ -575,6 +575,11 @@ body { padding-bottom: var(--tbar); }
 .taskinfo { min-height: 1.4em; }
 .takepath { font-size: 12px; color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .takepath.warn { color: var(--warn); font-family: inherit; }
+.rzrow { display: flex; align-items: center; gap: 8px; min-width: 0; margin-top: 4px; }
+.rzrow .rzmsg { flex: 1; min-width: 0; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rzrow .rzmsg.warn { color: var(--warn); }
+.rzrow .btn { flex: none; }
+body[data-route="record"] .recmain .rzrow { grid-column: 1 / -1; }
 .recgrid.nolabel { grid-template-columns: minmax(0, 1fr); }
 .sessgroup { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--text-3);
   padding: 8px 2px 2px; border-bottom: 1px solid var(--border); margin-bottom: 2px; }

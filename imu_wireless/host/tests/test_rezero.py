@@ -288,3 +288,85 @@ class TestAutoRezero(unittest.TestCase):
         self.assertEqual(st["state"], "waiting")
         self.assertEqual(self.app.cal_stale(), ["T12"])
         print("A5", st["msg"])
+
+
+class TestRezeroNow(TestAutoRezero):
+    """'Re-zero heading now' button (App._auto_rezero_step(manual=True), also while a trial records). Criteria set
+    before the code:
+      M1 trial recording, IMU restarted during it -> applied (error < 0.01 deg); that trial's spine_cal.json keeps the
+         old offset and gets align_after_restart {pc_s = restart time, align = new}; a trial started after the restart
+         gets the new offset in align; a trial that ended before the restart is untouched
+      M2 moving -> error "moving", calibration unchanged
+      M3 5 deg posture difference -> applied with ok False (warning), unlike the automatic check
+      M4 no IMU restarted -> error; Review maps pc_s onto its IMU time axis within one frame (10 ms)
+    """
+
+    def trial(self, name, t0, t1, hz=100):
+        d = os.path.join(recorder.subject_dir(self.app.data_dir, "261204", "P02"), "task", name)
+        os.makedirs(d, exist_ok=True)
+        recorder.write_json(os.path.join(d, "spine_cal.json"), self.app.spine_cal)
+        with open(os.path.join(d, "imu.csv"), "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["frame", "t_us", "pc_time_s"])
+            for i in range(int((t1 - t0) * hz)):
+                w.writerow([i, 5_000_000 + i * 10_000, f"{t0 + i / hz + 0.004:.4f}"])
+        return d
+
+    def test_m1_recording(self):
+        restart = {"T12": 120.0}
+        self.feed(lambda i: self.S.true(95), restart, t_restart_ago=30.0)
+        now, t_r = time.time(), self.app.imu_started.get("T12", 0)
+        old = list(self.app.spine_cal["align"]["T12"])
+        before = self.trial("before", now - 300, now - 200)
+        during = self.trial("during", now - 60, now - 1)
+        after = self.trial("after", now - 20, now - 5)
+        self.app.imu_started["T12"] = now - 30
+        t_r = self.app.imu_started["T12"]
+        self.app.rec = type("R", (), {"closed": False, "dir": during, "t0": now - 60})()
+        st = self.app._auto_rezero_step(manual=True)
+        self.app.rec = None
+        self.assertEqual(st["state"], "done", st)
+        self.assertEqual(self.app.cal_stale(), [])
+        al = self.app.spine_cal["align"]
+        later = self.S.true(-20, {"T12": ax("x", 30)})
+        got = {n: sc.qmul(sc.qconj(np.asarray(al[n], float)), q) for n, q in self.S.raw(later, restart).items()}
+        want = self.S.aligned(self.S.raw(later))
+        err = max(ang(want[n], got[n]) for n in NAMES)
+        self.assertLess(err, 0.01)
+        rd = lambda d: recorder.read_json(os.path.join(d, "spine_cal.json"))
+        self.assertEqual(rd(before)["align"]["T12"], old)
+        self.assertNotIn("align_after_restart", rd(before))
+        dr = rd(during)
+        self.assertEqual(dr["align"]["T12"], old)
+        self.assertAlmostEqual(dr["align_after_restart"]["T12"]["pc_s"], t_r, places=3)
+        self.assertEqual(dr["align_after_restart"]["T12"]["align"], al["T12"])
+        self.assertEqual(rd(after)["align"]["T12"], al["T12"])
+        self.assertEqual(sorted(st["last"]["trials_fixed"]), sorted(
+            os.path.relpath(d, self.app.data_dir).replace(os.sep, "/") for d in (during, after)))
+        import review_data
+        aa = review_data._cal(during)["align_after"]["T12"]
+        t_want = t_r - (now - 60)                      # first frame at now - 60 (+4 ms arrival delay)
+        self.assertLess(abs(aa["t"] - t_want), 0.01)
+        print(f"M1 button while recording: error {err:.2e} deg; Review switch at {aa['t']:.3f} s (expected {t_want:.3f} s)")
+
+    def test_m2_moving(self):
+        self.feed(lambda i: self.S.true(95 + 6 * np.sin(i / 40)), {"T12": 120.0})
+        old = dict(self.app.spine_cal["align"])
+        with self.assertRaisesRegex(RuntimeError, "moving"):
+            self.app._auto_rezero_step(manual=True)
+        self.assertEqual(self.app.spine_cal["align"], old)
+        self.assertEqual(self.app.cal_stale(), ["T12"])
+        print("M2 moving -> refused")
+
+    def test_m3_posture_warn(self):
+        self.feed(lambda i: self.S.true(95, {"T12": ax("x", 5)}), {"T12": 120.0})
+        st = self.app._auto_rezero_step(manual=True)
+        self.assertEqual(st["state"], "done")
+        self.assertFalse(st["last"]["ok"])
+        print(f"M3 posture off -> applied with warning, tilt {st['last']['tilt_mismatch_deg']:.1f} deg")
+
+    def test_m4_nothing(self):
+        self.feed(lambda i: self.S.true(95), {})
+        with self.assertRaisesRegex(RuntimeError, "no IMU restarted"):
+            self.app._auto_rezero_step(manual=True)
+        print("M4 nothing restarted -> refused")
