@@ -190,7 +190,7 @@ function renderInfo() {
   }
   $("rvNotes").textContent = [m.notes ? "Notes: " + m.notes : "", m.aborted ? "This recording was aborted." : ""].filter(Boolean).join(" · ");
   $("rvOpenFolder").onclick = () => fetch("/api/open", { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ dir: (SESS.find((s) => s.rel === m.rel) || {}).dir }) });
+    body: JSON.stringify({ rel: m.rel }) }).then((r) => r.json()).then((j) => { if (!j.ok) toast(j.error || "Could not open the folder", true); });
 }
 
 // ---------------- derived signals ----------------

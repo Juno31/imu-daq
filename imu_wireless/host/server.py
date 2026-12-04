@@ -1473,7 +1473,7 @@ class Handler(BaseHTTPRequestHandler):
                 full = APP._folder(b.get("rel")) if b.get("rel") else APP.data_dir
                 if hasattr(os, "startfile"):
                     os.startfile(full)  # noqa: S606 - opens the folder in Explorer
-                return self._json({"ok": True})
+                return self._json({"ok": True, "dir": full})
             self._json({"error": "not found"}, 404)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
