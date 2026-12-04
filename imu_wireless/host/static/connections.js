@@ -4,6 +4,8 @@
 //   Wire (19/18) -> Mux B, Wire1 (17/16) -> Mux A, mux ch0-2 -> IMUs (A: T1 T7 T12, B: L3 L5 S2); microSD; power bank.
 // Evidence (server status): frames per second, bridge status packets (rx / bad counters, RSSI), the Teensy's @stat
 // (I2C error counters, link_bad, SD) and @pod scan results, and the ping (p -> @pong) for the XIAO -> Teensy wire.
+// Delsys Trigno EMG (Settings → Delsys EMG on, or connected): PC ~ Trigno Control Utility ~ base station ~ each paired
+// sensor, from the server's EMG status (connected, base, SENSOR n PAIRED? / ACTIVE? re-read every 3 s between trials).
 // app.js calls window.connRender(S, helpers) on every status tick.
 (function () {
   const NS = "http://www.w3.org/2000/svg";
@@ -29,7 +31,10 @@
   const XB = [250, 440, 108, 372];                 // XIAO box x0 x1 y0 y1
   const W = 1250, H = 730;
   const ST = {};
-  let svg = null, sel = null, lastProbs = "", autoScan = false, H_ = null, S = null;
+  let svg = null, sel = null, lastProbs = "", autoScan = false, H_ = null, S = null, emgSig = null;
+  const EB = [30, 230, 420, 470];                  // Trigno base box x0 x1 y0 y1; its sensors below it
+  const emgOn = () => !!(S && S.emg && (S.emg.cfg.enabled || S.emg.connected || S.emg.busy));
+  const emgPaired = () => ((S && S.emg && S.emg.sensors) || []).filter((x) => x.paired);
 
   // ---------------- drawing ----------------
   function el(tag, attrs, parent, text) {
@@ -136,8 +141,45 @@
         badge(ig, IX[1] - 10, y + 4.5);
       });
     }
+    el("g", { id: "cxEmg" }, svg);
     svg.addEventListener("click", (e) => { const g = e.target.closest("[data-k]"); select(g ? g.dataset.k : null); });
   }
+  // Delsys part of the map: drawn again when the paired sensors change
+  function buildEmg() {
+    const on = emgOn(), list = emgPaired();
+    const sig = on ? JSON.stringify(list.map((x) => [x.slot, emgName(x.slot)])) : "";
+    if (sig === emgSig) return;
+    emgSig = sig;
+    const g = svg.querySelector("#cxEmg");
+    g.innerHTML = "";
+    if (!on) return;
+    const wires = el("g", {}, g), parts = el("g", {}, g);
+    const lk = el("g", { class: "cx-lk", "data-k": "emgsdk" }, wires);
+    const pts = [[210, 32], [120, 32], [120, EB[2]]];
+    el("path", { d: P(pts), class: "cx-halo" }, lk);
+    el("path", { d: P(pts), class: "cx-w w-usb cable" }, lk);
+    el("text", { x: 128, y: 400, class: "cx-s" }, wires, "USB · Trigno Control Utility");
+    const b = el("g", { class: "cx-part board", "data-k": "emgbase" }, parts);
+    el("rect", { x: EB[0], y: EB[2], width: EB[1] - EB[0], height: EB[3] - EB[2], rx: 7, class: "cx-box" }, b);
+    txt(b, 130, EB[2] + 20, "Delsys Trigno base", "cx-t", "middle");
+    badge(b, 130, EB[2] + 38, "middle");
+    if (!list.length) { txt(g, 130, EB[3] + 26, "no sensor paired", "cx-s", "middle"); return; }
+    const two = list.length > 7, wBox = two ? 88 : 180, step = list.length > 14 ? 24 : 28, xs = EB[0] + 20;
+    list.forEach((x, i) => {
+      const col = two ? i % 2 : 0, row = two ? Math.floor(i / 2) : i;
+      const x0 = xs + col * (wBox + 8), y0 = EB[3] + 18 + row * step, yc = y0 + (step - 6) / 2;
+      const rl = el("g", { class: "cx-lk", "data-k": "emg_" + x.slot }, wires);
+      const rp = col ? [[x0, yc], [x0 - 8, yc]] : [[EB[0] + 8, EB[3]], [EB[0] + 8, yc], [x0, yc]];
+      el("path", { d: P(rp), class: "cx-halo" }, rl);
+      el("path", { d: P(rp), class: "cx-w w-wifi dash" }, rl);
+      const sg = el("g", { class: "cx-part", "data-k": "emg_" + x.slot }, parts);
+      el("rect", { x: x0, y: y0, width: wBox, height: step - 6, rx: 6, class: "cx-box" }, sg);
+      txt(sg, x0 + 8, y0 + (step - 6) / 2 + 4, `${x.slot} · ${emgName(x.slot)}`, two ? "cx-pl b" : "cx-t");
+      badge(sg, x0 + wBox - 7, y0 + (step - 6) / 2 + 4);
+    });
+  }
+  const emgName = (slot) => ((S && S.emg && S.emg.cfg.names) || {})[String(slot)] || `S${slot}`;
+  function emgAct(k, label) { if (ST[k]) ST[k].acts = [["emgconnect", "", label]]; }
 
   // ---------------- evidence -> states ----------------
   function set(k, s, badgeTxt, title, facts, fix) { ST[k] = { s, badge: badgeTxt, title, facts: facts || [], fix: fix || "" }; }
@@ -300,6 +342,42 @@
       if (st === "bad" && wires.fw) acts("bus" + b, [["bus", b, `Recover bus ${b}`], wires.mux(b) && ["mux", b, `Reset Mux ${b}`], wires.pwr(b) && ["pwr", b, `Power-cycle bus ${b}`]]);
       ST["mux" + b] = { ...ST["bus" + b], title: `Mux ${b} · PCA9546A · 0x70` };
     }
+    computeEmg();
+  }
+  function computeEmg() {
+    const m = S && S.emg;
+    if (!emgOn()) return;
+    const cfg = m.cfg || {}, host = cfg.host || "127.0.0.1", list = emgPaired();
+    const local = /^(127\.0\.0\.1|localhost|::1)$/i.test(host);
+    const sf = [`Trigno SDK at ${host} (ports 50040 / 50043 / 50044)`, m.version || "", m.error && !m.connected ? "last error: " + m.error : ""].filter(Boolean);
+    if (m.connected) set("emgsdk", "ok", "OK", "Trigno Control Utility · Trigno SDK", sf);
+    else if (m.busy) set("emgsdk", "warn", m.busy_text ? "STARTING" : "…", "Trigno Control Utility · Trigno SDK", sf,
+      m.busy_text ? "Starting the Trigno Control Utility (about 8 s)." : "Connecting.");
+    else {
+      set("emgsdk", m.error ? "bad" : "unk", m.error ? "NO SDK" : "—", "Trigno Control Utility · Trigno SDK", sf,
+        m.error ? (local ? (cfg.tcu_auto !== false ? "Connect starts the Trigno Control Utility. If it still fails: is the base station's USB cable in and its power on? Is EMGworks closed?"
+          : "Start the Trigno Control Utility, or turn on 'Start the Trigno Control Utility on Connect' in Settings → Delsys EMG.")
+          : `Nothing answers at ${host}: is the Trigno Control Utility running on that PC, and port 50040 open in its firewall?`)
+          : "Not connected yet.");
+      emgAct("emgsdk", "Connect EMG");
+    }
+    const bf = m.connected ? [m.base.serial, m.base.firmware, m.rates && m.rates.emg_hz ? `EMG ${m.rates.emg_hz} Hz · AUX ${m.rates.aux_hz} Hz` : ""].filter(Boolean)
+      : ["not connected"];
+    const act = list.filter((x) => x.active).length;
+    if (m.connected) set("emgbase", "ok", `${act}/${list.length} ON`, "Delsys Trigno base station", bf.concat([`${list.length} sensor(s) paired, ${act} active`]),
+      list.length ? "" : "No sensor is paired: pair them in the Trigno Control Utility (Pair button, then hold the sensor on the magnet).");
+    else set("emgbase", "unk", "—", "Delsys Trigno base station", bf, ST.emgsdk.s === "bad" ? "Needs the Trigno SDK first." : "");
+    if (m.connected && !list.length) ST.emgbase = { ...ST.emgbase, s: "warn", badge: "NO SENSOR" };
+    const age = m.sensors_age_s;
+    for (const x of list) {
+      const k = "emg_" + x.slot, title = `EMG sensor ${x.slot} · ${emgName(x.slot)}`;
+      const f = [`slot ${x.slot}${x.type ? ` · type ${x.type}` : ""}${x.mode ? ` · ${x.mode}` : ""}`,
+        x.emg_channels != null ? `${x.emg_channels} EMG + ${x.aux_channels} AUX channel(s)` : "",
+        m.running ? "base streaming: state from the last check before it started" : age != null ? `checked ${age.toFixed(0)} s ago (SENSOR ${x.slot} ACTIVE?)` : ""].filter(Boolean);
+      if (!m.connected) set(k, "unk", "—", title, f);
+      else if (x.active) set(k, "ok", m.running ? "LIVE" : "ON", title, f);
+      else set(k, "bad", "NOT ACTIVE", title, f, `Sensor ${x.slot} is paired but not active: switch it on (lift it off the charger / magnet), check its battery, and keep it in range of the base. This updates every 3 s.`);
+    }
   }
 
   // ---------------- paint ----------------
@@ -328,20 +406,28 @@
         `${imuOk} / ${ORDER.length} OK`, ORDER.filter((n) => ST["imu_" + n].s !== "ok").map((n) => `${n} ${ST["imu_" + n].badge}`).join(" · ") || "all sending"],
       ["sd", "SD card", ST.sd.s, ST.sd.badge, ST.sd.facts[0] || ""],
     ];
+    const eOn = emgOn(), eKeys = eOn ? ["emgsdk", "emgbase", ...emgPaired().map((x) => "emg_" + x.slot)] : [];
+    const eList = emgPaired(), eAct = eList.filter((x) => ST["emg_" + x.slot] && ST["emg_" + x.slot].s === "ok").length;
+    const emgOk = !eOn || (eKeys.every((k) => ST[k].s === "ok") && eList.length > 0);
+    if (eOn) tiles.push([ST.emgsdk.s !== "ok" ? "emgsdk" : (eKeys.find((k) => ST[k].s === "bad") || "emgbase"), "Delsys EMG", worst(eKeys),
+      ST.emgsdk.s === "ok" ? `${eAct} / ${eList.length} ON` : ST.emgsdk.badge,
+      ST.emgsdk.s !== "ok" ? "Trigno Control Utility" : eList.filter((x) => ST["emg_" + x.slot].s !== "ok").map((x) => `${emgName(x.slot)} ${ST["emg_" + x.slot].badge}`).join(" · ") || "all active"]);
+    $("connTiles").style.setProperty("--n", tiles.length);
     const th = tiles.map(([k, label, s, big, small]) => `<button class="ctile ${s}" data-k="${k}"><span class="ctl">${esc(label)}</span>` +
       `<span class="ctb"><i class="dot"></i>${esc(big)}</span><span class="cts">${esc(small)}</span></button>`).join("");
     if ($("connTiles").dataset.h !== th) {
       $("connTiles").dataset.h = th; $("connTiles").innerHTML = th;
       for (const b of $("connTiles").querySelectorAll("[data-k]")) b.onclick = () => select(b.dataset.k);
     }
-    const all = imuOk === ORDER.length && linkOk === 3 && ST.sd.s === "ok";
+    const all = imuOk === ORDER.length && linkOk === 3 && ST.sd.s === "ok" && emgOk;
     const conn = S && S.link && S.link.connected;
     const pill = $("connPill");
-    pill.textContent = all ? "ALL CONNECTED" : `LINK ${linkOk}/3 · IMU ${imuOk}/${ORDER.length} · SD ${ST.sd.s === "ok" ? "OK" : ST.sd.badge}`;
+    pill.textContent = all ? "ALL CONNECTED" : `LINK ${linkOk}/3 · IMU ${imuOk}/${ORDER.length} · SD ${ST.sd.s === "ok" ? "OK" : ST.sd.badge}` +
+      (eOn ? ` · EMG ${ST.emgsdk.s === "ok" ? `${eAct}/${eList.length}` : ST.emgsdk.badge}` : "");
     pill.className = "pill " + (all ? "good" : conn ? "warn" : "bad");
     if (window.FlowMark) window.FlowMark("connect", all);
     // problem list
-    const order = ["wifi", "xiao", "x5v", "xgnd", "tx", "rx", "teensy", "pbank", "sd", "busA", "busB", ...ORDER.map((n) => "imu_" + n)];
+    const order = ["wifi", "xiao", "x5v", "xgnd", "tx", "rx", "teensy", "pbank", "sd", "busA", "busB", ...ORDER.map((n) => "imu_" + n), ...eKeys];
     const probs = order.filter((k) => ST[k] && (ST[k].s === "bad" || ST[k].s === "warn") && ST[k].badge !== "BUS DOWN");
     const key = probs.map((k) => k + ST[k].s + ST[k].badge + (ST[k].acts || []).length).join("|") + (conn ? "c" : "") + (S && S.state);
     if (key !== lastProbs) {
@@ -349,7 +435,7 @@
       $("connProblems").innerHTML = probs.length ? probs.map((k) => {
         const st = ST[k];
         return `<li class="cx-prob ${st.s}" data-k="${k}"><b>${esc(st.title)}</b><span class="pill ${st.s === "bad" ? "bad" : "warn"}">${esc(st.badge)}</span><p>${esc(st.fix)}</p>${actHtml(st)}</li>`;
-      }).join("") : `<li class="cx-none">${conn ? "No problem found on any link." : "Connect a board to check it."}</li>`;
+      }).join("") : `<li class="cx-none">${conn || (eOn && ST.emgsdk.s === "ok") ? "No problem found on any link." : "Connect a board to check it."}</li>`;
     }
     detail();
     const C = (S && S.conn) || {};
@@ -374,13 +460,19 @@
     if (box.dataset.h !== html) { box.dataset.h = html; box.innerHTML = html; $("connDetailX").onclick = () => select(null); }
   }
   function actHtml(st) {
-    const conn = S && S.link && S.link.connected;
+    const conn = (S && S.link && S.link.connected) || (st.acts && st.acts[0] && st.acts[0][0] === "emgconnect");
     return st.acts && st.acts.length && conn ? `<div class="cx-acts">${st.acts.map(([w, t, l]) =>
       `<button class="btn small ghost" data-rst="${w}" data-tgt="${esc(t)}" data-label="${esc(l)}"><i class="ic ic-reset" aria-hidden="true"></i>${esc(l)}</button>`).join("")}</div>` : "";
   }
   function onAct(e) {
     const b = e.target.closest("[data-rst]"); if (!b) return false;
     e.stopPropagation();
+    if (b.dataset.rst === "emgconnect") {
+      b.disabled = true;
+      H_.api("/api/emg/action", { action: "connect" }).then(() => H_.toast("Connected to the Trigno SDK"))
+        .catch((er) => H_.toast(er.message, "bad")).finally(() => { b.disabled = false; });
+      return true;
+    }
     if (window.hwReset) window.hwReset(b.dataset.rst, b.dataset.tgt, b.dataset.label);
     return true;
   }
@@ -396,6 +488,7 @@
     S = status; H_ = helpers;
     if (!$("connMap")) return;
     if (!svg) build();
+    buildEmg();
     compute();
     paint();
   };

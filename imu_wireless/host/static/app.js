@@ -87,7 +87,7 @@
     for (const v of document.querySelectorAll(".view")) v.classList.toggle("on", v.dataset.view === r);
     const view = document.querySelector(`.view[data-view="${r}"]`);
     // move the live sections into this page's slots (each one goes to the first slot of its kind)
-    const parts = { tiles: $("statusRow"), imu: $("foldImu"), log: $("foldLog") };
+    const parts = { tiles: $("statusRow"), imu: $("foldImu"), emg: $("foldEmg"), log: $("foldLog") };
     for (const [k, el] of Object.entries(parts)) {
       const slot = view.querySelector(`.slot[data-slot="${k}"]`);
       (slot || $("parking")).appendChild(el);
@@ -524,6 +524,7 @@
     renderLinkTables();
     renderGopro();
     renderEmg();
+    renderEmgView();
     renderImuCard();
     renderReset();
     renderTransport();
@@ -575,6 +576,11 @@
     if (j) toast("Connected to the Trigno SDK");
   };
   $("btnEmgDisconnect").onclick = () => tryApi("/api/emg/action", { action: "disconnect" });
+  $("emgTcuAuto").addEventListener("change", () => emgCfg({ tcu_auto: $("emgTcuAuto").checked }));
+  $("emgTcuPath").addEventListener("change", async () => {
+    const j = await emgCfg({ tcu_path: $("emgTcuPath").value.trim() });
+    if (!j) $("emgTcuPath").value = (S.emg && S.emg.cfg.tcu_path) || "";
+  });
   $("emgFile").addEventListener("change", async () => {
     const j = await emgCfg({ file_name: $("emgFile").value.trim() || "emg" });
     if (!j) $("emgFile").value = (S.emg && S.emg.cfg.file_name) || "emg";   // refused: back to the saved pattern
@@ -604,6 +610,39 @@
     for (const x of $("emgList").querySelectorAll("input[data-slot]")) if (x.value.trim()) names[x.dataset.slot] = x.value.trim();
     emgCfg({ names });
   });
+  function emgRates(s) {                            // "1925.9 Hz V · 3 × 148.1 Hz g" from SENSOR n CHANNEL k RATE? / UNITS?
+    const g = [];
+    for (const c of s.channels || []) {
+      if (!c.rate_hz) continue;
+      const k = `${(+c.rate_hz).toFixed(1)} Hz ${c.units || ""}`.trim(), x = g.find((y) => y.k === k);
+      if (x) x.n++; else g.push({ k, n: 1 });
+    }
+    return g.map((x) => (x.n > 1 ? `${x.n} × ` : "") + x.k).join(" · ");
+  }
+  function emgModeSel(s, modes) {                  // Avanti modes (guide table 7.1) + the sensor's current mode
+    const cur = String(s.mode ?? "").trim(), list = s.type === "O" ? modes.slice() : [];
+    if (cur !== "" && !list.some(([n]) => String(n) === cur)) list.push([cur, s.type === "O" ? "other mode" : `type ${s.type || "?"}`]);
+    if (!list.length) return "";
+    return `<select class="emgmode" data-mode="${s.slot}" title="Sensor mode (SENSOR ${s.slot} SETMODE): sets its EMG and accelerometer / gyroscope rates" aria-label="Mode of sensor ${s.slot}">` +
+      list.map(([n, t]) => `<option value="${n}"${String(n) === cur ? " selected" : ""}>${n} · ${esc(t)}</option>`).join("") + "</select>";
+  }
+  $("emgList").addEventListener("change", async (e) => {
+    const imu = e.target.closest("input[data-imu]");
+    if (imu) {
+      imu.disabled = true;
+      const j = await tryApi("/api/emg/mode", { slot: +imu.dataset.imu, imu: imu.checked });
+      if (j) toast(`Sensor ${imu.dataset.imu}: IMU ${imu.checked ? "on" : "off (EMG only)"}`);
+      $("emgList").dataset.sig = "";
+      return;
+    }
+    const sel = e.target.closest("select[data-mode]");
+    if (!sel) return;
+    sel.disabled = true;
+    const j = await tryApi("/api/emg/mode", { slot: +sel.dataset.mode, mode: +sel.value });
+    if (j) toast(`Sensor ${sel.dataset.mode}: mode ${sel.value}`);
+    $("emgList").dataset.sig = "";               // redraw with the rates the utility reports now
+  });
+  $("emgRateMode").addEventListener("change", () => emgCfg({ rate_mode: $("emgRateMode").value }));
   function renderEmg() {
     const m = S.emg;
     if (!m) return;
@@ -619,9 +658,16 @@
     for (const [id, k] of [["emgSaveAux", "save_aux"], ["emgSaveTiming", "save_timing"]])
       if (document.activeElement !== $(id)) $(id).checked = cfg[k] !== false;
     for (const id of ["emgFile", "emgColumns", "emgSaveAux", "emgSaveTiming"]) $(id).disabled = lock;
+    if (document.activeElement !== $("emgTcuAuto")) $("emgTcuAuto").checked = cfg.tcu_auto !== false;
+    if (document.activeElement !== $("emgTcuPath")) $("emgTcuPath").value = cfg.tcu_path || "";
+    $("emgTcuAuto").disabled = $("emgTcuPath").disabled = lock;
+    if (document.activeElement !== $("emgRateMode")) $("emgRateMode").value = cfg.rate_mode || "fixed";
+    $("emgRateMode").disabled = lock || m.running;
+    $("emgTcuMissing").hidden = m.tcu_found !== false || cfg.tcu_auto === false || !/^(127\.0\.0\.1|localhost|::1)$/i.test(cfg.host || "127.0.0.1");
     emgPreview();
     $("btnEmgConnect").disabled = lock || m.busy;
     if (!m.busy) setTxt("btnEmgConnect", m.connected ? "Reconnect" : "Connect");
+    else setTxt("btnEmgConnect", m.busy_text ? "Starting TCU…" : "Connecting…");
     $("btnEmgDisconnect").disabled = lock || !m.connected;
     const live = m.live || {}, r = m.rates || {};
     const rate = (v, nom) => v == null ? (nom ? `${nom} Hz` : "—") : `${v.toFixed(0)} / ${nom || "?"} Hz`;
@@ -632,7 +678,7 @@
     set("emgVer", m.connected ? (m.version || "?") : "—", "ellip");
     $("emgHint").textContent = m.connected ? `Trigno SDK · ${cfg.host}` : "Trigno SDK";
     const names = cfg.names || {}, act = (m.sensors || []).filter((s) => s.paired);
-    const sig = JSON.stringify([m.connected, act.map((s) => [s.slot, s.active, s.type, s.mode])]);
+    const sig = JSON.stringify([m.connected, act.map((s) => [s.slot, s.active, s.type, s.mode, s.channels])]);
     const box = $("emgList");
     if (box.dataset.sig !== sig || !box.contains(document.activeElement)) {
       if (box.dataset.sig !== sig) {
@@ -641,14 +687,14 @@
           : !act.length ? `<div class="camrow warn"><i></i><span>No sensor paired: pair them in the Trigno Control Utility, then Reconnect</span></div>`
           : act.map((s) => `<div class="camrow ${s.active ? "ok" : "warn"}" title="type ${esc(s.type || "?")} · ${esc(s.mode || "")} · EMG ch ${esc(s.emg_channels || "?")} · AUX ch ${esc(s.aux_channels || "?")}">` +
               `<i></i><b>Slot ${s.slot}</b><input class="emgname" data-slot="${s.slot}" maxlength="16" placeholder="S${s.slot}" aria-label="Name of sensor ${s.slot}" value="${esc(names[s.slot] || "")}">` +
-              `<span>${s.active ? "active" : "not active"}</span></div>`).join("");
+              `<span>${s.active ? "active" : "not active"}</span>${emgModeSel(s, m.avanti_modes || [])}${s.type === "O" ? `<label class="switch emgimu" title="Off: EMG only (mode 40, 2148 Hz, no accelerometer / gyroscope channels). On: the sensor's last IMU mode again"><input type="checkbox" data-imu="${s.slot}"${+s.aux_channels > 0 ? " checked" : ""}><span></span> IMU</label>` : ""}<span class="emgrates mono">${esc(emgRates(s))}</span></div>`).join("");
       }
-      for (const x of box.querySelectorAll("input[data-slot]")) x.disabled = lock;
+      for (const x of box.querySelectorAll("input[data-slot], select[data-mode], input[data-imu]")) x.disabled = lock || m.running || m.busy;
     }
     // status tile
     const nAct = act.filter((s) => s.active).length;
     if (!cfg.enabled) tile("stEmg", "", "Off", "trials without EMG");
-    else if (m.busy) tile("stEmg", "warn", "Connecting…", "Trigno SDK");
+    else if (m.busy) tile("stEmg", "warn", m.busy_text ? "Starting utility…" : "Connecting…", "Trigno SDK");
     else if (!m.connected) tile("stEmg", m.error ? "bad" : "warn", "Not connected", m.error ? "SDK not found: Settings → Delsys EMG" : "Settings → Delsys EMG → Connect");
     else if (!nAct) tile("stEmg", "bad", "No sensors", "pair in Trigno Control Utility");
     else if (m.streaming) tile("stEmg", "ok live", "REC", `${nAct} sensors · ${live.emg_hz != null ? live.emg_hz.toFixed(0) : "…"} Hz`);
@@ -946,6 +992,122 @@
     g.textAlign = "left";
     g.fillText(`±${m}${PLOT === "acc" ? " m/s²" : PLOT === "gyr" ? " °/s" : "°"} · ${WIN} s`, 4 * k, 12 * k);
   }
+  // ---------------- EMG live view (Trigno SDK stream: 5 ms bins of min / max / sum of squares per sensor) ----------------
+  const EMG = { key: "", slots: [], labels: [], binS: 0.005, bins: [], rows: [] };
+  let EMGVIEW = LS.get("emgView", "raw"), EMGSCALE = +LS.get("emgScale", 0);
+  for (const [seg, attr, get, set] of [["emgViewSeg", "v", () => EMGVIEW, (v) => { EMGVIEW = v; LS.set("emgView", v); }],
+                                        ["emgScaleSeg", "s", () => String(EMGSCALE), (v) => { EMGSCALE = +v; LS.set("emgScale", +v); }]]) {
+    for (const b of $(seg).querySelectorAll("button")) {
+      b.classList.toggle("on", b.dataset[attr] === get());
+      b.onclick = () => { set(b.dataset[attr]); for (const x of $(seg).querySelectorAll("button")) x.classList.toggle("on", x === b); };
+    }
+  }
+  $("btnEmgLive").onclick = async () => {
+    const on = !(S && S.emg && S.emg.monitor);
+    $("btnEmgLive").disabled = true;
+    if (on) toast("Starting the Trigno stream (takes ~3 s)…");
+    await tryApi("/api/emg/live", { on });
+  };
+  function emgSetup(meta) {                        // rebuild the rows when the streamed sensors change
+    const key = JSON.stringify([meta.slots, meta.labels]);
+    if (key === EMG.key) return;
+    EMG.key = key; EMG.slots = meta.slots; EMG.labels = meta.labels; EMG.binS = meta.bin_s || 0.005; EMG.bins = [];
+    const box = $("emgTraces");
+    box.innerHTML = meta.slots.map((s, i) => `<div class="emgrow"><div class="emglab"><b>${esc(meta.labels[i])}</b><span class="mono" data-v></span></div><canvas class="emgplot"></canvas></div>`).join("");
+    EMG.rows = [...box.querySelectorAll(".emgrow")].map((el) => ({ el, c: el.querySelector("canvas"), v: el.querySelector("[data-v]") }));
+    sizeEmg();
+  }
+  function sizeEmg() {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    for (const r of EMG.rows) {
+      const w = r.c.clientWidth, h = r.c.clientHeight;
+      if (w && h && (r.c.width !== Math.round(w * dpr) || r.c.height !== Math.round(h * dpr))) { r.c.width = Math.round(w * dpr); r.c.height = Math.round(h * dpr); }
+    }
+  }
+  window.addEventListener("resize", sizeEmg);
+  function onEmg(bins) {
+    if (!EMG.slots.length) return;
+    const last = EMG.bins.length ? EMG.bins[EMG.bins.length - 1][0] : -1;
+    for (const b of bins) {
+      if (b[0] <= last && b[0] > last - 10) continue;        // already have it
+      if (b[0] < last) EMG.bins = [];                         // a new stream started: seq began again
+      EMG.bins.push(b);
+    }
+    if (EMG.bins.length > 6400) EMG.bins.splice(0, EMG.bins.length - 6400);
+  }
+  function renderEmgView() {
+    const m = S && S.emg, meta = m && m.live_meta;
+    if (!m) return;
+    const conn = m.connected, run = meta && meta.running;
+    $("foldEmg").hidden = !m.cfg.enabled && !run;      // EMG off in Settings: no EMG section
+    if (run && meta.slots.length) emgSetup(meta);
+    const btn = $("btnEmgLive");
+    btn.disabled = !conn || m.busy || st2busy();
+    btn.classList.toggle("on", !!m.monitor);
+    btn.lastChild.textContent = m.monitor ? "Live view on" : "Live view";
+    const ns = run ? meta.slots.length : 0;
+    const sum = !conn ? "not connected" : run && !ns ? "no active sensor"
+      : run ? `${ns} sensor${ns === 1 ? "" : "s"} · ${m.streaming ? "recording" : "live"}` : "not streaming";
+    setTxt("sumEmg", sum);
+    if (!run || !ns) {
+      const msg = !conn ? "Connect the Trigno base: Settings → Delsys EMG → Connect."
+        : run ? "No active sensor: switch the sensors on (Trigno Control Utility), then press Live view again."
+        : "Press Live view to watch the EMG, or start a trial with Record EMG on.";
+      if ($("emgTraces").dataset.msg !== msg || EMG.rows.length) {
+        $("emgTraces").innerHTML = `<div class="empty">${esc(msg)}</div>`; $("emgTraces").dataset.msg = msg;
+        EMG.rows = []; EMG.key = "";
+      }
+    } else $("emgTraces").dataset.msg = "";
+  }
+  function st2busy() { return S && (S.state === "starting" || S.state === "stopping"); }
+  function drawEmg() {
+    const B = EMG.bins; if (!B.length) { for (const r of EMG.rows) r.c.getContext("2d").clearRect(0, 0, r.c.width, r.c.height); return; }
+    const n = Math.round(WIN / EMG.binS), s1 = B[B.length - 1][0], s0 = s1 - n;
+    let i0 = B.length - 1; while (i0 > 0 && B[i0 - 1][0] > s0) i0--;
+    const per = 10;                                    // RMS: 10 bins = 50 ms at 2000 Hz
+    EMG.rows.forEach((r, j) => {
+      const c = r.c, g = c.getContext("2d"), w = c.width, h = c.height, k = w / (c.clientWidth || w);
+      g.clearRect(0, 0, w, h);
+      g.strokeStyle = css("--border"); g.lineWidth = 1; g.beginPath();
+      const y0 = EMGVIEW === "rms" ? h - 2 : h / 2; g.moveTo(0, y0); g.lineTo(w, y0); g.stroke();
+      // per pixel column: min / max (raw) or the RMS of the bins in it (moving 50 ms)
+      const cols = new Map();
+      let peak = 0, sq = 0, cnt = 0;
+      const rmsq = [];
+      for (let i = i0; i < B.length; i++) {
+        const d = B[i][1][j]; if (!d || !isFinite(d[0])) continue;
+        const x = Math.floor((B[i][0] - s0) / n * w);
+        const mn = d[0] * 1000, mx = d[1] * 1000;              // V -> mV
+        rmsq.push(d[2]); if (rmsq.length > per) rmsq.shift();
+        const rms = Math.sqrt(rmsq.reduce((a, b) => a + b, 0) / (rmsq.length * 10)) * 1000;
+        const o = cols.get(x) || [Infinity, -Infinity, 0];
+        o[0] = Math.min(o[0], mn); o[1] = Math.max(o[1], mx); o[2] = Math.max(o[2], rms); cols.set(x, o);
+        peak = Math.max(peak, Math.abs(mn), Math.abs(mx)); sq += d[2]; cnt += 10;
+      }
+      const rmsAll = cnt ? Math.sqrt(sq / cnt) * 1000 : 0;
+      let lim = EMGSCALE || (EMGVIEW === "rms" ? Math.max(...[...cols.values()].map((o) => o[2]), 0.01) : Math.max(peak, 0.01));
+      if (!EMGSCALE) { const nice = [0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10]; lim = nice.find((x) => x >= lim) || lim; }
+      g.strokeStyle = css(EMGVIEW === "rms" ? "--accent" : "--roll"); g.lineWidth = Math.max(1, 1 * k); g.beginPath();
+      if (EMGVIEW === "rms") {
+        let first = true;
+        for (const [x, o] of [...cols.entries()].sort((a, b) => a[0] - b[0])) {
+          const y = h - 2 - Math.min(1, o[2] / lim) * (h - 4);
+          if (first) { g.moveTo(x, y); first = false; } else g.lineTo(x, y);
+        }
+      } else {
+        for (const [x, o] of cols) {
+          const ya = h / 2 - Math.max(-1, Math.min(1, o[1] / lim)) * (h / 2 - 2), yb = h / 2 - Math.max(-1, Math.min(1, o[0] / lim)) * (h / 2 - 2);
+          g.moveTo(x + 0.5, ya); g.lineTo(x + 0.5, Math.max(yb, ya + 1));
+        }
+      }
+      g.stroke();
+      g.fillStyle = css("--text-3"); g.font = `${10 * k}px ui-monospace, Consolas, monospace`; g.textAlign = "left";
+      g.fillText(`${EMGVIEW === "rms" ? "0–" : "±"}${lim} mV · ${WIN} s`, 4 * k, 12 * k);
+      const t = `RMS ${rmsAll < 1 ? (rmsAll * 1000).toFixed(0) + " µV" : rmsAll.toFixed(2) + " mV"}`;
+      if (r.v.textContent !== t) r.v.textContent = t;
+    });
+  }
+
   let frameNo = 0;
   function render() {
     frameNo++;
@@ -970,6 +1132,8 @@
         }
       }
     }
+    const emgShown = $("foldEmg").classList.contains("open") && $("foldEmg").closest(".view.on");
+    if (emgShown && frameNo % 2 === 1 && EMG.rows.length) { sizeEmg(); drawEmg(); }
     requestAnimationFrame(render);
   }
   requestAnimationFrame(render);
@@ -1474,6 +1638,7 @@
         if (S.dump && Date.now() - lastListT > 1500) { lastListT = Date.now(); renderFiles(); }
       }
       if (m.f && m.f.length) onRows(m.f);
+      if (m.e && m.e.length) onEmg(m.e);
       if (m.log) addLog(m.log);
     };
     es.onerror = () => { $("connDot").className = "dot"; $("connText").textContent = "Server offline (start.bat)"; };

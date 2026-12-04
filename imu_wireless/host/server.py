@@ -579,6 +579,16 @@ class App:
         if res.get("error"):
             rec.event(f"emg_{what}_error", str(res["error"]), after_close=True)
 
+    def emg_autoconnect(self):
+        """Record EMG is on: connect in the background (starts the Trigno Control Utility when needed)."""
+        def run():
+            try:
+                self.emg.connect(if_needed=True)
+            except RuntimeError as e:
+                self.log("warn", f"EMG: {e}", "emg")
+        if not self.emg.connected and not self.emg.busy:
+            threading.Thread(target=run, daemon=True, name="emg-autoconnect").start()
+
     def _emg_abort(self, rec):
         """The IMU recording did not start: stop the EMG again (its files stay in the trial folder until removed)."""
         if getattr(rec, "emg", None):
@@ -1165,18 +1175,22 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
         fcur = max(0, APP.fseq - 1200)     # start with the last ~10 s
         lcur = max(0, APP.lseq - 200)
+        ecur = max(0, APP.emg.lv_seq - 2000)             # EMG live view: the last ~10 s of bins
         last_status = 0.0
         while True:
             fcur, rows = APP.frames_since(fcur)
             lcur, logs = APP.log_since(lcur)
+            ecur, bins = APP.emg.live_since(ecur)
             msg = {"f": rows}
             if logs:
                 msg["log"] = logs
+            if bins:
+                msg["e"] = bins
             now = time.time()
             if now - last_status > 0.25:
                 msg["s"] = APP.status()
                 last_status = now
-            if rows or logs or "s" in msg:
+            if rows or logs or bins or "s" in msg:
                 data = json.dumps(msg, separators=(",", ":"), default=float)
                 self.wfile.write(f"data: {data}\n\n".encode())
                 self.wfile.flush()
@@ -1217,21 +1231,51 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/emg":                     # Settings drawer: Record EMG / Require / SDK host / sensor names
                 if APP.state in ("recording", "starting", "stopping"):
                     raise RuntimeError("stop the recording first")
+                was = APP.emg.cfg.get("enabled")
                 c = APP.emg.set_cfg(b)
                 if not getattr(APP, "sim_delsys", False):
                     save_settings({"delsys": c})
+                if c.get("enabled") and not was:
+                    APP.emg_autoconnect()
+                if "rate_mode" in b and APP.emg.connected and not APP.emg.streaming:
+                    APP.emg.busy = True
+                    try:                                    # BACKWARDS COMPATIBILITY ON / OFF now, rates read back
+                        APP.emg.pausing_live(APP.emg.read_setup)
+                    finally:
+                        APP.emg.busy = False
+                    APP.log("ok", f"EMG rate: {APP.emg.rates.get('emg_hz')} Hz EMG, {APP.emg.rates.get('aux_hz')} Hz AUX "
+                            f"({'fixed, resampled' if c['rate_mode'] == 'fixed' else 'native'})", "emg")
                 return self._json({"ok": True, "cfg": c})
+            if path == "/api/emg/mode":                # Settings drawer: a sensor's mode (SENSOR n SETMODE m)
+                if APP.state in ("recording", "starting", "stopping"):
+                    raise RuntimeError("stop the recording first")
+                APP.emg.busy = True
+                try:
+                    snap = APP.emg.pausing_live(lambda: APP.emg.set_imu(b.get("slot"), bool(b.get("imu"))) if "imu" in b
+                                                else APP.emg.set_mode(b.get("slot"), b.get("mode")))
+                    snap = APP.emg.snapshot()
+                finally:
+                    APP.emg.busy = False
+                if not getattr(APP, "sim_delsys", False):
+                    save_settings({"delsys": APP.emg.cfg})
+                return self._json({"ok": True, "emg": snap})
+            if path == "/api/emg/live":                # live view between trials: keep the base streaming
+                if APP.state in ("starting", "stopping"):
+                    raise RuntimeError("wait for the recording to start / stop")
+                APP.emg.busy = True
+                try:
+                    return self._json({"ok": True, "live": APP.emg.preview(bool(b.get("on")))})
+                finally:
+                    APP.emg.busy = False
             if path == "/api/emg/action":              # "connect" (also re-reads the sensors) / "disconnect"
                 if APP.state in ("recording", "starting", "stopping"):
                     raise RuntimeError("stop the recording first")
                 act = str(b.get("action", ""))
                 if act == "connect":
-                    APP.emg.busy = True
-                    try:
-                        return self._json({"ok": True, "emg": APP.emg.connect()})
-                    finally:
-                        APP.emg.busy = False
+                    return self._json({"ok": True, "emg": APP.emg.connect()})
                 if act == "disconnect":
+                    if APP.emg.running:
+                        APP.emg.preview(False)
                     APP.emg.disconnect()
                     return self._json({"ok": True})
                 raise ValueError("unknown action")
@@ -1367,6 +1411,8 @@ def main():
             APP.emg.connect()
         except RuntimeError as e:
             print(e)
+    elif APP.emg.cfg.get("enabled"):                 # Record EMG on: connect (and start the TCU) with the GUI
+        APP.emg_autoconnect()
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     srv.daemon_threads = True
     print(f"IMU Wireless {APP_VERSION}: {url}  (data: {APP.data_dir})")
