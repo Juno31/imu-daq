@@ -13,7 +13,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
-import { SENSOR_SEGS, SENSOR_NODES, UP, LO, useBrace, jointsFromSensors } from "/static/spinemodel.js";
+import { SENSOR_SEGS, SENSOR_NODES, NODE_OF, UP, LO, useBrace, jointsFromSensors, makeTrails, trailLegend } from "/static/spinemodel.js";
 
 const $ = (id) => document.getElementById(id);
 const D = 180 / Math.PI;
@@ -381,7 +381,7 @@ async function initThree() {
   const sensorMat = new THREE.MeshStandardMaterial({ color: 0xea7a1a, roughness: 0.4, emissive: 0x3a1a00 });
 
   // node hierarchy: each node sits at its pivot; meshes are offset by -pivot so they stay in place
-  const nodes = [], ribs = [], piv = model.pivots;
+  const nodes = [], ribs = [], boxes = {}, piv = model.pivots;
   let parent = scene, prev = [0, 0, 0];
   const root = new THREE.Group(); root.position.y = 0; scene.add(root); parent = root;
   for (const name of ORDER) {
@@ -408,12 +408,12 @@ async function initThree() {
       const s = new THREE.Mesh(new THREE.BoxGeometry(0.5, 2.0, 2.6), sensorMat);
       s.position.set(a.getX(best) - 0.45, a.getY(best), a.getZ(best));
       nodes[i].holder.add(s);
+      boxes[m.segment] = s;
     }
   }
-  const trailN = 400, trailPos = new Float32Array(trailN * 3);
-  const trailGeo = new THREE.BufferGeometry(); trailGeo.setAttribute("position", new THREE.BufferAttribute(trailPos, 3));
-  const trail = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({ color: 0xea7a1a })); trail.frustumCulled = false; scene.add(trail);
-  three = { renderer, scene, camera, controls, nodes, ribs, trail, trailPos, trailN, trailCount: 0, host, root, view: "iso" };
+  // one path trail per sensor (its box on the spinous process), colours named by the legend in the view
+  const trails = makeTrails(scene, (sgm) => boxes[NODE_OF[sgm] || sgm], 400);
+  three = { renderer, scene, camera, controls, nodes, ribs, trails, legend: trailLegend(host), host, root, view: "iso" };
   three.view = load("spineView") || "iso";
   applyScale();
   new ResizeObserver(resize).observe(host); resize();
@@ -448,14 +448,9 @@ function updateModel() {
   const J = jointsFromSensors(segQ, LUMBAR_SHARE);   // joint rotation of each segment w.r.t. the one below
   three.nodes.forEach((nd, i) => nd.node.quaternion.copy(toOs(J[i])));
   for (const r of three.ribs) r.visible = $("showRibs").checked;
-  const t = three; t.trail.visible = $("showTrail").checked;
-  if (t.trail.visible && qUp) {
-    const n7 = t.nodes[idx[UP]].node; n7.updateWorldMatrix(true, false);
-    wp.set(-6, 3, 0).applyMatrix4(n7.matrixWorld);
-    t.trailPos.copyWithin(0, 3); t.trailPos.set([wp.x, wp.y, wp.z], (t.trailN - 1) * 3);
-    if (t.trailCount < t.trailN) { for (let k = 0; k < t.trailN - 1; k++) t.trailPos.set([wp.x, wp.y, wp.z], k * 3); t.trailCount = t.trailN; }
-    t.trail.geometry.attributes.position.needsUpdate = true;
-  } else t.trailCount = 0;
+  const t = three, trailsOn = $("showTrail").checked && !!qUp;
+  if (trailsOn) t.trails.push(); else t.trails.clear();
+  t.legend(trailsOn);
   angleBox($("angRel"), qUp && qLo ? eulerXYZ(qmul(qconj(qLo), qUp)) : null);
   angleBox($("angT11"), qLo ? eulerXYZ(qLo) : null);
   angleBox($("angT6"), qUp ? eulerXYZ(qUp) : null);
