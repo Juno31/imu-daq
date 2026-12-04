@@ -4,14 +4,17 @@
 // page (/#route), 6 is its own page. The six-face sensor calibration view (#sensorcal) is hidden from the workflow
 // (2026-12-04: its result is not applied to recordings yet; host/sensor_correction.py is a command-line tool). Each page writes what is done into
 // localStorage "imuwl.flow"; every page shows it.
+// Geometry rule (2026-12-04, user: "Top nav layout shouldn't shift when changing steps"): a step chip's width
+// depends only on the window width, never on which step is current or done (same weight, padding, badge and
+// label in every state; ui.css "step strip geometry").
 (function () {
   const STEPS = [
-    { key: "connect", n: 1, label: "Connect & check", href: "/#connect" },
-    { key: "session", n: 2, label: "Session & participant", href: "/#session" },
-    { key: "cal", n: 3, label: "Calibration", href: "/#cal", subs: [["cal-jig", "a", "Jig alignment"], ["cal-still", "b", "Still hold"], ["cal-bend", "c", "Forward bend"]] },
-    { key: "record", n: 4, label: "Task recording", href: "/#record" },
-    { key: "mvc", n: 5, label: "MVC / RVC", href: "/#mvc" },
-    { key: "review", n: 6, label: "Data review", href: "/review" },
+    { key: "connect", n: 1, label: "Connect & check", short: "Connect", href: "/#connect" },
+    { key: "session", n: 2, label: "Session & participant", short: "Session", href: "/#session" },
+    { key: "cal", n: 3, label: "Calibration", short: "Calib.", href: "/#cal", subs: [["cal-jig", "a", "Jig alignment"], ["cal-still", "b", "Still hold"], ["cal-bend", "c", "Forward bend"]] },
+    { key: "record", n: 4, label: "Task recording", short: "Tasks", href: "/#record" },
+    { key: "mvc", n: 5, label: "MVC / RVC", short: "MVC", href: "/#mvc" },
+    { key: "review", n: 6, label: "Data review", short: "Review", href: "/review" },
   ];
   const read = () => { try { return JSON.parse(localStorage.getItem("imuwl.flow") || "{}") || {}; } catch { return {}; } };
 
@@ -29,8 +32,10 @@
       const s = stepState(st, done);
       const cls = ["fstep", s.done ? "done" : "", st.key === curStep ? "cur" : ""].join(" ").trim();
       return `<a class="${cls}" href="${st.href}" data-key="${st.key}" title="${st.label}${s.part ? " · " + s.part + " done" : ""}">` +
-        `<span class="fn">${s.done ? '<i class="ic ic-check" aria-hidden="true"></i>' : st.n}</span><span class="fl">${st.label}</span>` +
-        (s.part && !s.done ? `<span class="fp">${s.part}</span>` : "") + `</a>`;
+        `<span class="fn">${s.done ? '<i class="ic ic-check" aria-hidden="true"></i>' : st.n}</span>` +
+        `<span class="fl"><span class="fll">${st.label}</span><span class="fls">${st.short}</span></span>` +
+        // a step with sub-steps always keeps its "n/m" slot (hidden once done), so finishing it doesn't resize the strip
+        (s.part ? `<span class="fp${s.done ? " gone" : ""}">${s.part}</span>` : "") + `</a>`;
     }).join('<i class="fsep" aria-hidden="true">›</i>');
   }
   function renderSubs(el, current) {
