@@ -114,6 +114,7 @@
   }
   for (const t of document.querySelectorAll(".stile[data-go]")) t.onclick = () => {
     const g = t.dataset.go;
+    if (g === "drawerEmg") { openDrawer(true); setTimeout(() => $("emgCard").scrollIntoView({ behavior: "smooth", block: "start" }), 150); return; }
     if (g === "drawerGopro") { openDrawer(true); setTimeout(() => $("goproCard").scrollIntoView({ behavior: "smooth", block: "start" }), 150); return; }
     if (VIEWS.includes(g)) location.hash = g;
     else { const el = $(g); if (el) { el.classList.add("open"); el.scrollIntoView({ behavior: "smooth", block: "start" }); } }
@@ -522,6 +523,7 @@
     }
     renderLinkTables();
     renderGopro();
+    renderEmg();
     renderImuCard();
     renderReset();
     renderTransport();
@@ -562,6 +564,95 @@
     set("imuOk", conn && S.pods.length ? `${okN} / ${S.pods.length}` : "—", !conn || !S.pods.length ? "" : okN === S.pods.length ? "good" : "bad");
     $("btnImuRestart").disabled = !conn || !!S.rec;
     $("imuHint").textContent = conn ? (S.port || "") : "no board";
+  }
+  // ---------------- Delsys EMG (Trigno SDK, delsys.py) ----------------
+  const emgCfg = (extra) => tryApi("/api/emg", Object.assign({ enabled: $("emgEnabled").checked, require: $("emgRequire").checked }, extra || {}));
+  for (const id of ["emgEnabled", "emgRequire"]) $(id).addEventListener("change", () => emgCfg());
+  $("emgHost").addEventListener("change", () => emgCfg({ host: $("emgHost").value.trim() || "127.0.0.1" }));
+  $("btnEmgConnect").onclick = async () => {
+    setTxt("btnEmgConnect", "Connecting…"); $("btnEmgConnect").disabled = true;
+    const j = await tryApi("/api/emg/action", { action: "connect" });
+    if (j) toast("Connected to the Trigno SDK");
+  };
+  $("btnEmgDisconnect").onclick = () => tryApi("/api/emg/action", { action: "disconnect" });
+  $("emgFile").addEventListener("change", async () => {
+    const j = await emgCfg({ file_name: $("emgFile").value.trim() || "emg" });
+    if (!j) $("emgFile").value = (S.emg && S.emg.cfg.file_name) || "emg";   // refused: back to the saved pattern
+  });
+  $("emgFile").addEventListener("input", () => emgPreview());
+  $("emgColumns").addEventListener("change", () => emgCfg({ columns: $("emgColumns").value }));
+  for (const id of ["emgSaveAux", "emgSaveTiming"])
+    $(id).addEventListener("change", () => emgCfg({ save_aux: $("emgSaveAux").checked, save_timing: $("emgSaveTiming").checked }));
+  function emgPreview() {                          // the next trial's EMG file names, from the "saved to" path
+    const pat = $("emgFile").value.trim() || "emg";
+    const m = ($("takePath").textContent || "").match(/([^/\\]+)[/\\]([^/\\]+)[/\\]([^/\\]+)[/\\]?\s*$/);
+    const trial = m ? m[3] : "sub01_task_trial01", tm = trial.match(/^(.*?)_(.*)_trial(\d+)$/);
+    const f = { trial, subject: tm ? tm[1] : "sub01", task: tm ? tm[2] : "task", date: m ? m[1] : "", trialno: tm ? tm[3].padStart(2, "0") : "01" };
+    let base = pat, bad = false;
+    base = pat.replace(/\{(\w+)\}/g, (x, k) => (k in f ? f[k] : (bad = true, x)));
+    bad = bad || /[{}]/.test(base) || !/^[A-Za-z0-9_.-]+$/.test(base);
+    const aux = $("emgSaveAux").checked, tim = $("emgSaveTiming").checked;
+    const t = bad ? "Not usable: fields {trial} {subject} {task} {date} {trialno}; letters, digits, _ - . only"
+      : `Next trial: ${base}.csv${aux ? ` · ${base}_aux.csv` : ""}${tim ? ` · ${base}_timing.csv` : ""} · emg.json`;
+    setTxt("emgFilePreview", t);
+    $("emgFilePreview").className = "cap mono" + (bad ? " warn" : "");
+  }
+  $("emgList").addEventListener("change", (e) => {
+    const inp = e.target.closest("input[data-slot]");
+    if (!inp) return;
+    const names = {};
+    for (const x of $("emgList").querySelectorAll("input[data-slot]")) if (x.value.trim()) names[x.dataset.slot] = x.value.trim();
+    emgCfg({ names });
+  });
+  function renderEmg() {
+    const m = S.emg;
+    if (!m) return;
+    const cfg = m.cfg || {}, st = S.state, lock = !!S.rec || st === "starting" || st === "stopping";
+    for (const [id, k] of [["emgEnabled", "enabled"], ["emgRequire", "require"]]) {
+      if (document.activeElement !== $(id)) $(id).checked = !!cfg[k];
+      $(id).disabled = lock;
+    }
+    if (document.activeElement !== $("emgHost")) $("emgHost").value = cfg.host || "";
+    $("emgHost").disabled = lock;
+    if (document.activeElement !== $("emgFile")) $("emgFile").value = cfg.file_name || "emg";
+    if (document.activeElement !== $("emgColumns")) $("emgColumns").value = cfg.columns || "active";
+    for (const [id, k] of [["emgSaveAux", "save_aux"], ["emgSaveTiming", "save_timing"]])
+      if (document.activeElement !== $(id)) $(id).checked = cfg[k] !== false;
+    for (const id of ["emgFile", "emgColumns", "emgSaveAux", "emgSaveTiming"]) $(id).disabled = lock;
+    emgPreview();
+    $("btnEmgConnect").disabled = lock || m.busy;
+    if (!m.busy) setTxt("btnEmgConnect", m.connected ? "Reconnect" : "Connect");
+    $("btnEmgDisconnect").disabled = lock || !m.connected;
+    const live = m.live || {}, r = m.rates || {};
+    const rate = (v, nom) => v == null ? (nom ? `${nom} Hz` : "—") : `${v.toFixed(0)} / ${nom || "?"} Hz`;
+    const set = (id, t, cls) => { const el = $(id); if (el.textContent !== t) el.textContent = t; el.className = cls || ""; };
+    set("emgRateEmg", m.connected ? rate(m.streaming ? live.emg_hz : null, r.emg_hz) : "—");
+    set("emgRateAux", m.connected ? rate(m.streaming ? live.aux_hz : null, r.aux_hz) : "—");
+    set("emgBase", m.connected ? [m.base.serial, m.base.firmware].filter(Boolean).join(" · ") : "—", "ellip");
+    set("emgVer", m.connected ? (m.version || "?") : "—", "ellip");
+    $("emgHint").textContent = m.connected ? `Trigno SDK · ${cfg.host}` : "Trigno SDK";
+    const names = cfg.names || {}, act = (m.sensors || []).filter((s) => s.paired);
+    const sig = JSON.stringify([m.connected, act.map((s) => [s.slot, s.active, s.type, s.mode])]);
+    const box = $("emgList");
+    if (box.dataset.sig !== sig || !box.contains(document.activeElement)) {
+      if (box.dataset.sig !== sig) {
+        box.dataset.sig = sig;
+        box.innerHTML = !m.connected ? `<div class="camrow ${m.error ? "bad" : ""}"><i></i><span>${esc(m.error || "Not connected: start the Trigno Control Utility, then Connect")}</span></div>`
+          : !act.length ? `<div class="camrow warn"><i></i><span>No sensor paired: pair them in the Trigno Control Utility, then Reconnect</span></div>`
+          : act.map((s) => `<div class="camrow ${s.active ? "ok" : "warn"}" title="type ${esc(s.type || "?")} · ${esc(s.mode || "")} · EMG ch ${esc(s.emg_channels || "?")} · AUX ch ${esc(s.aux_channels || "?")}">` +
+              `<i></i><b>Slot ${s.slot}</b><input class="emgname" data-slot="${s.slot}" maxlength="16" placeholder="S${s.slot}" aria-label="Name of sensor ${s.slot}" value="${esc(names[s.slot] || "")}">` +
+              `<span>${s.active ? "active" : "not active"}</span></div>`).join("");
+      }
+      for (const x of box.querySelectorAll("input[data-slot]")) x.disabled = lock;
+    }
+    // status tile
+    const nAct = act.filter((s) => s.active).length;
+    if (!cfg.enabled) tile("stEmg", "", "Off", "trials without EMG");
+    else if (m.busy) tile("stEmg", "warn", "Connecting…", "Trigno SDK");
+    else if (!m.connected) tile("stEmg", m.error ? "bad" : "warn", "Not connected", m.error ? "SDK not found: Settings → Delsys EMG" : "Settings → Delsys EMG → Connect");
+    else if (!nAct) tile("stEmg", "bad", "No sensors", "pair in Trigno Control Utility");
+    else if (m.streaming) tile("stEmg", "ok live", "REC", `${nAct} sensors · ${live.emg_hz != null ? live.emg_hz.toFixed(0) : "…"} Hz`);
+    else tile("stEmg", "ok", "Ready", `${nAct} sensors · ${r.emg_hz || "?"} Hz`);
   }
   $("btnGpRead").onclick = () => tryApi("/api/gopro/action", { action: "settings" });
   $("btnGpApply").onclick = async () => {
