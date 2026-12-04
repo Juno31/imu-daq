@@ -148,7 +148,11 @@ async function openRec(rel) {
   if (!j.ok) { toast("Cannot open: " + (j.error || "unknown error"), true); $("rvTitle").textContent = rel; return; }
   D = j; anyway = false;
   // spine_cal.json's q0 / B are in the jig-aligned frame (3a): put the recorded quaternions in it too
-  if (D.imu && D.cal && D.cal.align) for (const [n, p] of Object.entries(D.imu.pods)) if (p.q) p.q = p.q.map((q) => alignQ(D.cal.align, n, q));
+  // an IMU that restarted during this trial and was re-zeroed later: its new offset from the restart on (align_after)
+  if (D.imu && D.cal && D.cal.align) for (const [n, p] of Object.entries(D.imu.pods)) if (p.q) {
+    const aa = (D.cal.align_after || {})[n];
+    p.q = p.q.map((q, i) => (aa && D.imu.t[i] >= aa.t ? alignQ({ [n]: aa.align }, n, q) : alignQ(D.cal.align, n, q)));
+  }
   if (D.imu && useBrace(Object.keys(D.imu.pods)) && spine) spine.markSensors();   // 8-IMU brace or 6-IMU set
   LS.set("last", rel);
   history.replaceState(null, "", "/review?rel=" + encodeURIComponent(rel));
@@ -190,7 +194,7 @@ function renderInfo() {
   }
   $("rvNotes").textContent = [m.notes ? "Notes: " + m.notes : "", m.aborted ? "This recording was aborted." : ""].filter(Boolean).join(" · ");
   $("rvOpenFolder").onclick = () => fetch("/api/open", { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ dir: (SESS.find((s) => s.rel === m.rel) || {}).dir }) });
+    body: JSON.stringify({ rel: m.rel }) }).then((r) => r.json()).then((j) => { if (!j.ok) toast(j.error || "Could not open the folder", true); });
 }
 
 // ---------------- derived signals ----------------
