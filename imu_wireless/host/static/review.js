@@ -315,8 +315,10 @@ function axisTrack(parent) {
     draw(g, W, H) {
       const s = tickStep(view[1] - view[0], W), dec = s < 0.01 ? 3 : s < 0.1 ? 2 : s < 1 ? 1 : 0;
       g.fillStyle = css("--text-3"); g.font = "10.5px " + css("--mono"); g.textAlign = "center";
+      const mx = (D.events || []).filter((e) => e.type === "marker" && e.t != null).map((e) => ((e.t - view[0]) / (view[1] - view[0])) * W);
       for (let t = Math.ceil(view[0] / s) * s; t <= view[1] + 1e-9; t += s) {
-        const x = ((t - view[0]) / (view[1] - view[0])) * W;
+        const x = ((t - view[0]) / (view[1] - view[0])) * W, cx = Math.min(W - 18, Math.max(18, x));
+        if (mx.some((m) => cx + 18 > m && cx - 18 < m + 40)) continue;          // a marker label sits here
         g.fillText(t.toFixed(dec) + " s", Math.min(W - 18, Math.max(18, x)), 12);
       }
       for (const e of D.events || []) {
@@ -329,39 +331,64 @@ function axisTrack(parent) {
   });
 }
 
+// EMG rows use the design of the live EMG graph in step 5 · MVC / RVC (app.js drawEmg, .emgrow): the same panel, trace
+// colours (raw --roll, RMS --accent), "±x mV" label on a 1-2-5 full scale, µV / mV RMS readout and cue shading.
+const EMG_NICE = [0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10];
+const emgNice = (m) => EMG_NICE.find((x) => x >= m) || +m.toPrecision(2);
+const emgRms = (v) => v < 1 ? `${(v * 1000).toFixed(0)} µV` : `${v.toFixed(2)} mV`;
+function emgPhases(g, W, H) {                 // MVC / RVC reps: "get ready" and the contraction shaded like the live view
+  if (!emgOnly) return;
+  const ev = (D.events || []).filter((e) => e.t != null), X = (t) => ((t - view[0]) / (view[1] - view[0])) * W;
+  const at = (d) => (ev.find((e) => e.detail === d) || {}).t;
+  const end = D.emg.t0 + D.emg.n_samples / D.emg.rate_hz, rd = at("get ready"), go = at("start"), rx = at("stop");
+  const band = (t0, t1, fill) => { const x0 = Math.max(0, X(t0)), x1 = Math.min(W, X(t1)); if (x1 > x0) { g.fillStyle = css(fill); g.fillRect(x0, 0, x1 - x0, H); } };
+  if (rd != null && go != null) band(rd, go, "--warn-soft");
+  if (rd == null && go != null && go - D.emg.t0 < 0.25 && (rx == null || end - rx < 0.25)) return;   // by-hand rep: all of it is the contraction
+  if (go != null) { band(go, rx ?? end, "--bad-soft"); const x = X(go); if (x >= 0 && x <= W) { g.fillStyle = css("--bad"); g.fillRect(x, 0, 1.5, H); } }
+}
+function emgLabel(g, txt) {                   // drawn last, on a plate, so a marker line can't cut through the digits
+  g.font = "10px " + css("--mono"); g.textAlign = "left";
+  const w = g.measureText(txt).width;
+  g.fillStyle = css("--surface-2"); g.globalAlpha = 0.85; g.fillRect(2, 2, w + 6, 13); g.globalAlpha = 1;
+  g.fillStyle = css("--text-3"); g.fillText(txt, 5, 12);
+}
 function emgTrack(parent, ch, gmax) {
-  const max = (k) => emgScale === "same" ? gmax[k] : chanMax(ch, k);
-  return makeTrack(parent, ch.name, `${ch.side ? ch.side + " " : ""}${ch.muscle}`, {
+  const max = (k) => emgNice(emgScale === "same" ? gmax[k] : chanMax(ch, k));
+  return makeTrack(parent, ch.name, `${ch.side ? ch.side + " " : ""}${ch.muscle || ""}`.trim(), {
     cls: "emg",
     draw(g, W, H) {
       const e = D.emg, b = e.bin_s, n = ch.min.length;
       const i0 = Math.max(0, Math.floor((view[0] - e.t0) / b)), i1 = Math.min(n - 1, Math.ceil((view[1] - e.t0) / b));
       const X = (i) => ((e.t0 + (i + 0.5) * b - view[0]) / (view[1] - view[0])) * W;
+      emgPhases(g, W, H);
       timeGrid(g, W, H);
-      g.fillStyle = css("--text-3"); g.font = "10px " + css("--mono");
+      const span = `${+(view[1] - view[0]).toFixed(1)} s`;
+      let label;
       if (emgMode === "norm" && ch.ref_mv) {           // % of the saved MVC / RVC
         const pct = ch.rms.map((v) => (v / ch.ref_mv) * 100);
         let m = 100; for (let i = i0; i <= i1; i++) if (pct[i] > m) m = pct[i];
         const Y = (v) => H - 2 - (v / m) * (H - 4);
-        g.fillText(`${m.toFixed(0)} %${ch.ref_kind || "MVC"}`, 4, 11);
+        label = `0–${m.toFixed(0)} %${ch.ref_kind || "MVC"} · ${span}`;
+        g.strokeStyle = css("--border"); g.lineWidth = 1; g.beginPath(); g.moveTo(0, H - 2); g.lineTo(W, H - 2); g.stroke();
         g.save(); g.strokeStyle = css("--border-strong"); g.setLineDash([3, 3]); g.beginPath(); g.moveTo(0, Y(100)); g.lineTo(W, Y(100)); g.stroke(); g.restore();
-        g.strokeStyle = css("--accent"); g.lineWidth = 1.4; g.beginPath();
+        g.strokeStyle = css("--accent"); g.lineWidth = 1; g.beginPath();
         for (let i = i0; i <= i1; i++) { const x = X(i), y = Y(pct[i]); if (i === i0) g.moveTo(x, y); else g.lineTo(x, y); }
         g.stroke();
       } else if (emgMode === "rms" || emgMode === "norm") {
-        const m = max("rms") || 1, Y = (v) => H - 2 - (v / m) * (H - 4);
-        g.fillText(`${fmtNum(m)} mV`, 4, 11);
-        g.strokeStyle = css("--accent"); g.lineWidth = 1.4; g.beginPath();
+        const m = max("rms"), Y = (v) => H - 2 - Math.min(1, v / m) * (H - 4);
+        label = `0–${m} mV · ${span}`;
+        g.strokeStyle = css("--border"); g.lineWidth = 1; g.beginPath(); g.moveTo(0, H - 2); g.lineTo(W, H - 2); g.stroke();
+        g.strokeStyle = css("--accent"); g.lineWidth = 1; g.beginPath();
         for (let i = i0; i <= i1; i++) { const x = X(i), y = Y(ch.rms[i]); if (i === i0) g.moveTo(x, y); else g.lineTo(x, y); }
         g.stroke();
       } else {
-        const m = max("raw") || 1, Y = (v) => H / 2 - (v / m) * (H / 2 - 2);
-        g.fillText(`±${fmtNum(m)} mV`, 4, 11);
-        g.strokeStyle = css("--border"); g.beginPath(); g.moveTo(0, H / 2); g.lineTo(W, H / 2); g.stroke();
-        g.strokeStyle = css("--text-2"); g.lineWidth = 1; g.beginPath();
+        const m = max("raw"), Y = (v) => H / 2 - Math.max(-1, Math.min(1, v / m)) * (H / 2 - 2);
+        label = `±${m} mV · ${span}`;
+        g.strokeStyle = css("--border"); g.lineWidth = 1; g.beginPath(); g.moveTo(0, H / 2); g.lineTo(W, H / 2); g.stroke();
+        g.strokeStyle = css("--roll"); g.lineWidth = 1; g.beginPath();
         // one vertical stroke per pixel column (min..max of the bins in it)
         let px = -1, lo = 0, hi = 0;
-        const flush = () => { if (px >= 0) { g.moveTo(px + 0.5, Y(hi)); g.lineTo(px + 0.5, Y(lo) + 0.5); } };
+        const flush = () => { if (px >= 0) { const ya = Y(hi); g.moveTo(px + 0.5, ya); g.lineTo(px + 0.5, Math.max(Y(lo), ya + 1)); } };
         for (let i = i0; i <= i1; i++) {
           const x = Math.floor(X(i));
           if (x !== px) { flush(); px = x; lo = ch.min[i]; hi = ch.max[i]; }
@@ -369,11 +396,12 @@ function emgTrack(parent, ch, gmax) {
         }
         flush(); g.stroke();
       }
+      emgLabel(g, label);
     },
     value(tt) {
       const i = Math.max(0, Math.min(ch.rms.length - 1, Math.floor((tt - D.emg.t0) / D.emg.bin_s)));
       if (emgMode === "norm" && ch.ref_mv) return `${((ch.rms[i] / ch.ref_mv) * 100).toFixed(1)} %${ch.ref_kind || "MVC"}`;
-      return `RMS ${ch.rms[i].toFixed(2)} mV` + (emgMode === "norm" ? " · no reference" : "");
+      return `RMS ${emgRms(ch.rms[i])}` + (emgMode === "norm" ? " · no reference" : "");
     },
   });
 }
