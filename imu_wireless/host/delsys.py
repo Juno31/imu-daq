@@ -400,7 +400,7 @@ class Trigno:
         bc = "OFF" if self.cfg.get("rate_mode") == "native" else "ON"
         for c in ("MASTER", "ENDIAN LITTLE", f"BACKWARDS COMPATIBILITY {bc}", "UPSAMPLE ON"):
             r = self.query(c)
-            if r != "OK":
+            if r != "OK" and not (c == "MASTER" and r.upper() == "NEW MASTER"):   # TCU 3.5.9 answers MASTER so
                 self.log("warn", f"Trigno SDK: '{c}' answered '{r}'", "emg")
         for k, m in sorted((self.cfg.get("modes") or {}).items(), key=lambda x: int(x[0])):
             if not self.query(f"SENSOR {k} PAIRED?").upper().startswith("YES"):

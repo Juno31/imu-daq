@@ -529,6 +529,7 @@ class Rates(unittest.TestCase):
         self.assertEqual(len(rows), meta["samples"]["emg"])
         self.assertAlmostEqual(float(rows[100][1]), 100 / fs, places=6)
         self.assertEqual(float(rows[100][2]), 100.0 + 1 / 16)     # pattern: sample index + channel / 16, nothing lost
+        self.assertFalse([t for lvl, t in self.logs if lvl == "warn"], "no warnings (MASTER answers NEW MASTER)")
 
     def test_mode_set_again_on_connect(self):
         self.t.set_mode(2, 4)

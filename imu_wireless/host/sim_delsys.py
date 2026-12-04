@@ -87,7 +87,7 @@ class SimTrigno:
             self.master = conn
         if u == "MASTER":
             self.master = conn
-            return "OK"
+            return "NEW MASTER"                          # as TCU 3.5.9 (2026-12-04)
         if u == "START" and conn is not None and self.master is not conn:
             return "CONNECTION NOT MASTER"
         if u == "START":
