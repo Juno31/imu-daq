@@ -97,12 +97,21 @@
   $("mvRep").oninput = testInfo;
 
   // ---------------- run ----------------
+  const manual = () => !OV || !OV.cfg.params || OV.cfg.params.manual !== 0;
+  let stopping = false;
+  async function stopRep() {                    // manual rep: Stop keeps the recording
+    if (stopping || !(ST && ST.run && ST.run.manual && ST.run.phase === "go")) return;
+    stopping = true;
+    await tryApi("/api/mvc/stop", {});
+    setTimeout(() => { stopping = false; }, 800);
+  }
   async function start() {
-    if (!OV || (ST && ST.run)) return;
+    if (ST && ST.run) return stopRep();          // the same button / Space stops a manual rep
+    if (!OV) return;
     const t = testOf($("mvTest").value);
     if (!t) return;
     const rest = restLeft();
-    if (rest > 1 && !confirm(`Rest time is not over yet (${Math.ceil(rest)} s left). Start anyway?`)) return;
+    if (!manual() && rest > 1 && !confirm(`Rest time is not over yet (${Math.ceil(rest)} s left). Start anyway?`)) return;
     try { AC = AC || new (window.AudioContext || window.webkitAudioContext)(); AC.resume(); } catch { /* no audio */ }
     const w = who();
     $("mvStart").disabled = true;
@@ -123,6 +132,7 @@
     return ST.last.t_end + (ST.last.rest_s || 0) - (Date.now() / 1000 + clockOff);
   }
   const WORDS = { starting: "Starting EMG…", ready: "Get ready", go: "CONTRACT", relax: "Relax", saving: "Saving…" };
+  // manual reps (default): Start rep begins the recording, Stop rep ends it; no automatic ready / hold / relax timing
   let tickN = null;
   function renderRun() {
     const r = ST && ST.run, cue = $("mvCue");
@@ -133,8 +143,13 @@
       word = WORDS[phase] || phase;
       if (phase === "ready" && left != null) word = `Get ready · ${Math.ceil(left)}`;
       if (phase === "go" && left != null) word = `CONTRACT · ${Math.ceil(left)}`;
-      sub = `${r.kind} · ${r.test_name} · rep ${r.rep}/${r.reps}`;
+      if (phase === "go" && r.manual) {             // manual: elapsed time, the protocol's hold as a guide only
+        const el = Math.max(0, r.elapsed_s + (Date.now() / 1000 + clockOff - ST.now));
+        word = `RECORDING · ${el.toFixed(1)} s`;
+      }
+      sub = `${r.kind} · ${r.test_name} · rep ${r.rep}/${r.reps}` + (r.manual && phase === "go" ? ` · press Stop when done (guide: ${r.hold_s} s)` : "");
       frac = dur && left != null ? 1 - left / dur : phase === "saving" ? 1 : 0;
+      if (r.manual && phase === "go") frac = Math.min(1, Math.max(0, r.elapsed_s + (Date.now() / 1000 + clockOff - ST.now)) / (r.hold_s || 5));
       if (phase === "ready" && left != null && left <= 3) {         // countdown ticks
         const n = Math.ceil(left);
         if (n !== tickN && n > 0) { tickN = n; beep(660, 90); }
@@ -169,7 +184,11 @@
     $("mvSub").textContent = sub;
     $("mvBar").style.width = `${Math.round(Math.max(0, Math.min(1, frac)) * 100)}%`;
     const running = !!r;
-    $("mvStart").disabled = running || BUSY || !OV || !tests().length;
+    const canStop = running && r.manual && phase === "go";
+    $("mvStart").disabled = (running && !canStop) || BUSY || !OV || !tests().length;
+    const lab = canStop ? '<i class="ic ic-stop" aria-hidden="true"></i>Stop rep <kbd class="k">Space</kbd>' : '<i class="ic ic-play" aria-hidden="true"></i>Start rep <kbd class="k">Space</kbd>';
+    if ($("mvStart").innerHTML !== lab) $("mvStart").innerHTML = lab;
+    $("mvStart").classList.toggle("stop", canStop);
     $("mvAbort").disabled = !running || phase === "saving";
     $("mvTest").disabled = running; $("mvRep").disabled = running;
     $("mvEdit").disabled = running;
@@ -278,8 +297,7 @@
   const COLS = [["kind", "Kind", "sel"], ["name", "Test", "text"], ["muscles", "Muscles", "text"], ["reps", "Reps", "num"],
     ["hold_s", "Hold s", "num"], ["rest_s", "Rest s", "num"], ["note", "Instructions", "text"]];
   const PARAMS = [["window_s", "MVC window s", "moving-window RMS for the MVC peak (Vera-Garcia et al. 2010: 0.5 s)"],
-    ["pre_s", "Ready s", "relaxed time before the go cue (baseline)"], ["post_s", "Relax s", "recorded after the hold"],
-    ["rvc_trim_s", "RVC trim s", "left out at both ends of the hold for the RVC mean"],
+    ["rvc_trim_s", "RVC trim s", "left out at the start and the end of an RVC recording"],
     ["spread_pct", "Flag spread %", "flag a test whose reps differ by more than this (lab default)"]];
   function renderProto() {
     const rows = EDIT || tests(), ed = !!EDIT;

@@ -60,9 +60,13 @@ DEFAULT_PROTOCOL = [
 ]
 # The first default (before 2026-12-04 16:50 KST): a saved protocol with exactly these keys is replaced by the one above.
 OLD_DEFAULT_KEYS = {"ext", "flex", "bendl", "bendr", "sorensen"}
-DEFAULT_PARAMS = {"window_s": 0.5, "pre_s": 3.0, "post_s": 1.0, "rvc_trim_s": 0.5, "spread_pct": 10.0}
+# manual = 1 (default, user 2026-12-04): an MVC / RVC rep is recorded from Start to Stop, both pressed by the operator
+# (no ready / relax timing); 0 = the cued rep (ready pre_s -> contract hold_s -> relax post_s). The resting baseline
+# of Calibration is always timed.
+MAX_MANUAL_S = 300.0                                  # a forgotten recording stops by itself
+DEFAULT_PARAMS = {"window_s": 0.5, "pre_s": 3.0, "post_s": 1.0, "rvc_trim_s": 0.5, "spread_pct": 10.0, "manual": 1.0}
 PARAM_LIMITS = {"window_s": (0.05, 5.0), "pre_s": (1.0, 30.0), "post_s": (0.2, 10.0), "rvc_trim_s": (0.0, 5.0),
-                "spread_pct": (1.0, 100.0)}
+                "spread_pct": (1.0, 100.0), "manual": (0.0, 1.0)}
 
 
 def _num(v, lo, hi, what):
@@ -199,10 +203,11 @@ def analyze(folder, params=None):
         m = sum(x) / N
         x = [v - m for v in x]
         g0, g1 = max(0, min(N, i_go)), max(0, min(N, i_relax))
-        base = _rms(x, i_ready + int(0.5 * fs), i_go - int(0.25 * fs))
+        cued = cues.get("ready") is not None           # manual rep: no relaxed lead-in, so no baseline and no onset
+        base = _rms(x, i_ready + int(0.5 * fs), i_go - int(0.25 * fs)) if cued else None
         peak, at = _moving_rms_peak(x, g0, g1, nwin)
         mean = _rms(x, g0 + ntrim, g1 - ntrim) if g1 - g0 > 2 * ntrim else _rms(x, g0, g1)
-        on = _onset(x, max(0, i_ready + int(0.5 * fs)), g1, n50, peak / 2 if peak else None)
+        on = _onset(x, max(0, i_ready + int(0.5 * fs)), g1, n50, peak / 2 if peak else None) if cued else None
         val = peak if kind == "MVC" else mean             # RVC / REST: RMS over the (trimmed) hold
         mv = lambda v: None if v is None else round(v * 1000.0, 6)   # noqa: E731  V -> mV
         out[label] = {"baseline_mV": mv(base), "peak_mV": mv(peak), "mean_mV": mv(mean), "value_mV": mv(val),
@@ -327,6 +332,7 @@ class MvcRunner:
         self.last = None                                 # the last trial's outcome
         self.on_phase = None                             # hook(phase, cues) (simulator demo)
         self._abort = threading.Event()
+        self._stop = threading.Event()                   # manual rep: Stop pressed
 
     @property
     def active(self):
@@ -384,7 +390,9 @@ class MvcRunner:
                 rep += 1
             os.makedirs(folder)
             self._abort.clear()
-            self.run = {"phase": "starting", "folder": folder, "name": name, "rel": os.path.relpath(folder, self.data_dir).replace(os.sep, "/"),
+            self._stop.clear()
+            manual = t["kind"] != "REST" and bool(self.params.get("manual", 1))
+            self.run = {"phase": "starting", "manual": manual, "folder": folder, "name": name, "rel": os.path.relpath(folder, self.data_dir).replace(os.sep, "/"),
                         "kind": t["kind"], "test": t["key"], "test_name": t["name"], "rep": rep, "reps": t["reps"],
                         "hold_s": t["hold_s"], "pre_s": self.params["pre_s"] if t["kind"] != "REST" else 1.0,
                         "post_s": self.params["post_s"] if t["kind"] != "REST" else 0.2,
@@ -392,7 +400,7 @@ class MvcRunner:
             meta = {"kind": t["kind"], "test": t["key"], "name": t["name"], "rep": rep, "protocol": t,
                     "params": dict(self.params), "date": date, "subject": subject, "trial": name,
                     "created": time.strftime("%Y-%m-%d %H:%M:%S"), "t_created": time.time(), "cues": {},
-                    "excluded": False, "aborted": False, "imu": "not recorded (EMG-only normalization trial)"}
+                    "excluded": False, "aborted": False, "manual": manual, "imu": "not recorded (EMG-only normalization trial)"}
             recorder.write_json(os.path.join(folder, "mvc.json"), meta)
         threading.Thread(target=self._go, args=(meta,), daemon=True, name="mvc").start()
         return {"ok": True, "rel": self.run["rel"], "name": name, "rep": rep}
@@ -401,6 +409,19 @@ class MvcRunner:
         if not self.run:
             raise RuntimeError("no MVC / RVC trial is running")
         self._abort.set()
+        self._stop.set()
+        return {"ok": True}
+
+    def stop(self):
+        """Manual rep: end the recording now and keep it (abort() discards it from the references)."""
+        r = self.run
+        if not r:
+            raise RuntimeError("no MVC / RVC trial is running")
+        if not r.get("manual"):
+            raise RuntimeError("this recording stops by itself")
+        if r["phase"] != "go":
+            raise RuntimeError("the recording has not started yet" if r["phase"] == "starting" else "already stopping")
+        self._stop.set()
         return {"ok": True}
 
     def _phase(self, name, secs):
@@ -425,12 +446,19 @@ class MvcRunner:
             self.emg.start(folder, {"trial": r["name"], "subject": r["subject"], "task": f"{r['kind'].lower()}-{r['test']}",
                                     "date": r["date"], "trialno": f"{r['rep']:02d}"})
             emg_started = True
-            if not self._abort.is_set():
-                self._phase("ready", r["pre_s"])
-            if not self._abort.is_set():
-                self._phase("go", r["hold_s"])
-            if not self._abort.is_set():
-                self._phase("relax", r["post_s"])
+            if r["manual"]:                              # Start -> Stop by hand: the whole recording is the contraction
+                if not self._abort.is_set():
+                    self._phase("go", None)
+                    self._stop.wait(MAX_MANUAL_S)
+                if not self._abort.is_set():
+                    r["cues"]["relax"] = time.time()
+            else:
+                if not self._abort.is_set():
+                    self._phase("ready", r["pre_s"])
+                if not self._abort.is_set():
+                    self._phase("go", r["hold_s"])
+                if not self._abort.is_set():
+                    self._phase("relax", r["post_s"])
             r["cues"]["end"] = time.time()
         except Exception as e:  # noqa: BLE001
             err = str(e)
@@ -482,7 +510,7 @@ class MvcRunner:
         now = time.time()
         cur = None
         if r:
-            cur = {k: r[k] for k in ("phase", "name", "rel", "kind", "test", "test_name", "rep", "reps", "hold_s", "pre_s", "post_s")}
+            cur = {k: r[k] for k in ("phase", "name", "rel", "kind", "test", "test_name", "rep", "reps", "hold_s", "pre_s", "post_s", "manual")}
             cur["left_s"] = round(r["t_phase_end"] - now, 2) if r.get("t_phase_end") else None
             cur["elapsed_s"] = round(now - r["t_phase"], 2)
         return {"run": cur, "last": self.last, "now": now}

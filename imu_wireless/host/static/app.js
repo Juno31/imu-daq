@@ -1019,6 +1019,7 @@
     EMG.key = key; EMG.slots = meta.slots; EMG.labels = meta.labels; EMG.binS = meta.bin_s || 0.005; EMG.bins = [];
     const box = $("emgTraces");
     box.innerHTML = meta.slots.map((s, i) => `<div class="emgrow"><div class="emglab"><b>${esc(meta.labels[i])}</b><span class="mono" data-v></span></div><canvas class="emgplot"></canvas></div>`).join("");
+    document.documentElement.style.setProperty("--emg-n", String(Math.max(1, meta.slots.length)));   // mvc.css: rows fill one screen
     EMG.rows = [...box.querySelectorAll(".emgrow")].map((el) => ({ el, c: el.querySelector("canvas"), v: el.querySelector("[data-v]") }));
     sizeEmg();
   }

@@ -34,7 +34,7 @@ import sim_delsys  # noqa: E402
 from test_extras import INFO  # noqa: E402
 from test_gopro import TimedBoard, wait_for  # noqa: E402
 
-FAST = {"pre_s": 1.0, "post_s": 0.4, "window_s": 0.5, "rvc_trim_s": 0.2}
+FAST = {"pre_s": 1.0, "post_s": 0.4, "window_s": 0.5, "rvc_trim_s": 0.2, "manual": 0}   # cued reps; manual: test M10
 HOLD = 1.5
 AMP = {1: 0.2e-3, 2: 0.5e-3}                        # sine amplitude per channel (V) while contracting
 
@@ -275,6 +275,35 @@ class Mvc(unittest.TestCase):
         self.assertEqual(ref, jload(os.path.join(mvc.folder_of(self.app.data_dir, "261204", "M01"), "normalization.json")))
         import review_data
         self.assertEqual(review_data.load(d, self.app.data_dir)["emg"]["channels"][0]["ref_mv"], ref["sensors"]["ESL"]["mvc_mV"])
+
+    def test_manual_start_stop(self):
+        """M10: manual rep (the default): recorded from Start until Stop; value from the whole recording; no onset."""
+        self.assertEqual(mvc.DEFAULT_PARAMS["manual"], 1.0)
+        self.app.mvc.set_cfg({"params": dict(FAST, manual=1)})
+        self.use_sim()
+        self.gain = 1.0
+        self.app.mvc.start({"date": "261204", "subject": "M01", "test": "ext"})
+        self.assertTrue(wait_for(lambda: self.app.mvc.run and self.app.mvc.run["phase"] == "go", 10))
+        self.assertTrue(self.app.mvc.snapshot()["run"]["manual"])
+        time.sleep(2.5)
+        self.assertTrue(self.app.mvc.active, "a manual rep must not stop by itself")
+        self.app.mvc.stop()
+        self.assertTrue(wait_for(lambda: not self.app.mvc.active, 20))
+        last = self.app.mvc.last
+        self.assertFalse(last["aborted"])
+        self.assertIsNone(last["error"])
+        m = self.meta(last["rel"])
+        self.assertTrue(m["manual"])
+        self.assertNotIn("ready", m["cues"])
+        self.assertGreater(m["cues"]["relax"] - m["cues"]["go"], 2.4)
+        v = m["result"]["sensors"]["ESL"]
+        self.assertAlmostEqual(v["value_mV"], AMP[1] / math.sqrt(2) * 1000, delta=AMP[1] * 1000 * 0.05)
+        self.assertIsNone(v["onset_s"])
+        self.assertIsNone(v["baseline_mV"])
+        # the timed resting baseline still stops by itself
+        self.app.mvc.start({"date": "261204", "subject": "M01", "test": "rest", "hold_s": 3})
+        self.assertTrue(wait_for(lambda: not self.app.mvc.active, 20))
+        self.assertFalse(self.app.mvc.last["aborted"])
 
     def test_default_protocol(self):
         """M9: the lab's three tests by default; an untouched first default in settings is replaced."""

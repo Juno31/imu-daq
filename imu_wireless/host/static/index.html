@@ -504,7 +504,7 @@
       <span class="hint">EMG only (Delsys Trigno), after the task trials: maximal and reference contractions for EMG normalization · the IMU board is not used</span></div>
     <div class="mv-main">
       <div class="mv-sig"><div class="slot" data-slot="emg"></div>
-        <p class="cap mv-sighint">Shaded on the traces: <span class="mv-sw ready"></span> get ready · <span class="mv-sw go"></span> contract (hold) · marks follow the cues as seen by this page (±0.1 s); the saved analysis uses the PC-clock cue times.</p></div>
+        <p class="cap mv-sighint"><span class="mv-sw go"></span> shaded on the traces: the part being recorded (as seen by this page, ±0.1 s; the saved analysis uses the PC-clock times).</p></div>
       <div class="mv-side">
         <section class="card stepcard mv-run">
           <h2>Run a contraction <span class="pill" id="mvEmgPill">—</span></h2>
@@ -521,7 +521,7 @@
           <div class="calrow">
             <button class="btn calbtn" id="mvStart"><i class="ic ic-play" aria-hidden="true"></i>Start rep <kbd class="k">Space</kbd></button>
             <button class="btn ghost" id="mvAbort" disabled><i class="ic ic-x" aria-hidden="true"></i>Abort</button>
-            <label class="tgl" title="Beeps: countdown, go (high), relax (low)"><input type="checkbox" id="mvBeep"> Beep</label>
+            <label class="tgl" title="Beeps when the recording starts (high) and stops (low)"><input type="checkbox" id="mvBeep"> Beep</label>
           </div>
           <p class="cap mono mv-path" id="mvPath"></p>
         </section>
@@ -549,6 +549,11 @@
         <div class="mv-params" id="mvParams"></div>
         <details class="mv-method"><summary>Method and sources</summary>
           <ul>
+            <li><b>Recording:</b> by hand. <b>Start rep</b> begins the EMG recording, <b>Stop rep</b> ends it (Space does both);
+              nothing starts or stops by itself (a forgotten recording ends after 5 min). The whole recording counts as the contraction,
+              so for an <b>RVC</b> press Start once the participant holds steadily and Stop before they let go; for an
+              <b>MVC</b> the timing is not critical, the peak is searched in the whole recording. Hold s in the table is a guide only.
+              Abort discards the rep.</li>
             <li><b>Signal:</b> raw Trigno EMG with its mean removed, no other filter (the same raw files as the task trials).</li>
             <li><b>MVC value</b> of a rep: the largest RMS in a moving window (default 0.5 s) inside the hold.
               <b>MVC reference</b> per sensor: the largest value over all MVC tests and reps, because no single trunk MVC
@@ -560,7 +565,7 @@
               Default tests (lab protocol): RVC and MVC of erector spinae + multifidus, MVC of the obliques; their postures are not set by a cited source.</li>
             <li><b>What to report</b> (normalization approach, task, contraction, window): CEDE matrix, Besomi et al. 2020,
               <i>J Electromyogr Kinesiol</i> 53:102438, <a href="https://doi.org/10.1016/j.jelekin.2020.102438" target="_blank" rel="noopener">doi</a>.</li>
-            <li><b>Lab defaults without a cited source:</b> 3 reps, 5 s hold, 60 s rest, 3 s ready, 10 % rep-spread flag, test postures.</li>
+            <li><b>Lab defaults without a cited source:</b> 3 reps, 5 s hold (guide), 60 s rest (guide), 10 % rep-spread flag, test postures.</li>
             <li><b>Timing:</b> cue times and EMG are on the PC clock; EMG sample 0 is placed at the latest time it can have been taken
               (emg.json), so the analysis window is late by the network / TCU delay at most. <b>Onset</b> = when the 50 ms RMS passes
               half the peak, relative to the go cue (&lt; 0: started early).</li>

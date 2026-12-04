@@ -1269,6 +1269,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True, "cfg": c})
             if path == "/api/mvc/start":               # step 5: one cued EMG-only repetition
                 return self._json(APP.mvc.start(b))
+            if path == "/api/mvc/stop":                # manual rep: stop and keep
+                return self._json(APP.mvc.stop())
             if path == "/api/mvc/abort":
                 return self._json(APP.mvc.abort())
             if path == "/api/mvc/cfg":                 # protocol table / analysis parameters
@@ -1454,7 +1456,7 @@ def main():
                 sim.shape = lambda k, c, t: random.gauss(0, (3 + c) * 1e-6)
                 return
             gain = 1.0 if kind == "MVC" else 0.4
-            t_go = cues["go"] + 0.25                     # a reaction time of 0.25 s after the cue
+            t_go = cues["go"] + (0.0 if APP.mvc.run and APP.mvc.run.get("manual") else 0.25)   # cued: 0.25 s reaction time
             sim.shape = lambda k, c, t: random.gauss(0, (0.12 + 0.05 * c) * 1e-3 * gain if t >= t_go else 8e-6)
         APP.mvc.on_phase = mvc_demo
         try:

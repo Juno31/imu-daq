@@ -64,7 +64,11 @@ body[data-route="mvc"] { padding-bottom: 16px; }
 .mv-side { display: flex; flex-direction: column; gap: 16px; position: sticky; top: 72px; min-width: 0; }
 .mv-side .mv-cue { min-height: 96px; }
 .mv-side .mv-pick .mv-test { min-width: 0; }
-.view[data-view="mvc"] .emgplot { height: clamp(64px, calc((100vh - 300px) / 6), 160px); }
+/* every sensor's trace on one screen, no scrolling: the rows share the window height (--emg-n = rows, set by app.js).
+   Above the rows: top bar, page title, EMG head (~215 px); below: the hint line (~40 px); per row 22 px of padding / gap */
+.view[data-view="mvc"] .emgplot { height: clamp(34px, calc((100vh - 262px) / var(--emg-n, 6) - 22px), 220px); }
+.view[data-view="mvc"] .viewhead { margin-bottom: 8px; }
+#mvStart.stop { background: var(--bad); }
 .view[data-view="mvc"] .emgrow { grid-template-columns: 96px minmax(0, 1fr); }
 .mv-sighint { color: var(--text-3); margin: 0 2px; }
 .mv-sw { display: inline-block; width: 12px; height: 10px; border-radius: 2px; vertical-align: -1px; }
