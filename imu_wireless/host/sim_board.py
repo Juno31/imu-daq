@@ -11,9 +11,10 @@
         tx            Teensy TX2 -> XIAO RX wire broken     rx              XIAO TX -> Teensy RX2 wire broken
         stuck:<name>  IMU hangs until its RST pulse (#Ln) or a power cycle    stuckbus:A / B  bus hangs until #Pa / #Pb
         sdalow:A / B  a device holds SDA low: freed by the SCL-clock bus recovery (#Ra / #Rb)
+        oldfw         firmware before 2.3: no "#Fnnn" (fetch an SD file by number), only 'D' (the last closed file)
 
 Six IMUs (T1 T7 T12 L3 L5 S2): 8 s standing still, then 8 s bending forward (with a little side bend and twist). Commands as the firmware:
-i s h r S E D n x, the resets #L #M #P #T #A and the bridge's 'Z' restart. The SD card is kept in memory (TRIAL001.CSV, ...).
+i s h r S E D n x, #Fnnn (send TRIALnnn.CSV), the resets #L #M #P #T #A and the bridge's 'Z' restart. The SD card is kept in memory (TRIAL001.CSV, ...).
 """
 import argparse
 import math
@@ -118,8 +119,9 @@ class Sim:
     def info(self):
         pods = ",".join(f"{n}:{'A' if i < 3 else 'B'}{i % 3}:{'4A' if self.state[i] in ('ok', 'nostart') else '00'}:{self.ok[i]}"
                         for i, n in enumerate(NAMES))
-        self.say(f"@info fw=sim_board ver=2.1 frame_us={FRAME_US} report_us=10000 extras_us={EXTRAS_US} extras={int(self.extras)} npods={len(NAMES)} pods={pods} sd=1 link_baud=1000000"
-                 f" imu_rst=111111 mux_rst=11 bus_pwr=11 auto_reset={int(self.auto)}")
+        old = "oldfw" in self.faults
+        self.say(f"@info fw=sim_board ver={'2.2' if old else '2.3'} frame_us={FRAME_US} report_us=10000 extras_us={EXTRAS_US} extras={int(self.extras)} npods={len(NAMES)} pods={pods} sd=1 link_baud=1000000"
+                 f" imu_rst=111111 mux_rst=11 bus_pwr=11 auto_reset={int(self.auto)}" + ("" if old else " fetch=1"))
 
     # ---------------- resets ----------------
     def later(self, dt, fn):
@@ -241,8 +243,20 @@ class Sim:
                 self.reset_cmd(c, "", r["force"])
             elif c in "LMPAR":
                 r["kind"], r["st"] = c, 2
+            elif c == "F" and "oldfw" not in self.faults:   # old firmware: '#F' is dropped, the digits are ignored
+                r["st"], r["num"] = 3, ""
             else:
                 self.rparse = None
+            return True
+        if r["st"] == 3:                                   # #F + exactly 3 digits
+            if not c.isdigit():
+                self.rparse = None
+                self.say("@dump none reason=bad-name file=-")
+                return True
+            r["num"] += c
+            if len(r["num"]) == 3:
+                self.rparse = None
+                self.dump_start(f"TRIAL{r['num']}.CSV")
             return True
         self.rparse = None
         self.reset_cmd(r["kind"], c, r["force"])
@@ -436,15 +450,24 @@ class Sim:
             if not self.last_trial:
                 self.say("@dump none reason=no-file")
             else:
-                data = bytes(self.files[self.last_trial])
-                self.dump = {"name": self.last_trial, "data": data, "sent": 0, "acked": 0, "t": time.time()}
-                self.say(f"@dump begin file={self.last_trial} bytes={len(data)} ack={DUMP_ACK}")
+                self.dump_start(self.last_trial)
         elif c == "n" and self.dump:
             self.dump["acked"] = min(len(self.dump["data"]), self.dump["acked"] + DUMP_ACK)
             self.dump["t"] = time.time()
         elif c == "x" and self.dump:
             self.say(f"@dump aborted file={self.dump['name']} bytes={self.dump['sent']}")
             self.dump = None
+
+    def dump_start(self, name):                            # as dumpStart() / fetchTrial() in the firmware
+        if self.dump:
+            return self.say(f"@dump busy file={self.dump['name']}")
+        if name not in self.files or name == "TRIAL000.CSV":
+            return self.say(f"@dump none reason=no-such-file file={name}")
+        if self.recording and name == self.trial:
+            return self.say("@dump none reason=recording")
+        data = bytes(self.files[name])
+        self.dump = {"name": name, "data": data, "sent": 0, "acked": 0, "t": time.time()}
+        self.say(f"@dump begin file={name} bytes={len(data)} ack={DUMP_ACK}")
 
     def dump_service(self):
         d = self.dump

@@ -43,6 +43,7 @@
 //            i info | p ping | s status per IMU | h CSV header | r restart all IMUs | k scan the muxes (not while
 //            recording) | S start recording | E end | D send the last SD file (n = ack 4096 bytes, x = abort)
 //            R send the file repaired at power-up | b / t USB packets / text | v / q frame lines on / off (text mode)
+//            #Fnnn send TRIALnnn.CSV (any closed file, e.g. #F007; firmware 2.3, @info fetch=1; same n / x as D)
 //  RESETS (answered with "@reset what=... target=... event=... by=..."; refused while recording or sending an SD
 //  file unless '!' follows the '#', e.g. "#!Pa"):
 //            #Ra / #Rb I2C bus recovery: up to 9 SCL clocks until SDA is released, then START + STOP (no wires needed)
@@ -96,7 +97,7 @@
 #define USE_SD 0
 #endif
 #define FW_NAME "teensy_imu_wifi"
-#define FW_VERSION "2.2"
+#define FW_VERSION "2.3"
 #ifndef BUS_PWR_ON
 #define BUS_PWR_ON LOW               // gate level that switches the bus on (P-MOSFET: low)
 #endif
@@ -244,7 +245,7 @@ void printInfo() {
     L += snprintf(pl + L, sizeof pl - L, "%s%s:%s%d:%02X:%d", i ? "," : "", imus[i].name, imus[i].bus->name, imus[i].ch, imus[i].addr, imus[i].ok());
   char rst[8]; for (int i = 0; i < NIMU; i++) rst[i] = imus[i].hasRst() ? '1' : '0'; rst[NIMU] = 0;
   say("@info fw=%s ver=%s frame_us=%lu report_us=%lu extras_us=%lu npods=%d pods=%s sd=%d link_baud=%lu i2c=%lu extras=%d"
-      " imu_rst=%s mux_rst=%d%d bus_pwr=%d%d auto_reset=%d boot_bus=%s", FW_NAME, FW_VERSION,
+      " imu_rst=%s mux_rst=%d%d bus_pwr=%d%d auto_reset=%d boot_bus=%s fetch=1", FW_NAME, FW_VERSION,
       (unsigned long)FRAME_US, (unsigned long)Bno085::reportUs, (unsigned long)Bno085::extrasUs, NIMU, pl, USE_SD ? 1 : 0, (unsigned long)LINK_BAUD, (unsigned long)I2C_RUN_HZ,
       Bno085::extras ? 1 : 0, rst, MUX_RST[0] >= 0, MUX_RST[1] >= 0, BUS_PWR[0] >= 0, BUS_PWR[1] >= 0, autoReset ? 1 : 0, bb);
 }
@@ -555,8 +556,21 @@ void resetCmd(char kind, char arg, bool force) {
   resetSay("?", tgt, "refused", "user", "unknown");
 }
 
-// '#' commands: "#L3", "#Pa", "#!Pa" (forced), "#T"; one parser per source so USB and WiFi bytes never mix
-struct ResetParse { uint8_t st = 0; char kind = 0; bool force = false; };
+// #Fnnn: send TRIALnnn.CSV (any closed recording, not only the last one)
+void fetchTrial(int n, bool usb) {
+#if USE_SD
+  char nm[16]; snprintf(nm, sizeof nm, "TRIAL%03d.CSV", n);
+  if (dumping) { say("@dump busy file=%s", dumpName); return; }
+  if (!sdOk) { say("@dump none reason=no-sd file=%s", nm); return; }
+  if (n < 1 || !sd.exists(nm)) { say("@dump none reason=no-such-file file=%s", nm); return; }
+  dumpStart(nm, usb);
+#else
+  say("@dump none reason=no-sd file=-");
+#endif
+}
+
+// '#' commands: "#L3", "#Pa", "#!Pa" (forced), "#T", "#F007"; one parser per source so USB and WiFi bytes never mix
+struct ResetParse { uint8_t st = 0; char kind = 0; bool force = false; uint8_t nd = 0; int num = 0; };
 ResetParse rparse[2];
 bool resetParse(char c, bool fromUsb) {
   ResetParse& r = rparse[fromUsb ? 1 : 0];
@@ -565,7 +579,14 @@ bool resetParse(char c, bool fromUsb) {
     if (c == '!') { r.force = true; return true; }
     if (c == 'T' || c == '?') { r.st = 0; resetCmd(c, 0, r.force); return true; }
     if (c == 'L' || c == 'M' || c == 'P' || c == 'A' || c == 'R' || c == 'J') { r.kind = c; r.st = 2; return true; }
+    if (c == 'F') { r.st = 3; r.nd = 0; r.num = 0; return true; }
     r.st = 0; return true;
+  }
+  if (r.st == 3) {                                         // #F + exactly 3 digits
+    if (c < '0' || c > '9') { r.st = 0; say("@dump none reason=bad-name file=-"); return true; }
+    r.num = r.num * 10 + (c - '0');
+    if (++r.nd == 3) { r.st = 0; fetchTrial(r.num, fromUsb && usbBinary); }
+    return true;
   }
   r.st = 0; resetCmd(r.kind, c, r.force);
   return true;

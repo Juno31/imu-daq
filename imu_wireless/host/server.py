@@ -702,12 +702,17 @@ class App:
         return {"ok": True, "n": 0}
 
     # ---------------- SD copy over the link ----------------
+    # Firmware 2.3 (@info fetch=1) sends any closed file by number: "#F007" -> TRIAL007.CSV. Older firmware only has
+    # 'D' (the last closed file), so there only the newest recording can be fetched; the name check below catches it.
     def fetch_sd(self, rel):
         folder = self._folder(rel)
         summ = recorder.read_json(os.path.join(folder, "summary.json")) or {}
         name = summ.get("sd_file")
         if not name:
             raise RuntimeError("this recording has no SD file")
+        m = re.fullmatch(r"TRIAL(\d{3})\.CSV", str(name), re.IGNORECASE)
+        if not m:
+            raise RuntimeError(f"unexpected SD file name in summary.json: {name}")
         if not self.link.connected:
             raise RuntimeError("no board connected")
         if self.rec and not self.rec.closed:
@@ -715,10 +720,12 @@ class App:
         with self.lock:
             if self.dump:
                 raise RuntimeError("an SD download is already running")
+            by_name = str(self.info.get("fetch")) == "1"
             self.dump = {"rel": rel, "folder": folder, "want": name, "file": None, "size": None, "got": 0,
-                         "buf": bytearray(), "acked": 0, "ack": 4096, "state": "asking", "t0": time.time(), "error": None}
+                         "buf": bytearray(), "acked": 0, "ack": 4096, "state": "asking", "t0": time.time(), "error": None,
+                         "by_name": by_name}
         self.log("info", f"fetching {name} from the SD card")
-        self.link.send("D")
+        self.link.send(f"#F{m.group(1)}" if by_name else "D")
         threading.Thread(target=self._dump_watch, daemon=True).start()
         return {"ok": True}
 
@@ -743,16 +750,24 @@ class App:
         if d is None:
             return
         if sub == "begin":
-            if kv.get("file") != d["want"]:
+            if str(kv.get("file", "")).upper() != d["want"].upper():   # safety net: never save another trial's file
                 self.link.send("x")
-                self._dump_done(f"the board's last file is {kv.get('file')}, not {d['want']}: only the newest recording "
-                                "can be fetched over the link (copy older ones from the SD card)")
+                if d.get("by_name"):
+                    self._dump_done(f"the board sent {kv.get('file')}, not {d['want']}")
+                else:
+                    self._dump_done(f"the board's last file is {kv.get('file')}, not {d['want']}: this firmware can only "
+                                    "send the newest recording; flash teensy_imu_wifi 2.3 or newer to fetch older ones "
+                                    "(or copy the file from the SD card)")
                 return
             d.update(file=kv.get("file"), size=int(kv.get("bytes", 0)), ack=int(kv.get("ack", 4096)), state="receiving")
             if d["size"] == 0:
                 self.link.send("n")
         elif sub == "end":
             self._dump_done(None if d["size"] is not None and d["got"] >= d["size"] else f"ended early at {d['got']} bytes")
+        elif sub == "none" and kv.get("reason") == "no-such-file":
+            self._dump_done(f"{d['want']} is not on the board's SD card (a different card, or the file was removed)")
+        elif sub == "none" and kv.get("reason") == "recording":
+            self._dump_done(f"{d['want']} is the file being recorded now")
         elif sub in ("none", "busy", "timeout", "error", "aborted"):
             self._dump_done(f"board says {sub} {kv.get('reason', '')}".strip())
 
