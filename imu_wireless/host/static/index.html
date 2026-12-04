@@ -490,8 +490,9 @@
       <h2><span class="stepn">4</span>Record trials</h2>
       <div class="rm-grid">
         <div class="rm-col rm-task">
+          <div class="taskpick" id="taskGrid" role="radiogroup" aria-label="Task"></div>
           <div class="taskrow">
-            <label class="f-task">Task<select id="taskSel"></select></label>
+            <label class="f-task hidden">Task<select id="taskSel"></select></label>
             <label class="f-trialn">Trial<input id="trial" type="number" min="1" step="1" placeholder="1" autocomplete="off"></label>
           </div>
           <p class="cap taskinfo" id="taskInfo"></p>
