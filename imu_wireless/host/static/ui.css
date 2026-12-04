@@ -131,6 +131,9 @@ input:hover:not(:disabled):not(:focus):not([readonly]), select:hover:not(:disabl
   #rssiChip { display: none; }
 }
 @media (max-width: 1450px) { .topbar .tblead { width: 236px; } .topbar .tblead #connChip { width: 106px; } }
+.fstep.cur { box-shadow: 0 1px 2px color-mix(in srgb, var(--accent) 35%, transparent); }
+.fstep.cur .fn, .fstep.cur.done .fn { background: color-mix(in srgb, var(--on-accent) 18%, transparent); border-color: color-mix(in srgb, var(--on-accent) 35%, transparent); color: var(--on-accent); }   /* current step: same badge done or not, only the glyph changes */
+.fstep.cur .fp { color: color-mix(in srgb, var(--on-accent) 80%, transparent); }
 .fstep .ic { flex: none; }
 .fstep .fn .ic { width: 11px; height: 11px; }
 

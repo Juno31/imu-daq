@@ -14,7 +14,7 @@
 .fstep.done .fn { background: var(--ok); border-color: var(--ok); color: var(--on-accent); }
 .fstep.cur { background: var(--accent); color: var(--on-accent); box-shadow: 0 1px 3px rgba(0, 0, 0, .18); }
 .fstep.cur .fn { background: color-mix(in srgb, var(--on-accent) 20%, transparent); border-color: color-mix(in srgb, var(--on-accent) 35%, transparent); color: var(--on-accent); }
-.fstep.cur.done .fn { background: var(--on-accent); color: var(--accent); border-color: var(--on-accent); }
+.fstep.cur.done .fn { background: color-mix(in srgb, var(--on-accent) 20%, transparent); border-color: color-mix(in srgb, var(--on-accent) 35%, transparent); color: var(--on-accent); }   /* same badge as the current step; only the glyph changes */
 .fstep .fp { font: 600 11px var(--mono); color: var(--text-3); }
 .fstep.cur .fp { color: color-mix(in srgb, var(--on-accent) 80%, transparent); }
 .fsep { color: var(--border-strong); font-style: normal; font-size: 12px; padding: 0 1px; }
