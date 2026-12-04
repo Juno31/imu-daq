@@ -4,7 +4,9 @@
                   w, x, y, z, then per IMU age_us (same columns as the SD file, plus pc_time_s); with extras on
                   (every recording by default, and jig recordings) then per IMU ax, ay, az [m/s^2], gx, gy, gz [rad/s],
                   acc_new, gyr_new. Accelerometer / gyroscope come at 50 Hz (firmware EXTRAS_US) in 100 Hz frames: each
-                  frame holds the newest sample, acc_new / gyr_new = 1 on the frame where a new one arrived
+                  frame holds the newest sample, acc_new / gyr_new = 1 on the frame where a new one arrived.
+                  Only the IMUs in use: an IMU excluded in the Connection check has no columns (session.json
+                  "excluded_imus" lists them; the Teensy's SD copy still holds every IMU)
   events.csv      start / stop / markers / link drops with PC time, frame and board time
   session.json    what, who, when, board / bridge information, IMU names
   summary.json    frames, missing frames (with ranges), duration, SD file name, gap filling result, and per IMU the
@@ -310,6 +312,10 @@ def fill_from_sd(folder):
     names = [h[:-3] for h in head if h.endswith("_jw")]
     refs = jig_refs(read_json(os.path.join(folder, "jig_alignment.json")), names) if jig_cols else {}
     base = len(head) - len(jig_cols)
+    # SD columns by name: the SD file holds every IMU of the board, imu.csv only the IMUs in use (session.json
+    # "excluded_imus"); a column the SD file does not have (pc_time_s) stays empty
+    spos = {h: i for i, h in enumerate(shead)}
+    src_col = [spos.get(h) for h in head[:base]]
     with open(os.path.join(folder, "imu_filled.csv"), "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(head + ["src"])
@@ -318,12 +324,11 @@ def fill_from_sd(folder):
                 w.writerow(live[k] + ["link"])
             elif k in sd_rows:
                 r = sd_rows[k]
-                row = [r[1], r[2], ""] + r[3:]
+                row = [r[i] if i is not None else "" for i in src_col]
                 if jig_cols:
-                    row = (row + [""] * base)[:base]
-                    for i, n in enumerate(names):                # SD columns: per IMU ok, fresh, w, x, y, z
-                        o = 3 + 6 * i
-                        ok = len(r) > o + 5 and r[o] == "1"
+                    for n in names:                              # SD columns: per IMU ok, fresh, w, x, y, z
+                        o = spos.get(n + "_ok")
+                        ok = o is not None and r[o] == "1"
                         row += jig_zeroed(refs.get(n), r[o + 2:o + 6] if ok else None)
                 w.writerow(row + ["sd"])
                 from_sd += 1
