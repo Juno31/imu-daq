@@ -494,7 +494,7 @@
   };
   $("btnConnScan").onclick = () => {
     if (S && S.spine_cal_rev != null && !confirm("Re-scanning restarts every IMU, so their headings change and the spine calibration " +
-      "(step 4) has to be done again.\n\nRe-scan the IMUs?")) return;
+      "(step 3) has to be done again.\n\nRe-scan the IMUs?")) return;
     scan(false);
   };
   const pl = $("connProblems");

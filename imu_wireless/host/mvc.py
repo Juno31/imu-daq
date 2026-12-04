@@ -1,4 +1,4 @@
-"""MVC / RVC (step 6, after the task trials): EMG-only contractions for amplitude normalization, recorded from the Delsys Trigno through the
+"""MVC / RVC (step 5, after the task trials): EMG-only contractions for amplitude normalization, recorded from the Delsys Trigno through the
 same Trigno SDK connection as the trials (delsys.Trigno.start / stop). The IMU board is not used.
 
 One trial = one cued repetition of one protocol test:
@@ -42,7 +42,7 @@ import recorder
 
 FOLDER = "mvc_rvc"
 KINDS = ("MVC", "RVC")
-# Calibration (step 4) "EMG offset": a resting baseline of every sensor with the muscles relaxed (built in, not part
+# Calibration (step 3) "EMG offset": a resting baseline of every sensor with the muscles relaxed (built in, not part
 # of the editable protocol). Its value is the RMS over the hold; normalization.json keeps rest_mV per sensor (the
 # noise floor / resting offset, e.g. for (EMG - rest) / (MVC - rest)). Duration: a lab default, no cited source.
 REST_TEST = {"key": "rest", "kind": "REST", "name": "Resting EMG baseline (offset)", "muscles": "all sensors", "reps": 1,
@@ -266,7 +266,7 @@ def references(items, params=None):
             "flags": flags, "n_trials": len(use),
             "method": {"mvc": "largest peak moving-window RMS (window_s) over all included MVC reps of all MVC tests",
                        "rvc": "mean over the included reps of each RVC test of the RMS over the hold without rvc_trim_s at both ends",
-                       "rest": "rest_mV = mean over the included resting-baseline recordings (step 4 · Calibration) of the RMS over the hold",
+                       "rest": "rest_mV = mean over the included resting-baseline recordings (step 3 · Calibration) of the RMS over the hold",
                        "processing": "raw Trigno EMG, mean removed, no other filter; values in mV",
                        "source": "Vera-Garcia et al. 2010 J Electromyogr Kinesiol 20:10-16 (several MVC tests, maximum, "
                                  "0.5 s window); report items: Besomi et al. 2020 (CEDE) J Electromyogr Kinesiol 53:102438"}}
@@ -292,7 +292,7 @@ def write_references(root, date, subject, params=None):
 
 
 def refresh_trials(root, date, subject, ref):
-    """MVC / RVC is recorded after the task trials (step 6): put the current references into every task trial of
+    """MVC / RVC is recorded after the task trials (step 5): put the current references into every task trial of
     this participant that has EMG (emg_normalization.json), so each trial folder stays self-contained."""
     n, sd = 0, recorder.subject_dir(root, date, subject)
     for d in sorted(glob.glob(os.path.join(sd, "*"))):

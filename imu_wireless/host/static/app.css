@@ -895,3 +895,15 @@ body[data-route="record"] .view[data-view="record"] .emgtraces { gap: 4px; }
 @media (max-width: 1250px) { body[data-route="record"] .fold .pods { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 760px) { body[data-route="record"] .fold .pods { grid-template-columns: minmax(0, 1fr); }
   body[data-route="record"] .recmain .rm-task { grid-template-columns: minmax(0, 1fr); } }
+/* Calibration cards a-d: the letter turns green when that part is done (same as the substeps) */
+.stepcard:has(> h2 .pill.ok) > h2 .subn { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
+/* Calibration: IMU group (a jig, b still hold, c forward bend + live IMU) and EMG group (d offset + live EMG) */
+.calgroup { border: 1px solid var(--border); border-radius: 14px; padding: 12px; margin-top: 16px; display: flex; flex-direction: column; gap: 12px;
+  background: color-mix(in srgb, var(--surface) 45%, transparent); min-width: 0; }
+.calgroup-head { display: flex; align-items: baseline; gap: 10px; padding: 0 4px; }
+.calgroup-head h2 { margin: 0; font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: var(--text-2); }
+.calcards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: stretch; }
+.calcards .restable { overflow-x: auto; }
+.calemg { display: grid; grid-template-columns: minmax(320px, 1fr) minmax(0, 2fr); gap: 12px; align-items: start; }
+.calgroup .slot > .fold { margin: 0; }
+@media (max-width: 1300px) { .calcards { grid-template-columns: minmax(0, 1fr); } .calemg { grid-template-columns: minmax(0, 1fr); } }

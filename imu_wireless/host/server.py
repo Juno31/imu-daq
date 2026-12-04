@@ -103,7 +103,7 @@ class App:
         # Delsys Trigno EMG through the Trigno SDK (delsys.py): started after the GoPros and before the IMUs, stopped
         # after the IMUs. Settings in settings.json "delsys" (Settings drawer).
         self.emg = Trigno(lambda level, text, src="emg": self.log(level, text, src), s.get("delsys"))
-        # Step 6 MVC / RVC: EMG-only cued contractions for normalization (mvc.py); settings.json "mvc"
+        # Step 5 MVC / RVC: EMG-only cued contractions for normalization (mvc.py); settings.json "mvc"
         self.mvc = mvc.MvcRunner(self.emg, self.data_dir, lambda level, text, src="mvc": self.log(level, text, src),
                                  s.get("mvc"), save=lambda c: save_settings({"mvc": c}), busy=self._mvc_busy)
         self.board_hist = collections.deque(maxlen=3000)  # (PC time, frame, board t_us) of the frames that arrived, ~30 s
@@ -438,7 +438,7 @@ class App:
         if self.rec is not None and not self.rec.closed:
             raise RuntimeError("already recording")
         if self.mvc.active:
-            raise RuntimeError("an MVC / RVC trial is running (step 6): wait for it to finish")
+            raise RuntimeError("an MVC / RVC trial is running (step 5): wait for it to finish")
         if self.dump:
             raise RuntimeError("an SD download is running; wait for it to finish")
         extras = (bool(body.get("extras")) or body.get("task") == "jigcal"      # jig recordings need accelerometer + gyroscope;
@@ -1133,7 +1133,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"wifi": APP.beacons.list(), "beacon_error": APP.beacons.error, "usb": linkmod.list_ports()})
             if path == "/api/spine_cal":
                 return self._json(APP.cal_info())
-            if path == "/api/spine_cal/sources":        # the active participant's Static / flexion trials
+            if path == "/api/spine_cal/sources":        # the participant's calibration recordings (and old Static / flexion trials)
                 import glob
                 d = recorder.subject_dir(APP.data_dir, APP.cal_who.get("date"), APP.cal_who.get("subject")) if APP.cal_who else None
                 out = {"still": [], "bend": []}
@@ -1141,7 +1141,7 @@ class Handler(BaseHTTPRequestHandler):
                     f = os.path.dirname(s)
                     meta = recorder.read_json(os.path.join(f, "session.json")) or {}
                     task = meta.get("task") or ""
-                    kind = "still" if task == "static" else "bend" if "flex" in task else None
+                    kind = "still" if task in ("calstill", "static") else "bend" if task == "calbend" or "flex" in task else None
                     if kind:
                         out[kind].append({"rel": os.path.relpath(f, APP.data_dir).replace(os.sep, "/"), "name": os.path.basename(f),
                                           "when": time.strftime("%H:%M", time.localtime(os.path.getmtime(s)))})
@@ -1154,11 +1154,11 @@ class Handler(BaseHTTPRequestHandler):
                                    "jig_alignment": recorder.read_json(os.path.join(d, "jig_alignment.json")),
                                    "jig_calibration": APP.latest_jigcal(q.get("date"), q.get("subject")),
                                    "last_session_info": recorder.read_json(os.path.join(APP.data_dir, "session_info_last.json"))})
-            if path == "/api/participants":            # step 3 list: participants.xlsx rows + their recordings
+            if path == "/api/participants":            # step 2 list: participants.xlsx rows + their recordings
                 out = participants.list_participants(APP.data_dir)
                 out["next_id"] = participants.next_subject_id(out["items"])
                 return self._json(out)
-            if path == "/api/mvc":                     # step 6: protocol, this participant's trials, references
+            if path == "/api/mvc":                     # step 5: protocol, this participant's trials, references
                 return self._json(mvc.overview(APP.data_dir, q.get("date"), q.get("subject"), APP.mvc))
             if path == "/api/next_trial":
                 return self._json({"trial": recorder.next_trial(APP.data_dir, q.get("date"), q.get("subject"), q.get("task"))})
@@ -1267,7 +1267,7 @@ class Handler(BaseHTTPRequestHandler):
                     APP.log("ok", f"EMG rate: {APP.emg.rates.get('emg_hz')} Hz EMG, {APP.emg.rates.get('aux_hz')} Hz AUX "
                             f"({'fixed, resampled' if c['rate_mode'] == 'fixed' else 'native'})", "emg")
                 return self._json({"ok": True, "cfg": c})
-            if path == "/api/mvc/start":               # step 6: one cued EMG-only repetition
+            if path == "/api/mvc/start":               # step 5: one cued EMG-only repetition
                 return self._json(APP.mvc.start(b))
             if path == "/api/mvc/abort":
                 return self._json(APP.mvc.abort())
@@ -1383,7 +1383,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not os.path.isfile(p):
                     participants.list_participants(APP.data_dir)      # builds it from participant.json files
                 if not os.path.isfile(p):
-                    raise FileNotFoundError("no participants yet: save one in step 3 first")
+                    raise FileNotFoundError("no participants yet: save one in step 2 first")
                 if hasattr(os, "startfile"):
                     os.startfile(p)  # noqa: S606 - opens the sheet in Excel
                 return self._json({"ok": True, "file": p})

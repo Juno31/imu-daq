@@ -66,7 +66,7 @@ def read_json(path):
 
 # ---------------- orientation relative to the jig alignment ----------------
 # <IMU>_jw/_jx/_jy/_jz = conj(q_jig) * q, with q_jig that IMU's mean quaternion while all IMUs sat in the jig with the
-# same orientation (jig_alignment.json, step 5a). Every IMU then reads identity in the jig pose, so all of them share
+# same orientation (jig_alignment.json, step 3a). Every IMU then reads identity in the jig pose, so all of them share
 # one frame: the jig's. Valid while no IMU restarted after the alignment (game rotation vector: a restart sets a
 # new heading); session.json "jig_zero" says whether that held when the recording started.
 def _qmul(a, b):

@@ -418,7 +418,7 @@ function buildTracks() {
     axisTrack($("rvEmgTracks"));
     const hasNorm = D.emg.channels.some((c) => c.ref_mv);
     $("rvEmgNorm").disabled = !hasNorm;
-    $("rvEmgNorm").title = hasNorm ? `RMS as % of the MVC / RVC (${D.emg.norm_source}, saved ${D.emg.norm_saved})` : "No MVC / RVC reference for this participant: record one in step 6 · MVC / RVC";
+    $("rvEmgNorm").title = hasNorm ? `RMS as % of the MVC / RVC (${D.emg.norm_source}, saved ${D.emg.norm_saved})` : "No MVC / RVC reference for this participant: record one in step 5 · MVC / RVC";
     $("rvEmgHint").textContent = `${D.emg.file} · ${D.emg.rate_hz} Hz · mean removed, no filter · ${(D.emg.bin_s * 1000).toFixed(0)} ms bins · RMS 100 ms · time: ${D.emg.t0_src}` + (emgMode === "norm" && hasNorm ? " · % of " + D.emg.norm_source : "");
   } else { $("rvEmgTracks").innerHTML = `<div class="emgempty">No EMG (DAQ) data in this recording.</div>`; $("rvEmgHint").textContent = ""; }
   drawAll();

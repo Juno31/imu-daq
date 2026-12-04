@@ -17,7 +17,7 @@
   const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
   let S = null;                                   // last server status
   let names = [];                                 // IMU names (board order)
-  const VIEWS = ["connect", "session", "participant", "cal", "record", "mvc"];   // "sensorcal" hidden (flownav.js)
+  const VIEWS = ["connect", "session", "cal", "record", "mvc"];   // "participant" was merged into "session"   // "sensorcal" hidden (flownav.js)
   let ROUTE = "connect";
 
   // ---------------- quaternions ----------------
@@ -82,6 +82,10 @@
   function route() {
     let r = location.hash.slice(1);
     if (r.startsWith("cal-")) r = "cal";
+    if (r === "participant") {                     // merged into step 2: show its part of the page
+      r = "session";
+      setTimeout(() => { const el = $("participant"); if (el) el.scrollIntoView({ block: "start" }); }, 0);
+    }
     if (!VIEWS.includes(r)) r = S && S.link && S.link.connected ? "record" : "connect";
     ROUTE = r;
     document.body.dataset.route = r;
@@ -151,7 +155,7 @@
   async function loadTasks() {
     try { TASKS = await (await fetch("/static/tasks.json", { cache: "no-store" })).json(); } catch { TASKS = []; }
     $("taskSel").innerHTML = TASKS.map((t) => `<option value="${esc(t.key)}">${esc(t.name)}</option>`).join("") +
-      `<option value="static">Static (quiet standing)</option>`;
+      "";
     const want = LS.get("task", TASKS[0] && TASKS[0].key);
     if ([...$("taskSel").options].some((o) => o.value === want)) $("taskSel").value = want;
     updateWho();
@@ -314,10 +318,10 @@
       if (sel) sel.onclick = (e) => { e.stopPropagation(); setSubject(id); toast(`${id} selected: recordings go to data/${dateId(who().date)}/${id}/`); };
       tr.ondblclick = () => setSubject(id);
     }
-    $("ppFoot").textContent = `Select a participant to record them: it sets the Subject ID (step 3) and fills the form below. ` +
+    $("ppFoot").textContent = `Select a participant to record them: it sets the Subject ID (Session card above) and fills the form below. ` +
       `Next free ID: ${PP.next_id} · ${PP.file}`;
   }
-  const taskName = (k) => (k === "jigcal" ? "Six-face jig calibration" : k === "static" ? "Static (quiet standing)" : (TASKS.find((t) => t.key === k) || {}).name || k);
+  const taskName = (k) => (k === "jigcal" ? "Six-face jig calibration" : k === "static" ? "Static (quiet standing)" : k === "calstill" ? "Calibration · still hold" : k === "calbend" ? "Calibration · forward bend" : (TASKS.find((t) => t.key === k) || {}).name || k);
   $("ppSearch").addEventListener("input", renderParticipants);
   $("btnPpRefresh").onclick = loadParticipants;
   $("btnPpExcel").onclick = () => tryApi("/api/open_participants", {});
@@ -517,7 +521,7 @@
     // on different participants take turns forever (each select is a new revision), so the calibration flickered.
     if (S.spine_cal_rev != null && calRev !== S.spine_cal_rev) { calRev = S.spine_cal_rev; if (calRev > 1) readSpineCal(); }
     if (st.length) bn.push(["warn", `${st.join(", ")} restarted after the spine calibration: its heading changed. ` +
-      "Redo step 4 (jig alignment, then still hold and forward bend) before recording."]);
+      "Redo step 3 (jig alignment, then still hold and forward bend) before recording."]);
     const html = bn.map(([c, t, x]) => `<div class="banner ${c}">${esc(t)}${x ? `<button class="btn small" data-b="${esc(x)}">${esc(x)}</button>` : ""}</div>`).join("");
     if ($("banners").dataset.h !== html) {
       $("banners").innerHTML = html; $("banners").dataset.h = html;
@@ -925,7 +929,6 @@
       }
       jigFrame(r, t, ext);
       if (jigCap) for (const nm of Object.keys(jigCap.samples)) if (live[nm].q) jigCap.samples[nm].push(live[nm].q.slice());   // every frame, like the old FRAME_HOOK
-      onCalSample();
     }
     for (const n of names) {
       const L = live[n]; if (!L || !L.t.length) continue;
@@ -1228,7 +1231,7 @@
     $("filesFoot").textContent = S ? `data folder: ${S.data_dir}` : "";
   }
 
-  // ---------------- 4a · jig alignment (per participant) ----------------
+  // ---------------- 3a · jig alignment (per participant) ----------------
   let jigCap = null, jigSecs = LS.get("jigSecs", 5);
   for (const b of $("jigSecs").querySelectorAll("button")) {
     b.classList.toggle("on", +b.dataset.s === jigSecs);
@@ -1307,15 +1310,15 @@
       (o.ok ? "" : ' · <span class="warn">tilt ≥ 3° or the jig moved: check the boards sit flat, capture again</span>') + "</p>";
   }
 
-  // ---------------- 4b / 4c · still hold and forward bend (same maths as the Spine view) ----------------
+  // ---------------- 3b / 3c · still hold and forward bend (same maths as the Spine view) ----------------
   // cal = {q0: {imu: quaternion}, B: body axes quaternion, map: {segment: imu}, when, height_cm}; the server keeps it
-  let CAL = null, capture = null, calSecs = LS.get("calSecs", 5);
+  let CAL = null, calSecs = LS.get("calSecs", 10);
   for (const b of $("calSecs").querySelectorAll("button")) {
     b.classList.toggle("on", +b.dataset.s === calSecs);
     b.onclick = () => { calSecs = +b.dataset.s; LS.set("calSecs", calSecs); for (const x of $("calSecs").querySelectorAll("button")) x.classList.toggle("on", x === b); };
   }
   // The calibration belongs to the participant (data/<date>/<subject>/spine_cal.json): tell the server whose it is.
-  // Jig alignment (4a) puts every IMU into the reference IMU's world frame: q_aligned = conj(offset) * q.
+  // Jig alignment (3a) puts every IMU into the reference IMU's world frame: q_aligned = conj(offset) * q.
   let JIG = null, CAL_STALE = [], calRev = null;
   window.addEventListener("hashchange", () => { if (location.hash === "#cal") loadCalSources(); });
   const alignQ = (al, n, q) => (al && al[n] ? qmul(qconj(al[n]), q) : q);
@@ -1354,26 +1357,27 @@
     $("calPill").className = "pill " + (stale ? "bad" : still ? "ok" : "");
     $("bendPill").textContent = stale ? "REDO" : bend ? "OK" + (src.bend ? " " + short(src.bend) : "") : still ? "TO DO" : "NOT DONE";
     $("bendPill").className = "pill " + (stale ? "bad" : bend ? "ok" : still ? "warn" : "");
-    $("btnBend").disabled = !still || !!capture; $("btnBendRec").disabled = !still || !$("calSrcBend").value;
+    $("btnBendRec").disabled = !still || !$("calSrcBend").value;
+    renderCalRec();
     $("calStale").classList.toggle("hidden", !stale);
     if (stale) $("calStale").innerHTML = `<b>${esc(CAL_STALE.join(", "))} restarted after this calibration</b>: its heading changed, so ` +
-      `the spine view is wrong. Capture the jig alignment again (4a), then redo the still hold and forward bend.`;
+      `the spine view is wrong. Capture the jig alignment again (3a), then redo the still hold and forward bend.`;
     $("calAlign").textContent = !c.q0 ? "" : c.align ? `Headings aligned with the jig alignment of ${c.align_when ? new Date(c.align_when).toLocaleTimeString() : "?"}.`
-      : "No jig alignment was used: the IMUs' headings are not aligned (do 4a first, then the still hold).";
+      : "No jig alignment was used: the IMUs' headings are not aligned (do 3a first, then the still hold).";
     $("calAlign").className = "cap " + (c.q0 && !c.align ? "warn" : "");
     markFlow("cal-still", still); markFlow("cal-bend", bend);
     const h = $("spineHint");
     h.textContent = stale ? "recalibrate: IMU restarted" : bend ? "calibrated" : still ? "forward bend missing" : "not calibrated";
     h.className = "hint " + (bend ? "" : "warn");
   }
-  // 4b / 4c from saved recordings (the default): the participant's Static and flexion trials
+  // 3b / 3c from saved recordings (the default): the participant's Static and flexion trials
   async function loadCalSources() {
     const j = await api("/api/spine_cal/sources").catch(() => null);
     if (!j) return;
     for (const [kind, id] of [["still", "calSrcStill"], ["bend", "calSrcBend"]]) {
       const sel = $(id), keep = sel.value;
       sel.innerHTML = j[kind].length ? j[kind].map((r) => `<option value="${esc(r.rel)}">${esc(r.name)} · ${esc(r.when)}</option>`).join("")
-        : `<option value="">${kind === "still" ? "no Static (quiet standing) trial yet: press Record" : "no Upper Body Flexion trial yet: press Record"}</option>`;
+        : `<option value="">${kind === "still" ? "no still-hold recording yet" : "no forward-bend recording yet"}</option>`;
       if ([...sel.options].some((o) => o.value === keep)) sel.value = keep;
     }
     $("btnCalRec").disabled = !$("calSrcStill").value;
@@ -1384,8 +1388,12 @@
     if (!rel) return;
     const out = $(kind === "still" ? "calRes" : "bendRes");
     out.innerHTML = '<span class="hint">Computing…</span>';
-    const j = await tryApi("/api/spine_cal/from_recording", { kind, rel });
-    if (!j) { out.innerHTML = ""; return; }
+    const j = await api("/api/spine_cal/from_recording", { kind, rel }).catch((e) => ({ failed: e.message }));
+    if (j.failed) {                                  // saved, but not usable: keep the reason on the card
+      toast(j.failed, true);
+      out.innerHTML = `<span class="warn">${esc(rel.split("/").pop())} was saved but not used: ${esc(j.failed)}</span>`;
+      return;
+    }
     CAL = j.cal; CAL_STALE = j.stale || []; renderCal();
     if (fr.contentWindow && fr.dataset.on === "1") fr.contentWindow.postMessage({ type: "spinecal", cal: CAL }, location.origin);
     const r = j.result;
@@ -1395,107 +1403,63 @@
         (r.twist_deg > 25 ? ` · ${r.twist_deg.toFixed(0)}° of twist in the bend: use a straighter trial if angles look mixed` : "") + "</span>";
     if (kind === "still") $("bendRes").innerHTML = "";
   }
-  // 4b / 4c recorded right here: a Static or Upper Body Flexion trial of this participant (same files as step 5),
-  // then selected and used as soon as it stops
-  const CALREC = { still: { btn: "btnCalRecNew", task: "static", name: "Static (quiet standing)", sel: "calSrcStill" },
-    bend: { btn: "btnBendRecNew", task: "flexion", name: "Upper Body Flexion", sel: "calSrcBend" } };
+  // 3b / 3c are recorded right here and saved like any trial (tasks "calstill" / "calbend", 2026-12-04: no separate
+  // Static task any more). The still hold stops by itself after the chosen time; the bend stops on the second press.
+  // Each new recording is used as soon as it stops; earlier ones (also old Static / flexion trials) can be picked.
+  const CALREC = { still: { btn: "btnCal", task: "calstill", name: "Calibration · still hold", sel: "calSrcStill", label: "Record still hold", key: "C" },
+    bend: { btn: "btnBend", task: "calbend", name: "Calibration · forward bend", sel: "calSrcBend", label: "Record forward bend", key: "B" } };
   const calRecKind = () => S && S.rec ? Object.keys(CALREC).find((k) => S.rec.name.includes(`_${CALREC[k].task}_trial`)) : null;
+  let calStopping = false;
   async function calRecord(kind) {
     const c = CALREC[kind];
-    if (calRecKind() === kind) {                              // stop, then use the new trial
+    if (calRecKind() === kind) {                              // stop, then use the new recording
+      if (calStopping) return;
+      calStopping = true;
       const j = await tryApi("/api/stop", {});
+      calStopping = false;
       const rel = j && j.summary && j.summary.rel;
       if (!rel) return;
       toast(`Saved ${j.summary.name || rel.split("/").pop()}: ${j.summary.frames} frames`);
       loadFiles(); await loadCalSources();
       const sel = $(c.sel);
-      if ([...sel.options].some((o) => o.value === rel)) { sel.value = rel; await calFromRec(kind); }
+      if (![...sel.options].some((o) => o.value === rel)) sel.insertAdjacentHTML("afterbegin", `<option value="${esc(rel)}">${esc(rel.split("/").pop())}</option>`);
+      sel.value = rel; await calFromRec(kind);
       return;
     }
+    if (kind === "bend" && !(CAL && CAL.q0 && !CAL_STALE.length)) { toast("Do the still hold first", true); return; }
     if (S && S.rec) { toast(`Stop the running recording (${S.rec.name}) first`, true); return; }
     if (!(S && S.link && S.link.connected) || S.state !== "idle") { toast("No board connected (step 1)", true); return; }
     const w = who();
     const tr = await api(`/api/next_trial?date=${encodeURIComponent(w.date)}&subject=${encodeURIComponent(w.subject)}&task=${c.task}`).catch(() => ({ trial: 1 }));
     const j = await tryApi("/api/start", { ...w, task: c.task, task_name: c.name, trial: tr.trial, video: false });
-    if (j) toast(kind === "still" ? `Recording ${j.name}: stand still, then Stop` : `Recording ${j.name}: bend forward slowly and come back up, then Stop`);
+    if (j) toast(kind === "still" ? `Recording ${j.name}: stand still for ${calSecs} s` : `Recording ${j.name}: bend forward slowly and come back up, then Stop (B)`);
   }
   function renderCalRec() {
-    const run = calRecKind();
+    const run = calRecKind(), c0 = CAL || {};
+    const still = !!(c0.q0 && Object.keys(c0.q0).length) && !CAL_STALE.length;
+    const free = !(S && S.rec) && !!(S && S.link && S.link.connected) && S.state === "idle";
     for (const [k, c] of Object.entries(CALREC)) {
       const b = $(c.btn), mine = run === k;
-      b.innerHTML = mine ? `<i class="ic ic-stop" aria-hidden="true"></i>Stop · ${S.rec.elapsed.toFixed(0)} s` : `<i class="ic ic-rec" aria-hidden="true"></i>Record`;
+      const el = mine && S.rec ? S.rec.elapsed : 0;
+      const html = !mine ? `<i class="ic ic-rec" aria-hidden="true"></i>${c.label} <kbd class="k">${c.key}</kbd>`
+        : k === "still" ? `<i class="ic ic-stop" aria-hidden="true"></i>Hold still · ${Math.max(0, calSecs - el).toFixed(0)} s`
+        : `<i class="ic ic-stop" aria-hidden="true"></i>Stop · ${el.toFixed(0)} s <kbd class="k">B</kbd>`;
+      if (b.innerHTML !== html) b.innerHTML = html;
       b.classList.toggle("stop", mine);
-      b.disabled = !mine && (!!(S && S.rec) || !(S && S.link && S.link.connected) || S.state !== "idle");
+      b.disabled = !mine && (!free || (k === "bend" && !still));
     }
+    if (run === "still" && S.rec.elapsed >= calSecs) calRecord("still");   // the still hold stops by itself
   }
-  $("btnCalRecNew").onclick = () => calRecord("still");
-  $("btnBendRecNew").onclick = () => calRecord("bend");
+  for (const b of $("calSecs").querySelectorAll("button")) {
+    b.classList.toggle("on", +b.dataset.s === calSecs);
+    b.addEventListener("click", () => renderCalRec());
+  }
+  $("btnCal").onclick = () => calRecord("still");
+  $("btnBend").onclick = () => calRecord("bend");
   $("btnCalRec").onclick = () => calFromRec("still");
   $("btnBendRec").onclick = () => calFromRec("bend");
   $("calSrcStill").onchange = () => { $("btnCalRec").disabled = !$("calSrcStill").value; };
   $("calSrcBend").onchange = renderCal;
-  function startCapture(kind, secs) {
-    if (capture) return;
-    if (kind === "bend" && !(CAL && CAL.q0)) { toast("Do the still hold first", true); return; }
-    const ns = names.filter((n) => live[n] && live[n].q && S.pods.find((p) => p.name === n && p.ok));
-    if (ns.length < 2) { toast("Fewer than 2 IMUs send data: check step 1", true); return; }
-    // still hold: align with the current jig alignment (saved with it); bend: with the one the still hold used
-    const al = kind === "still" ? (JIG && JIG.imus ? Object.fromEntries(Object.entries(JIG.imus).map(([n, v]) => [n, v.q_world_offset])) : null) : CAL.align;
-    capture = { kind, t0: performance.now(), secs, al, samples: Object.fromEntries(ns.map((n) => [n, []])) };
-    $(kind === "still" ? "btnCal" : "btnBend").disabled = true;
-    $(kind === "still" ? "calProg" : "bendProg").classList.remove("hidden");
-  }
-  function onCalSample() {
-    if (!capture) return;
-    for (const n of Object.keys(capture.samples)) if (live[n].q) capture.samples[n].push(alignQ(capture.al, n, live[n].q.slice()));
-    const f = (performance.now() - capture.t0) / 1000 / capture.secs;
-    const still = capture.kind === "still";
-    $(still ? "calBar" : "bendBar").style.width = `${Math.min(100, f * 100).toFixed(0)}%`;
-    $(still ? "calLeft" : "bendLeft").textContent = (still ? "Hold still… " : "Bend forward slowly and come back up… ") + Math.max(0, capture.secs * (1 - f)).toFixed(1) + " s";
-    if (f < 1) return;
-    const c = capture; capture = null;
-    $(still ? "calProg" : "bendProg").classList.add("hidden");
-    $("btnCal").disabled = false; $("btnBend").disabled = !(CAL && CAL.q0);
-    if (still) finishStill(c); else finishBend(c);
-  }
-  function finishStill(c) {
-    const q0 = {}, spread = {};
-    for (const [n, list] of Object.entries(c.samples)) {
-      if (list.length < 20) { $("calRes").innerHTML = `<span class="warn">Too few samples from ${esc(n)}; try again.</span>`; return; }
-      q0[n] = qmean(list);
-      spread[n] = Math.max(...list.map((q) => Math.hypot(...rotvec(qmul(q, qconj(q0[n])))) * D));
-    }
-    const worst = Math.max(...Object.values(spread));
-    const rows = Object.entries(spread).map(([n, v]) => `<span class="${v > 3 ? "warn" : "good"}">${esc(n)} ${v.toFixed(1)}°</span>`).join(" · ");
-    if (worst > 3) { $("calRes").innerHTML = `<span class="warn">Moved ${worst.toFixed(1)}° during the hold. Stand still and repeat.</span><br>${rows}`; return; }
-    saveSpineCal({ q0, map: calMap(), when: new Date().toISOString(), B: null, align: c.al || null,
-      align_when: c.al && JIG ? JIG.when : null, source: { still: "live" } });
-    $("calRes").innerHTML = `<span class="good">Neutral captured (${Object.keys(q0).length} IMUs, largest movement ${worst.toFixed(1)}°). Now the forward bend.</span><br>${rows}`;
-    $("bendRes").innerHTML = "";
-  }
-  function finishBend(c) {
-    // world-frame rotation vectors of all segments; their horizontal direction at large angles is the flexion axis
-    let ax = [0, 0, 0], maxDeg = 0;
-    for (const [n, list] of Object.entries(c.samples)) {
-      if (!CAL.q0[n]) continue;
-      for (const q of list) {
-        const r = rotvec(qmul(q, qconj(CAL.q0[n]))), deg = Math.hypot(...r) * D;
-        maxDeg = Math.max(maxDeg, deg);
-        if (deg < 10) continue;
-        ax = ax.map((v, i) => v + r[i]);
-      }
-    }
-    const h = Math.hypot(ax[0], ax[1]);
-    if (maxDeg < 15 || h < 1e-6) { $("bendRes").innerHTML = `<span class="warn">Only ${maxDeg.toFixed(0)}° of bending seen. Bend further (40° or more) and repeat.</span>`; return; }
-    const tilt = Math.atan2(Math.abs(ax[2]), h) * D;
-    const X = [ax[0] / h, ax[1] / h, 0], Z = [0, 0, 1];
-    const Y = [Z[1] * X[2] - Z[2] * X[1], Z[2] * X[0] - Z[0] * X[2], Z[0] * X[1] - Z[1] * X[0]];
-    saveSpineCal({ B: qFromAxes(X, Y, Z), source: { ...((CAL && CAL.source) || {}), bend: "live" } });
-    $("bendRes").innerHTML = `<span class="${tilt > 25 ? "warn" : "good"}">Body axes set · peak bend ${maxDeg.toFixed(0)}°` +
-      (tilt > 25 ? ` · the bend included ${tilt.toFixed(0)}° of twist: repeat it straighter if angles look mixed` : "") + "</span>";
-  }
-  $("btnCal").onclick = () => startCapture("still", calSecs);
-  $("btnBend").onclick = () => startCapture("bend", 6);
 
   // ---------------- 2 · six-face jig calibration (per board) ----------------
   const AXES = ["+x", "-x", "+y", "-y", "+z", "-z"];
@@ -1649,7 +1613,7 @@
         if (pods.join() !== names.join()) { names = pods; buildPods(); jigRefOptions(); }
         if (first) route();
         renderStatus();
-        window.dispatchEvent(new CustomEvent("imustate", { detail: S }));   // mvc.js (steps 4 and 6)
+        window.dispatchEvent(new CustomEvent("imustate", { detail: S }));   // mvc.js (steps 3 and 5)
         const dj = JSON.stringify(S.last_dump);
         if (dj !== lastDump) { if (lastDump !== null) loadFiles(); lastDump = dj; }
         if (wasRec !== !!S.rec) { refreshTrial(); loadFiles(); }
