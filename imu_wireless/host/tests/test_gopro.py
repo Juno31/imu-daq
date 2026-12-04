@@ -124,6 +124,8 @@ class GoProWithRecordings(unittest.TestCase):
     def test_order_events_and_copy(self):
         self.connect(1)
         cam = self.cams[0]
+        # a camera counts as online after its first poll; the video presets and the clock are set right after that
+        wait_for(lambda: cam.group == 1000 and cam.clock is not None, 5)
         self.assertEqual(cam.group, 1000, "the camera was not switched to its video presets")
         self.assertIsNotNone(cam.clock, "the camera clock was not set")
         d, r = self.record()

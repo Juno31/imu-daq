@@ -268,6 +268,13 @@ external start / stop is the hardware Trigger Module). Tested so far against the
   together), tap sharply right after Start, record with accelerometer + gyroscope on, and run
   `python tools/emg_sync.py <trial folder> --imu L5 --slot 1`: offset of EMG sample 0 on the IMU time axis
   (± ~13 ms from the two accelerometer rates), and its distance from the timestamp window (`emg_sync_tap.json`).
+- **Live EMG view** (Task recording → Live signals → *EMG*): each active sensor's signal (up to 8), *Raw* (min / max
+  of every 5 ms, in mV) or *RMS* (moving 50 ms), scale *Auto* / ±0.2 / ±1 / ±5 mV, same 5 / 10 / 30 s window as the
+  IMU plots, and each sensor's RMS over the window. It shows during a trial, and between trials with *Live view* on:
+  the base then keeps streaming (nothing is saved outside trials) and a trial joins that stream at the next whole
+  sample instead of sending `START`, so it starts without the ~2.6 s wait. `emg.json` `sync.file_start_in_stream`
+  is the stream sample where the file begins; the sync window is shifted by it. *Live view* off (or Disconnect)
+  sends `STOP`. The section is hidden while *Record EMG* is off.
 - **Failures:** no SDK server, `START` refused, or no data within 3 s: the trial is recorded without EMG, with a
   warning and an `emg_start_error` event (no half EMG files), unless *Require EMG* is on (then it does not start).
   A stop trigger from a Trigger Module is noted (`emg_stop_trigger`).

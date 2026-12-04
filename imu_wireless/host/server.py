@@ -1165,18 +1165,22 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
         fcur = max(0, APP.fseq - 1200)     # start with the last ~10 s
         lcur = max(0, APP.lseq - 200)
+        ecur = max(0, APP.emg.lv_seq - 2000)             # EMG live view: the last ~10 s of bins
         last_status = 0.0
         while True:
             fcur, rows = APP.frames_since(fcur)
             lcur, logs = APP.log_since(lcur)
+            ecur, bins = APP.emg.live_since(ecur)
             msg = {"f": rows}
             if logs:
                 msg["log"] = logs
+            if bins:
+                msg["e"] = bins
             now = time.time()
             if now - last_status > 0.25:
                 msg["s"] = APP.status()
                 last_status = now
-            if rows or logs or "s" in msg:
+            if rows or logs or bins or "s" in msg:
                 data = json.dumps(msg, separators=(",", ":"), default=float)
                 self.wfile.write(f"data: {data}\n\n".encode())
                 self.wfile.flush()
@@ -1221,6 +1225,14 @@ class Handler(BaseHTTPRequestHandler):
                 if not getattr(APP, "sim_delsys", False):
                     save_settings({"delsys": c})
                 return self._json({"ok": True, "cfg": c})
+            if path == "/api/emg/live":                # live view between trials: keep the base streaming
+                if APP.state in ("starting", "stopping"):
+                    raise RuntimeError("wait for the recording to start / stop")
+                APP.emg.busy = True
+                try:
+                    return self._json({"ok": True, "live": APP.emg.preview(bool(b.get("on")))})
+                finally:
+                    APP.emg.busy = False
             if path == "/api/emg/action":              # "connect" (also re-reads the sensors) / "disconnect"
                 if APP.state in ("recording", "starting", "stopping"):
                     raise RuntimeError("stop the recording first")
@@ -1232,6 +1244,8 @@ class Handler(BaseHTTPRequestHandler):
                     finally:
                         APP.emg.busy = False
                 if act == "disconnect":
+                    if APP.emg.running:
+                        APP.emg.preview(False)
                     APP.emg.disconnect()
                     return self._json({"ok": True})
                 raise ValueError("unknown action")

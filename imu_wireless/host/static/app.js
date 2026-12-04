@@ -87,7 +87,7 @@
     for (const v of document.querySelectorAll(".view")) v.classList.toggle("on", v.dataset.view === r);
     const view = document.querySelector(`.view[data-view="${r}"]`);
     // move the live sections into this page's slots (each one goes to the first slot of its kind)
-    const parts = { tiles: $("statusRow"), imu: $("foldImu"), log: $("foldLog") };
+    const parts = { tiles: $("statusRow"), imu: $("foldImu"), emg: $("foldEmg"), log: $("foldLog") };
     for (const [k, el] of Object.entries(parts)) {
       const slot = view.querySelector(`.slot[data-slot="${k}"]`);
       (slot || $("parking")).appendChild(el);
@@ -524,6 +524,7 @@
     renderLinkTables();
     renderGopro();
     renderEmg();
+    renderEmgView();
     renderImuCard();
     renderReset();
     renderTransport();
@@ -946,6 +947,122 @@
     g.textAlign = "left";
     g.fillText(`±${m}${PLOT === "acc" ? " m/s²" : PLOT === "gyr" ? " °/s" : "°"} · ${WIN} s`, 4 * k, 12 * k);
   }
+  // ---------------- EMG live view (Trigno SDK stream: 5 ms bins of min / max / sum of squares per sensor) ----------------
+  const EMG = { key: "", slots: [], labels: [], binS: 0.005, bins: [], rows: [] };
+  let EMGVIEW = LS.get("emgView", "raw"), EMGSCALE = +LS.get("emgScale", 0);
+  for (const [seg, attr, get, set] of [["emgViewSeg", "v", () => EMGVIEW, (v) => { EMGVIEW = v; LS.set("emgView", v); }],
+                                        ["emgScaleSeg", "s", () => String(EMGSCALE), (v) => { EMGSCALE = +v; LS.set("emgScale", +v); }]]) {
+    for (const b of $(seg).querySelectorAll("button")) {
+      b.classList.toggle("on", b.dataset[attr] === get());
+      b.onclick = () => { set(b.dataset[attr]); for (const x of $(seg).querySelectorAll("button")) x.classList.toggle("on", x === b); };
+    }
+  }
+  $("btnEmgLive").onclick = async () => {
+    const on = !(S && S.emg && S.emg.monitor);
+    $("btnEmgLive").disabled = true;
+    if (on) toast("Starting the Trigno stream (takes ~3 s)…");
+    await tryApi("/api/emg/live", { on });
+  };
+  function emgSetup(meta) {                        // rebuild the rows when the streamed sensors change
+    const key = JSON.stringify([meta.slots, meta.labels]);
+    if (key === EMG.key) return;
+    EMG.key = key; EMG.slots = meta.slots; EMG.labels = meta.labels; EMG.binS = meta.bin_s || 0.005; EMG.bins = [];
+    const box = $("emgTraces");
+    box.innerHTML = meta.slots.map((s, i) => `<div class="emgrow"><div class="emglab"><b>${esc(meta.labels[i])}</b><span class="mono" data-v></span></div><canvas class="emgplot"></canvas></div>`).join("");
+    EMG.rows = [...box.querySelectorAll(".emgrow")].map((el) => ({ el, c: el.querySelector("canvas"), v: el.querySelector("[data-v]") }));
+    sizeEmg();
+  }
+  function sizeEmg() {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    for (const r of EMG.rows) {
+      const w = r.c.clientWidth, h = r.c.clientHeight;
+      if (w && h && (r.c.width !== Math.round(w * dpr) || r.c.height !== Math.round(h * dpr))) { r.c.width = Math.round(w * dpr); r.c.height = Math.round(h * dpr); }
+    }
+  }
+  window.addEventListener("resize", sizeEmg);
+  function onEmg(bins) {
+    if (!EMG.slots.length) return;
+    const last = EMG.bins.length ? EMG.bins[EMG.bins.length - 1][0] : -1;
+    for (const b of bins) {
+      if (b[0] <= last && b[0] > last - 10) continue;        // already have it
+      if (b[0] < last) EMG.bins = [];                         // a new stream started: seq began again
+      EMG.bins.push(b);
+    }
+    if (EMG.bins.length > 6400) EMG.bins.splice(0, EMG.bins.length - 6400);
+  }
+  function renderEmgView() {
+    const m = S && S.emg, meta = m && m.live_meta;
+    if (!m) return;
+    const conn = m.connected, run = meta && meta.running;
+    $("foldEmg").hidden = !m.cfg.enabled && !run;      // EMG off in Settings: no EMG section
+    if (run && meta.slots.length) emgSetup(meta);
+    const btn = $("btnEmgLive");
+    btn.disabled = !conn || m.busy || st2busy();
+    btn.classList.toggle("on", !!m.monitor);
+    btn.lastChild.textContent = m.monitor ? "Live view on" : "Live view";
+    const ns = run ? meta.slots.length : 0;
+    const sum = !conn ? "not connected" : run && !ns ? "no active sensor"
+      : run ? `${ns} sensor${ns === 1 ? "" : "s"} · ${m.streaming ? "recording" : "live"}` : "not streaming";
+    setTxt("sumEmg", sum);
+    if (!run || !ns) {
+      const msg = !conn ? "Connect the Trigno base: Settings → Delsys EMG → Connect."
+        : run ? "No active sensor: switch the sensors on (Trigno Control Utility), then press Live view again."
+        : "Press Live view to watch the EMG, or start a trial with Record EMG on.";
+      if ($("emgTraces").dataset.msg !== msg || EMG.rows.length) {
+        $("emgTraces").innerHTML = `<div class="empty">${esc(msg)}</div>`; $("emgTraces").dataset.msg = msg;
+        EMG.rows = []; EMG.key = "";
+      }
+    } else $("emgTraces").dataset.msg = "";
+  }
+  function st2busy() { return S && (S.state === "starting" || S.state === "stopping"); }
+  function drawEmg() {
+    const B = EMG.bins; if (!B.length) { for (const r of EMG.rows) r.c.getContext("2d").clearRect(0, 0, r.c.width, r.c.height); return; }
+    const n = Math.round(WIN / EMG.binS), s1 = B[B.length - 1][0], s0 = s1 - n;
+    let i0 = B.length - 1; while (i0 > 0 && B[i0 - 1][0] > s0) i0--;
+    const per = 10;                                    // RMS: 10 bins = 50 ms at 2000 Hz
+    EMG.rows.forEach((r, j) => {
+      const c = r.c, g = c.getContext("2d"), w = c.width, h = c.height, k = w / (c.clientWidth || w);
+      g.clearRect(0, 0, w, h);
+      g.strokeStyle = css("--border"); g.lineWidth = 1; g.beginPath();
+      const y0 = EMGVIEW === "rms" ? h - 2 : h / 2; g.moveTo(0, y0); g.lineTo(w, y0); g.stroke();
+      // per pixel column: min / max (raw) or the RMS of the bins in it (moving 50 ms)
+      const cols = new Map();
+      let peak = 0, sq = 0, cnt = 0;
+      const rmsq = [];
+      for (let i = i0; i < B.length; i++) {
+        const d = B[i][1][j]; if (!d || !isFinite(d[0])) continue;
+        const x = Math.floor((B[i][0] - s0) / n * w);
+        const mn = d[0] * 1000, mx = d[1] * 1000;              // V -> mV
+        rmsq.push(d[2]); if (rmsq.length > per) rmsq.shift();
+        const rms = Math.sqrt(rmsq.reduce((a, b) => a + b, 0) / (rmsq.length * 10)) * 1000;
+        const o = cols.get(x) || [Infinity, -Infinity, 0];
+        o[0] = Math.min(o[0], mn); o[1] = Math.max(o[1], mx); o[2] = Math.max(o[2], rms); cols.set(x, o);
+        peak = Math.max(peak, Math.abs(mn), Math.abs(mx)); sq += d[2]; cnt += 10;
+      }
+      const rmsAll = cnt ? Math.sqrt(sq / cnt) * 1000 : 0;
+      let lim = EMGSCALE || (EMGVIEW === "rms" ? Math.max(...[...cols.values()].map((o) => o[2]), 0.01) : Math.max(peak, 0.01));
+      if (!EMGSCALE) { const nice = [0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10]; lim = nice.find((x) => x >= lim) || lim; }
+      g.strokeStyle = css(EMGVIEW === "rms" ? "--accent" : "--roll"); g.lineWidth = Math.max(1, 1 * k); g.beginPath();
+      if (EMGVIEW === "rms") {
+        let first = true;
+        for (const [x, o] of [...cols.entries()].sort((a, b) => a[0] - b[0])) {
+          const y = h - 2 - Math.min(1, o[2] / lim) * (h - 4);
+          if (first) { g.moveTo(x, y); first = false; } else g.lineTo(x, y);
+        }
+      } else {
+        for (const [x, o] of cols) {
+          const ya = h / 2 - Math.max(-1, Math.min(1, o[1] / lim)) * (h / 2 - 2), yb = h / 2 - Math.max(-1, Math.min(1, o[0] / lim)) * (h / 2 - 2);
+          g.moveTo(x + 0.5, ya); g.lineTo(x + 0.5, Math.max(yb, ya + 1));
+        }
+      }
+      g.stroke();
+      g.fillStyle = css("--text-3"); g.font = `${10 * k}px ui-monospace, Consolas, monospace`; g.textAlign = "left";
+      g.fillText(`${EMGVIEW === "rms" ? "0–" : "±"}${lim} mV · ${WIN} s`, 4 * k, 12 * k);
+      const t = `RMS ${rmsAll < 1 ? (rmsAll * 1000).toFixed(0) + " µV" : rmsAll.toFixed(2) + " mV"}`;
+      if (r.v.textContent !== t) r.v.textContent = t;
+    });
+  }
+
   let frameNo = 0;
   function render() {
     frameNo++;
@@ -970,6 +1087,8 @@
         }
       }
     }
+    const emgShown = $("foldEmg").classList.contains("open") && $("foldEmg").closest(".view.on");
+    if (emgShown && frameNo % 2 === 1 && EMG.rows.length) { sizeEmg(); drawEmg(); }
     requestAnimationFrame(render);
   }
   requestAnimationFrame(render);
@@ -1474,6 +1593,7 @@
         if (S.dump && Date.now() - lastListT > 1500) { lastListT = Date.now(); renderFiles(); }
       }
       if (m.f && m.f.length) onRows(m.f);
+      if (m.e && m.e.length) onEmg(m.e);
       if (m.log) addLog(m.log);
     };
     es.onerror = () => { $("connDot").className = "dot"; $("connText").textContent = "Server offline (start.bat)"; };

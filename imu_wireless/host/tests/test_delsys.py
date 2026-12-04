@@ -12,6 +12,9 @@
   D6  the IMU recording itself is unchanged (all frames, none missing); jig trials never start the EMG
   D9  file names: the Settings pattern ({trial} {subject} {task} {date} {trialno}) names the EMG files, Save AUX /
       Save timing off leave those out, columns "all" keeps 16 EMG columns (default: active sensors), emg.json lists them
+  D10 live view: streams between trials (5 ms min/max/sum-of-squares bins, nothing written); a trial joins the
+      stream without a new START, starts on a whole sample with exact values and a valid sync window; Stop keeps the
+      stream, Live view off sends STOP
   D8  tools/emg_sync.py: on a synthetic trial with a known IMU <-> EMG offset and a tap in both, the tap offset is
       within the tap accuracy (10 ms + 3.4 ms) of the truth and inside the timestamp window (error_ms 0)
 
@@ -179,6 +182,40 @@ class EmgWithRecordings(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 self.app.emg.set_cfg({"file_name": bad})
         self.assertEqual(self.app.emg.cfg["file_name"], "{subject}-{task}-{date}-t{trialno}")
+
+    def test_live_view_and_trial_joining_it(self):
+        """D10: Live view streams between trials (bins for the GUI, nothing written); a trial joins the running
+        stream without a new START, its file starts on a whole sample with exact values, its sync window holds the
+        true time of its sample 0, and Stop keeps the stream; Live view off sends STOP."""
+        self.use_sim(start_delay_s=0.3)
+        self.app.emg.preview(True)
+        self.assertTrue(self.app.emg.running and self.app.emg.monitor)
+        time.sleep(0.6)
+        cur, bins = self.app.emg.live_since(0)
+        self.assertGreater(len(bins), 50)
+        self.assertEqual(len(bins[0][1]), 4, "one min/max/ss triple per active sensor")
+        k, c = (bins[0][0] - 1) * 10, 1                   # bin 1 holds samples 0..9: pattern (k % 65536) + c / 16
+        self.assertEqual(bins[0][1][0][:2], [k + c / 16, k + 9 + c / 16])
+        n_start = len(self.cmd_time("START"))
+        d, r = self.record(secs=0.4)
+        self.assertTrue(r["emg"])
+        self.assertEqual(len(self.cmd_time("START")), n_start, "the trial must join the stream, not START again")
+        self.assertEqual(self.cmd_time("STOP"), [], "Stop must keep the live stream")
+        meta = json.load(open(os.path.join(d, "emg.json")))
+        k0 = meta["sync"]["file_start_in_stream"]["emg"]
+        self.assertGreater(k0, 0)
+        with open(os.path.join(d, "emg.csv"), newline="") as f:
+            rows = list(csv.reader(f))
+        self.assertEqual(len(rows) - 1, meta["samples"]["emg"])
+        for i, row in enumerate(rows[1:]):
+            self.assertEqual(float(row[2]), ((k0 + i) % 65536) + 1 / 16, f"file sample {i}")
+        lo, hi = meta["sync"]["emg_t0_window"]
+        truth = self.sim.t_sample0 + k0 / 2000.0
+        self.assertTrue(lo <= truth <= hi, (lo, truth, hi))
+        self.assertTrue(self.app.emg.running)
+        self.app.emg.preview(False)
+        self.assertFalse(self.app.emg.running)
+        self.assertEqual(len(self.cmd_time("STOP")), 1)
 
     def test_two_trials_in_a_row(self):
         self.use_sim()

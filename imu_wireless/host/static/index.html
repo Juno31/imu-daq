@@ -92,6 +92,24 @@
         <div class="pods" id="pods"></div>
       </div>
     </section>
+    <section class="card fold open" id="foldEmg" data-fold="emg">
+      <div class="foldhead" tabindex="0" role="button" aria-expanded="true">
+        <span class="chev">›</span><h2>EMG</h2><span class="foldsum" id="sumEmg"></span>
+        <div class="spacer"></div>
+        <div class="foldtools">
+          <div class="seg" id="emgViewSeg" title="Raw signal (min / max per pixel) or moving RMS (50 ms)">
+            <button data-v="raw" class="on">Raw</button><button data-v="rms">RMS</button>
+          </div>
+          <div class="seg" id="emgScaleSeg" title="Vertical scale (mV)">
+            <button data-s="0" class="on">Auto</button><button data-s="0.2">±0.2</button><button data-s="1">±1</button><button data-s="5">±5 mV</button>
+          </div>
+          <button class="btn small ghost" id="btnEmgLive" title="Keep the Trigno base streaming between trials, to watch the EMG (trials then start without the ~2.6 s START wait). Nothing is saved outside trials."><i class="ic ic-play" aria-hidden="true"></i>Live view</button>
+        </div>
+      </div>
+      <div class="foldbody">
+        <div class="emgtraces" id="emgTraces"></div>
+      </div>
+    </section>
     <section class="card fold open" id="foldLog" data-fold="log">
       <div class="foldhead" tabindex="0" role="button" aria-expanded="true">
         <span class="chev">›</span><h2>Event log</h2><span class="foldsum hint" id="sumLog"></span>
@@ -454,6 +472,7 @@
     </section>
     <div class="divider"><span>Live signals</span></div>
     <div class="slot" data-slot="imu"></div>
+    <div class="slot" data-slot="emg"></div>
     <div class="slot" data-slot="log"></div>
     <div class="viewnext"><a class="btn ghost" href="#cal">‹ 5 · Calibration</a><a class="btn" href="/review">Next: 7 · Data review ›</a></div>
   </section>
