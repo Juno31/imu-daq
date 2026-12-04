@@ -46,16 +46,27 @@
 .rv-spine .fileshead { flex-wrap: wrap; row-gap: 6px; }
 .rv-spine .fileshead .hint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 100%; order: 3; }
 .rv-spine .seg button { padding: 2px 8px; font-size: 12px; }
-.rv-stage { position: relative; height: min(56vh, 520px); border-radius: 10px; background: var(--surface-2); overflow: hidden; }
+.rv-stage { position: relative; height: min(48vh, 460px); border-radius: 10px; background: var(--surface-2); overflow: hidden; }
 .rv-three { position: absolute; inset: 0; }
 .rv-three canvas { transition: filter .3s, opacity .3s; }
 .rv-stage.uncal .rv-three canvas { filter: blur(7px) saturate(.6); opacity: .55; pointer-events: none; }
 .rv-stage .overlay { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); color: var(--text-2); font-size: 12px; }
-.rv-angles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-.rv-angles .a { background: var(--surface-2); border-radius: 8px; padding: 6px 8px; border-top: 3px solid; text-align: center; }
-.rv-angles .a.flex { border-color: var(--roll); } .rv-angles .a.lat { border-color: var(--pitch); } .rv-angles .a.axi { border-color: var(--yaw); }
-.rv-angles b { display: block; font: 600 20px/1.2 var(--mono); }
-.rv-angles small { font-size: 11px; color: var(--text-3); }
+.rv-angles { display: flex; flex-direction: column; gap: 6px; }
+.rv-jt { width: 100%; border-collapse: separate; border-spacing: 0 3px; font-size: 12px; }
+.rv-jt th, .rv-jt td { padding: 3px 6px; text-align: center; }
+.rv-jt thead th { font-weight: 500; font-size: 11px; color: var(--text-3); border-bottom: 3px solid; }
+.rv-jt thead th:first-child { border: 0; }
+.rv-jt thead th.flex { border-color: var(--roll); } .rv-jt thead th.lat { border-color: var(--pitch); } .rv-jt thead th.axi { border-color: var(--yaw); }
+.rv-jt tbody th { text-align: left; font-weight: 500; white-space: nowrap; }
+.rv-jt tbody th small { margin-left: 6px; color: var(--text-3); font-weight: 400; }
+.rv-jt tbody td { font: 600 14px/1.3 var(--mono); background: var(--surface-2); }
+.rv-jt tbody td:nth-child(2) { border-radius: 6px 0 0 6px; } .rv-jt tbody td:last-child { border-radius: 0 6px 6px 0; }
+.rv-curves { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.rv-curves .a { background: var(--surface-2); border-radius: 8px; padding: 6px 8px; border-top: 3px solid var(--accent); text-align: center; }
+.rv-curves b { display: block; font: 600 20px/1.2 var(--mono); }
+.rv-curves small { font-size: 11px; color: var(--text-3); }
+.rv-curves .a.delta b::before { content: "Δ "; font-weight: 400; color: var(--text-3); }
+.rv-angact { display: flex; justify-content: flex-end; }
 
 /* calibration gate (same look as the Spine view) */
 .calgate { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2;

@@ -5,34 +5,8 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
 
-export const qmul = (a, b) => [
-  a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
-  a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
-  a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
-  a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
-];
-export const qconj = (q) => [q[0], -q[1], -q[2], -q[3]];
-export const qnorm = (q) => { const n = Math.hypot(...q) || 1; return q.map((v) => v / n); };
-const qpos = (q) => (q[0] < 0 ? q.map((v) => -v) : q);
-export function qpow(q, f) {
-  q = qpos(q);
-  const s = Math.hypot(q[1], q[2], q[3]);
-  if (s < 1e-9) return [1, 0, 0, 0];
-  const th = 2 * Math.atan2(s, q[0]) * f, k = Math.sin(th / 2) / s;
-  return [Math.cos(th / 2), q[1] * k, q[2] * k, q[3] * k];
-}
-export function eulerXYZ(q) {                // intrinsic X-Y-Z -> [flexion, lateral, axial] deg
-  const D = 180 / Math.PI, [w, x, y, z] = q;
-  const r00 = 1 - 2 * (y * y + z * z), r01 = 2 * (x * y - w * z), r02 = 2 * (x * z + w * y);
-  const r12 = 2 * (y * z - w * x), r22 = 1 - 2 * (x * x + y * y);
-  return [Math.atan2(-r12, r22) * D, Math.asin(Math.max(-1, Math.min(1, r02))) * D, Math.atan2(-r01, r00) * D];
-}
-// segment rotation from standing in the body frame: B^-1 (q q0^-1) B
-export function segment(q, q0, B) {
-  if (!q || !q0 || !isFinite(q[0])) return null;
-  const g = qmul(q, qconj(q0)), b = B || [1, 0, 0, 0];
-  return qnorm(qmul(qmul(qconj(b), g), b));
-}
+import { qmul, qconj, qpow } from "/static/spinemath.js";
+export { qmul, qconj, qnorm, qpow, eulerXYZ, segment } from "/static/spinemath.js";
 
 const ORDER = ["pelvis", "L5", "L4", "L3", "L2", "L1", "T12", "T11", "T10", "T9", "T8", "T7", "T6", "T5", "T4", "T3", "T2", "T1"];
 const idx = Object.fromEntries(ORDER.map((n, i) => [n, i]));
@@ -41,7 +15,7 @@ const MODEL_HEIGHT_CM = 180;
 
 // IMU layouts (which levels carry a sensor) live in braces.js, shared with the main page's classic scripts.
 import { NODE_OF, SENSOR_SEGS, SENSOR_NODES } from "/static/braces.js";
-export { BRACES, NODE_OF, BRACE, SENSOR_SEGS, UP, LO, SENSOR_NODES, braceFor, useBrace, labelBrace } from "/static/braces.js";
+export { BRACES, NODE_OF, BRACE, SENSOR_SEGS, UP, LO, ANGLES, SENSOR_NODES, braceFor, useBrace, labelBrace } from "/static/braces.js";
 const nodeOf = (s) => NODE_OF[s] || s;
 // segQ: {segment name: body-frame rotation from standing, or null}. Levels between two sensors share
 // the relative rotation equally; levels above the top sensor follow it. Without a pelvis (S1 / S2) sensor,

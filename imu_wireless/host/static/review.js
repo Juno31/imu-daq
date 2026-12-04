@@ -1,7 +1,8 @@
 // Review page: open a finished recording, plot its IMU signals, replay the spine model.
 // Copy of the IMU DAQ GUI's review.js (same layout); data come from /api/review (imu_wireless/host/review_data.py).
 // EMG: the trial's Delsys Trigno EMG (review_data.py _emg); the card stays hidden when D.emg is null.
-import { createSpine, segment, eulerXYZ, qmul, qconj, SENSOR_SEGS, UP, LO, useBrace } from "/static/spinemodel.js";
+import { createSpine, segment, eulerXYZ, qmul, qconj, SENSOR_SEGS, UP, LO, ANGLES, useBrace } from "/static/spinemodel.js";
+import { alignQ, spineAngles } from "/static/spinemath.js";
 
 const $ = (id) => document.getElementById(id);
 const RAD2DEG = 180 / Math.PI;
@@ -143,6 +144,8 @@ async function openRec(rel) {
   if (my !== loadSeq) return;                 // a newer click won
   if (!j.ok) { toast("Cannot open: " + (j.error || "unknown error"), true); $("rvTitle").textContent = rel; return; }
   D = j; anyway = false;
+  // spine_cal.json's q0 / B are in the jig-aligned frame (3a): put the recorded quaternions in it too
+  if (D.imu && D.cal && D.cal.align) for (const [n, p] of Object.entries(D.imu.pods)) if (p.q) p.q = p.q.map((q) => alignQ(D.cal.align, n, q));
   if (D.imu && useBrace(Object.keys(D.imu.pods)) && spine) spine.markSensors();   // 8-IMU brace or 6-IMU set
   LS.set("last", rel);
   history.replaceState(null, "", "/review?rel=" + encodeURIComponent(rel));
@@ -626,13 +629,60 @@ function updateSpine() {
   const segQ = Object.fromEntries(SENSOR_SEGS.map((s) => [s, seg(cs.map[s])]));
   const a = segQ[UP], b = segQ[LO];
   if (spine) spine.pose(a && b ? segQ : null);
-  angleBox(a && b ? eulerXYZ(qmul(qconj(b), a)) : null);
+  angleBox(anglesAt(cs, i));
 }
-function angleBox(a) {
-  const el = $("rvAngles"), names = [["flex", "Flexion"], ["lat", "Lat. bend"], ["axi", "Axial rot."]];
-  if (!el.children.length) el.innerHTML = names.map(([c, n]) => `<div class="a ${c}"><b>—</b><small>${n}</small></div>`).join("");
-  [...el.children].forEach((c, k) => { c.firstChild.textContent = a && isFinite(a[k]) ? a[k].toFixed(1) + "°" : "—"; });
+// key angles at frame i: joint matrix (each region's upper sensor relative to its lower one) + kyphosis / lordosis
+function anglesAt(cs, i) {
+  const qa = Object.fromEntries(Object.entries(D.imu.pods).map(([n, p]) => [n, p.q ? p.q[i] : null]));
+  return spineAngles(ANGLES, qa, { q0: D.cal.q0, B: cs.B, align: D.cal.align }, cs.map);
 }
+const f1 = (v) => (v != null && isFinite(v) ? v.toFixed(1) + "°" : "—");
+function angleBox(r) {
+  const el = $("rvAngles"), J = ANGLES.joints || [];
+  if (el.dataset.layout !== BRACE_KEY()) {
+    el.dataset.layout = BRACE_KEY();
+    el.innerHTML = `<table class="rv-jt"><thead><tr><th></th><th class="flex">Flexion</th><th class="lat">Lat. bend</th><th class="axi">Axial rot.</th></tr></thead><tbody>`
+      + J.map((j) => `<tr data-k="${j.key}"><th>${j.label}<small>${j.up}–${j.lo}</small></th><td></td><td></td><td></td></tr>`).join("")
+      + `</tbody></table><div class="rv-curves">`
+      + [["kyph", "Kyphosis", ANGLES.kyphosis], ["lord", "Lordosis", ANGLES.lordosis]].map(([c, n, d]) =>
+        `<div class="a ${c}"><b>—</b><small>${n}${d ? ` · ${d.up}–${d.lo}` : " · not defined for this layout"}</small></div>`).join("") + `</div>`;
+  }
+  for (const tr of el.querySelectorAll("tbody tr")) {
+    const v = r && r.joints[tr.dataset.k];
+    [...tr.querySelectorAll("td")].forEach((td, k) => { td.textContent = f1(v && v[k]); });
+  }
+  const tiles = el.querySelectorAll(".rv-curves .a");
+  tiles[0].firstChild.textContent = f1(r && r.kyphosis);
+  tiles[1].firstChild.textContent = f1(r && r.lordosis);
+  for (const t of tiles) t.classList.toggle("delta", !!r && !r.absolute);
+  $("rvAngCap").textContent = !r ? "Needs the still hold and forward bend (spine_cal.json) of this recording."
+    : "Joint angles: upper sensor relative to lower, 0 in the still hold; flexion +forward, lateral bend +left, axial rotation +left. "
+      + (r.absolute ? "Kyphosis / lordosis: sagittal angle between the two sensors' surfaces, standing curvature included (jig-aligned IMUs); + = kyphotic / lordotic."
+        : "Kyphosis / lordosis shown as change from the still hold (Δ): this recording has no jig alignment, so the standing curvature is unknown.");
+}
+const BRACE_KEY = () => (ANGLES.joints || []).map((j) => j.key).join(",");
+// all frames -> CSV in the browser's downloads
+function anglesCsv() {
+  if (!D || !D.imu) return;
+  const cs = calState();
+  if (!cs.live) { toast("No spine calibration for this recording: nothing to export", true); return; }
+  const J = ANGLES.joints || [], ax = ["flex", "lat", "axial"];
+  // curvature columns: kyphosis_deg / lordosis_deg (standing curvature included) or *_delta_deg (change from the still hold)
+  const d = !(D.cal.align && cs.B) ? "_delta" : "";
+  const head = ["t_s", "frame", ...J.flatMap((j) => ax.map((a) => `${j.key}_${j.up}_${j.lo}_${a}_deg`)), `kyphosis${d}_deg`, `lordosis${d}_deg`];
+  const rows = [head.join(",")];
+  for (let i = 0; i < D.imu.t.length; i++) {
+    const r = anglesAt(cs, i);
+    const v = (x) => (x != null && isFinite(x) ? x.toFixed(3) : "");
+    rows.push([D.imu.t[i].toFixed(5), D.imu.frame[i], ...J.flatMap((j) => [0, 1, 2].map((k) => v(r.joints[j.key] && r.joints[j.key][k]))), v(r.kyphosis), v(r.lordosis)].join(","));
+  }
+  if (D.imu.step > 1) toast(`Long recording: the CSV has every ${D.imu.step}th frame (as shown on this page)`);
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([rows.join("\n") + "\n"], { type: "text/csv" }));
+  a.download = `${(D.meta.rel || "trial").split(/[\\/]/).pop()}_spine_angles.csv`;
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+$("rvAngCsv").onclick = anglesCsv;
 
 // ---------------- playback ----------------
 let lastTs = 0;

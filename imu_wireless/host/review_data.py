@@ -186,6 +186,7 @@ def _cal(folder):
     sc = _json(os.path.join(folder, "spine_cal.json"))
     if sc and sc.get("q0"):
         return {"q0": sc.get("q0"), "B": sc.get("B"), "map": sc.get("map"), "height_cm": sc.get("height_cm"),
+                "align": sc.get("align"),     # jig offsets q0 was taken with (q_aligned = conj(offset) * q)
                 "source": "spine_cal.json (saved with this recording)"}
     return None
 
