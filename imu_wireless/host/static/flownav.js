@@ -7,7 +7,7 @@
 (function () {
   const STEPS = [
     { key: "connect", n: 1, label: "Connect & check", href: "/#connect" },
-    { key: "session", n: 2, label: "Session & participant", href: "/#session", subs: [["session", "a", "Session"], ["participant", "b", "Participant"]] },
+    { key: "session", n: 2, label: "Session & participant", href: "/#session" },
     { key: "cal", n: 3, label: "Calibration", href: "/#cal", subs: [["cal-jig", "a", "Jig alignment"], ["cal-still", "b", "Still hold"], ["cal-bend", "c", "Forward bend"]] },
     { key: "record", n: 4, label: "Task recording", href: "/#record" },
     { key: "mvc", n: 5, label: "MVC / RVC", href: "/#mvc" },

@@ -907,3 +907,7 @@ body[data-route="record"] .view[data-view="record"] .emgtraces { gap: 4px; }
 .calemg { display: grid; grid-template-columns: minmax(320px, 1fr) minmax(0, 2fr); gap: 12px; align-items: start; }
 .calgroup .slot > .fold { margin: 0; }
 @media (max-width: 1300px) { .calcards { grid-template-columns: minmax(0, 1fr); } .calemg { grid-template-columns: minmax(0, 1fr); } }
+
+/* step 2: one minimal Session & participant form (2026-12-04, user) */
+.recfields { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 12px; }
+@media (max-width: 900px) { .recfields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
