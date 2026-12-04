@@ -36,6 +36,7 @@ async function loadList() {
 function sessTitle(s) {
   if (s.task === "static_cal") return "Static calibration";
   if (s.task === "jigcal") return `Six-face jig calibration · trial ${String(s.trial_n).padStart(2, "0")}`;
+  if (s.emg_only) return `${s.task_name || s.task} · rep ${String(s.trial_n).padStart(2, "0")}`;   // EMG offset, MVC, RVC (no IMU)
   const tk = TASKS.find((x) => x.key === s.task);
   if (s.task) return `${tk ? tk.name : s.task_name || s.task} · trial ${String(s.trial_n).padStart(2, "0")}`;
   return [s.subject, s.trial].filter(Boolean).join(" · ") || s.name;
@@ -57,10 +58,12 @@ function renderList() {
       : `<span class="pill ok tag">complete</span>`;
     if (s.sync === true) tag = `<span class="pill ok tag">SYNC <i class="ic ic-check" aria-hidden="true"></i></span>`;
     else if (s.sync === false) tag = `<span class="pill bad tag">SYNC <i class="ic ic-x" aria-hidden="true"></i></span>`;
+    if (s.emg_only) tag = `<span class="pill tag">EMG only</span>`;
     if (s.aborted) tag = `<span class="pill warn tag">ABORTED</span>`;
     el.innerHTML = `<span class="who"></span>${tag}<span class="meta"></span>`;
     el.querySelector(".who").textContent = sessTitle(s);
-    el.querySelector(".meta").textContent = `${(s.started || "").slice(11, 16)} · ${s.duration_s ?? 0} s · ${(s.frames ?? 0).toLocaleString()} frames` + (s.missing ? ` · ${s.missing} missing` : "");
+    el.querySelector(".meta").textContent = s.emg_only ? `${(s.started || "").slice(11, 16)} · ${s.duration_s ?? 0} s · ${(s.samples ?? 0).toLocaleString()} EMG samples` + (s.notes ? ` · ${s.notes}` : "")
+      : `${(s.started || "").slice(11, 16)} · ${s.duration_s ?? 0} s · ${(s.frames ?? 0).toLocaleString()} frames` + (s.missing ? ` · ${s.missing} missing` : "");
     el.title = s.rel || s.name;
     el.onclick = () => openRec(s.rel);
     box.appendChild(el);
@@ -168,7 +171,7 @@ async function openRec(rel) {
 
 function renderInfo() {
   const m = D.meta;
-  const title = m.task_name ? `${m.task_name} · trial ${String(m.trial ?? "").padStart(2, "0")}` : (m.session || m.rel);
+  const title = m.task_name ? `${m.task_name} · ${String(m.task || "").startsWith("emg_") ? "rep" : "trial"} ${String(m.trial ?? "").padStart(2, "0")}` : (m.session || m.rel);
   $("rvName").textContent = title;
   $("rvRel").textContent = m.rel;
   $("rvTitle").textContent = `${m.subject || ""} · ${title}`;

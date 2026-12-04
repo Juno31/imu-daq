@@ -1149,8 +1149,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/info":
                 d = recorder.subject_dir(APP.data_dir, q.get("date"), q.get("subject"))
                 return self._json({"ok": True, "dir": d,
-                                   "session_info": recorder.read_json(os.path.join(d, "session_info.json")),
-                                   "participant": recorder.read_json(os.path.join(d, "participant.json")),
+                                   "session_info": recorder.read_record(d)["session"],     # one record: session_record.json
+                                   "participant": recorder.read_record(d)["participant"],
+                                   "record_source": recorder.read_record(d)["source"],
                                    "jig_alignment": recorder.read_json(os.path.join(d, "jig_alignment.json")),
                                    "jig_calibration": APP.latest_jigcal(q.get("date"), q.get("subject")),
                                    "last_session_info": recorder.read_json(os.path.join(APP.data_dir, "session_info_last.json"))})
@@ -1362,21 +1363,31 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(APP.cal_from_recording(b.get("kind"), b.get("rel")))
             if path == "/api/info":
                 kind = b.get("kind")
-                if kind not in ("session_info", "participant", "jig_alignment"):
+                if kind not in ("record", "session_info", "participant", "jig_alignment"):
                     raise ValueError("unknown info kind")
                 d = recorder.subject_dir(APP.data_dir, b.get("date"), b.get("subject"))
                 os.makedirs(d, exist_ok=True)
                 data = dict(b.get("data") or {}, saved=time.strftime("%Y-%m-%d %H:%M:%S"))
-                recorder.write_json(os.path.join(d, kind + ".json"), data)
-                if kind == "session_info":
-                    recorder.write_json(os.path.join(APP.data_dir, "session_info_last.json"), data)
-                APP.log("ok", f"saved {kind}.json for {os.path.relpath(d, APP.data_dir)}")
-                if kind == "participant":                # also the one sheet of all participants
+                if kind == "jig_alignment":
+                    recorder.write_json(os.path.join(d, kind + ".json"), data)
+                    APP.log("ok", f"saved {kind}.json for {os.path.relpath(d, APP.data_dir)}")
+                    return self._json({"ok": True})
+                # session + participant are one record (session_record.json). kind "record": data = {session, participant};
+                # the older kinds save one part and keep the other.
+                raw = b.get("data") or {}
+                sess = raw.get("session") if kind == "record" else raw if kind == "session_info" else None
+                part = raw.get("participant") if kind == "record" else raw if kind == "participant" else None
+                rec = recorder.write_record(d, sess, part)
+                if sess is not None:
+                    recorder.write_json(os.path.join(APP.data_dir, "session_info_last.json"), rec["session"])
+                APP.log("ok", f"saved {recorder.RECORD}.json for {os.path.relpath(d, APP.data_dir)}")
+                data = rec["participant"] or {}
+                if part is not None:                     # also the one sheet of all participants
                     subj = os.path.basename(d)
                     day = os.path.basename(os.path.dirname(d))
                     err = participants.upsert(APP.data_dir, subj, data, f"20{day[:2]}-{day[2:4]}-{day[4:]}")
                     if err:
-                        APP.log("warn", f"participant {subj}: participant.json saved, but {err}")
+                        APP.log("warn", f"participant {subj}: {recorder.RECORD}.json saved, but {err}")
                         return self._json({"ok": True, "warning": err})
                     APP.log("ok", f"{participants.FILE}: {subj} updated")
                 return self._json({"ok": True})

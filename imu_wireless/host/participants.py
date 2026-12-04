@@ -19,6 +19,8 @@ import xml.etree.ElementTree as ET
 import zipfile
 from xml.sax.saxutils import escape
 
+import recorder
+
 FILE = "participants.xlsx"
 
 # participant.json key -> column header, in sheet order
@@ -195,15 +197,14 @@ def _date_of(folder):              # data/261128/sub01 -> 2026-11-28
 def _scan(root):
     """subject -> {"data": newest participant.json, "dates": [...]} and subject -> {"recordings", "tasks", "last"}."""
     found = {}
-    for p in glob.glob(os.path.join(root, "*", "*", "participant.json")):
-        folder = os.path.dirname(p)
+    files = glob.glob(os.path.join(root, "*", "*", "session_record.json")) + glob.glob(os.path.join(root, "*", "*", "participant.json"))
+    for folder in sorted({os.path.dirname(p) for p in files}):
         subj, date = os.path.basename(folder), _date_of(folder)
         if not date:
             continue
-        try:
-            with open(p, encoding="utf-8") as f:
-                data = json.load(f)
-        except (OSError, ValueError):
+        # session_record.json, else the older participant.json
+        data = recorder.read_record(folder)["participant"]
+        if not isinstance(data, dict):
             continue
         e = found.setdefault(subj, {"data": None, "date": "", "dates": set()})
         e["dates"].add(date)

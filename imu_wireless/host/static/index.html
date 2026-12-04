@@ -287,7 +287,7 @@
         <h2>Session notes</h2>
         <textarea id="si_notes" rows="3" placeholder="Deviations from the protocol, equipment swaps, interruptions…"></textarea>
         <div class="applyrow"><p class="cap" id="siState">Not saved yet.</p>
-          <button class="btn" id="btnSessSave">Save session</button></div>
+          <button class="btn" id="btnSessSave">Save session &amp; participant</button></div>
       </section>
     </div>
     <div class="divider" id="participant"><span>Participant</span><span class="hint" id="piWho"></span></div>
@@ -307,7 +307,7 @@
         <h2>Identification</h2>
         <div class="pairrow">
           <label>Name<input id="pi_name" placeholder="participant's name" autocomplete="off"
-            title="Kept in participant.json and participants.xlsx; file and folder names use the Subject ID only"></label>
+            title="Kept in session_record.json and participants.xlsx; file and folder names use the Subject ID only"></label>
           <label>Subject ID<input id="pi_subject" placeholder="sub01" autocomplete="off" spellcheck="false"
             title="Folder name of this participant's recordings (letters, digits, _ and -). Same field as in the Session card."></label>
         </div>
@@ -355,8 +355,8 @@
         <h2>Trial notes <span class="hint">&nbsp;saved with every trial</span></h2>
         <input id="notes" placeholder="optional" autocomplete="off" title="Saved with every trial">
         <div class="applyrow">
-          <p class="cap" id="subjHint">Saved in the subject folder as participant.json and in participants.xlsx.</p>
-          <button class="btn" id="btnSubjApply">Save participant</button>
+          <p class="cap" id="subjHint">Saved with the session as session_record.json in the subject folder, and in participants.xlsx.</p>
+          <button class="btn" id="btnSubjApply">Save session &amp; participant</button>
         </div>
       </section>
     </div>

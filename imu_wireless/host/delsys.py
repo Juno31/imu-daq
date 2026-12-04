@@ -84,7 +84,7 @@ class Port:
 
 FILE_FIELDS = ("trial", "subject", "task", "date", "trialno")
 RESERVED = {"imu", "imu_filled", "imu_corrected", "events", "session", "summary", "emg", "spine_cal", "participant",
-            "session_info", "jig_alignment", "jig_calibration"}
+            "session_info", "session_record", "jig_alignment", "jig_calibration"}
 SAFE = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.")
 
 

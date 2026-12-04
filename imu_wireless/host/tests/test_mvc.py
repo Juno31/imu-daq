@@ -305,6 +305,26 @@ class Mvc(unittest.TestCase):
         self.assertTrue(wait_for(lambda: not self.app.mvc.active, 20))
         self.assertFalse(self.app.mvc.last["aborted"])
 
+    def test_emg_only_recordings_in_review(self):
+        """R3: the EMG offset and MVC / RVC reps are in the Data review list and open as EMG-only recordings."""
+        import review_data
+        self.use_sim()
+        self.app.mvc.start({"date": "261204", "subject": "M01", "test": "rest", "hold_s": 3})
+        self.assertTrue(wait_for(lambda: not self.app.mvc.active, 20))
+        _, last = self.run_trial("ext", 1.0)
+        items = {x["rel"]: x for x in review_data.sessions(self.app.data_dir)}
+        rest = [x for x in items.values() if x["task"] == "emg_rest"]
+        self.assertEqual(len(rest), 1)
+        self.assertTrue(rest[0]["emg_only"] and rest[0]["samples"] > 4000)
+        self.assertEqual(items[last["rel"]]["task"], "emg_mvc")
+        d = review_data.load(os.path.join(self.app.data_dir, last["rel"]), self.app.data_dir)
+        self.assertIsNone(d["imu"])
+        self.assertEqual(d["meta"]["task"], "emg_mvc")
+        self.assertEqual([c["name"] for c in d["emg"]["channels"]], ["ESL", "ESR"])
+        self.assertEqual(d["emg"]["t0"], 0.0)
+        self.assertIsNotNone(d["emg"]["channels"][0]["ref_mv"], "its own MVC reference is found")
+        self.assertEqual([e["detail"] for e in d["events"]], ["get ready", "start", "stop"])
+
     def test_default_protocol(self):
         """M9: the lab's three tests by default; an untouched first default in settings is replaced."""
         p = mvc.check_protocol(mvc.DEFAULT_PROTOCOL)
