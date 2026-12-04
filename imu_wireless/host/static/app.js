@@ -1670,7 +1670,7 @@
   }
 
   // ---------------- spine panel (left, wide screens, Task recording only) ----------------
-  const mq = matchMedia("(min-width: 1500px)"), fr = $("spineFrame");
+  const mq = matchMedia("(min-width: 1280px)"), fr = $("spineFrame");   // = the three-column Task recording layout (app.css)
   function spineApply() {
     const want = mq.matches && ROUTE === "record";
     if (want && fr.dataset.on !== "1") { fr.dataset.on = "1"; fr.src = "/spine?embed=1"; }
