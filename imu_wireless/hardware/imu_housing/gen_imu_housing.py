@@ -8,7 +8,8 @@
 - Walls round the board, with an opening over each edge: the two STEMMA QT sockets (short edges) and the pad rows
   (long edges: RST / INT wires). The corners stay closed; the lid grips there.
 - Lid: a flat cover with four corner posts that slide into the pocket corners (press fit on the walls, as the mux
-  housing) and press the board down onto the pads. Pull straight up to open.
+  housing) and press the board down onto the pads. Pull straight up to open. Two 2.5 mm windows show the green
+  power LED (one for each way round the board can sit).
 - The bottom 3 mm keeps the outline of the previous housing (OX x OY), so it still drops into the pockets of the
   six-face jig (housing_jig.py); above that the body steps out at 45 degrees (prints without supports).
 - Snap hole in the centre of the base (flat bottom) presses onto a gel ECG electrode's stud.
@@ -27,6 +28,7 @@ BRD_X, BRD_Y, PCB, BRD_R = 25.4, 22.86, 1.6, 2.54
 HOLE_D = 2.5                       # mounting holes
 HOLE_DX, HOLE_DY = 20.32, 17.78    # hole centre spacing (0.1" in from each edge)
 SOCKET_W, SOCKET_H = 8.5, 3.2      # STEMMA QT JST-SH socket at the middle of each short edge (+-X), height above PCB
+LED_X, LED_Y = -11.176, 4.064     # green power LED D1 from the board centre (Adafruit_BNO08x.brd: 1.524, 15.494 from the corner)
 PADROW_HALF = 7.0                  # opening over the pad row on each long edge (+-Y), half length
 
 # ---------------- housing ----------------
@@ -42,6 +44,7 @@ LID_T = 1.2
 LID_FIT = 0.05                     # lid posts <-> pocket walls, each side (press fit; value of the mux housing)
 POST = 3.2                         # lid corner post size (value of the mux housing)
 SOCK_GAP = 1.0                     # opening wider than the socket body
+LED_HOLE = 2.5                     # window in the lid over the power LED; one more at the mirrored spot (board turned 180 degrees)
 R_OUT = 1.2                        # corner radius of the bottom outline
 JIG_MARGIN = 0.4                   # bottom outline = board + this per side: unchanged, it is what the jig pockets fit
 JIG_DEPTH = 3.0                    # jig pocket depth (housing_jig.POCKET): the bottom outline is kept at least this high
@@ -109,6 +112,8 @@ def lid(tag=None):
             cx, cy = sx * (PKX / 2 - POST / 2), sy * (PKY / 2 - POST / 2)
             corner = cq.Workplane("XY").workplane(offset=-post_h).center(cx, cy).rect(POST, POST).extrude(post_h)
             l = l.union(corner.intersect(inner))
+    for x, y in ((LED_X, LED_Y), (-LED_X, -LED_Y)):                 # power LED windows: the board fits either way round
+        l = l.cut(cq.Workplane("XY").center(x, y).circle(LED_HOLE / 2).extrude(LID_T))
     if tag:
         l = l.cut(cq.Workplane("XY").workplane(offset=LID_T - 0.4).text(tag, 4.0, 1, halign="center", valign="center", kind="bold"))
     return l
