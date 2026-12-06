@@ -470,7 +470,7 @@
   document.addEventListener("click", (e) => { if (!e.target.closest(".rstnav")) rstMenu(false); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") rstMenu(false); });
   const RST_EV = { pulse: "reset", soft: "soft reset", off: "power off", on: "power on", reboot: "reboot", refused: "refused",
-    recovered: "recovered", stuck: "still stuck" };
+    recovered: "recovered", stuck: "still stuck", set: "set" };
   function renderReset() {
     const W = (S.conn && S.conn.wires) || {}, conn = S.link && S.link.connected, wifi = S.link && (S.link.kind === "wifi" || S.link.kind === "dongle");
     const exI = S.excluded_imus || [];             // excluded IMUs (Connection check) are not marked as down
@@ -520,12 +520,68 @@
     const ev = ((S.conn && S.conn.resets) || []).slice().reverse();
     const lh = ev.length ? ev.map((e) => {
       const tm = new Date(e.t * 1000).toTimeString().slice(0, 8);
-      const what = { imu: e.target, mux: `Mux ${e.target}`, pwr: `bus ${e.target}`, bus: `I2C bus ${e.target}`, teensy: "Teensy", auto: "automatic resets" }[e.what] || e.what;
+      const what = { imu: e.target, mux: `Mux ${e.target}`, pwr: `bus ${e.target}`, bus: `I2C bus ${e.target}`, teensy: "Teensy", auto: "automatic resets", i2c: `I2C clock ${e.target} kHz` }[e.what] || e.what;
       const tail = (e.event === "refused" ? ` (${e.why})` : e.what === "bus" ? ` (${(e.why || "").replace("clocks:", "").replace(",", " clocks, ")})` : "") +
         (e.by === "auto" || e.by === "boot" ? ` · ${e.by}` : "");
       return `<li class="${e.event === "refused" || e.by === "auto" ? "warn" : ""}"><span class="t">${tm}</span>${esc(what)} ${esc(e.what === "auto" ? e.event : RST_EV[e.event] || e.event)}${esc(tail)}</li>`;
     }).join("") : `<li class="t">none since connecting</li>`;
     if ($("rstLog").dataset.h !== lh) { $("rstLog").dataset.h = lh; $("rstLog").innerHTML = lh; }
+  }
+
+  // ---------------- IMU restarts: why each IMU was lost, and whether its heading survived (firmware 2.4) ----------------
+  $("rsKhz").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-khz]"); if (!b || b.disabled || b.classList.contains("on")) return;
+    hwReset("i2c", b.dataset.khz, `I2C clock ${b.dataset.khz} kHz`);
+  });
+  const RS_WHY = { i2c: "I2C errors", silent: "silent", selfreset: "chip restarted", "": "lost" };
+  const RS_BY = { self: "restarted by itself", host: "reset by the board", unknown: "set up again", none: "" };
+  function renderRestarts() {
+    const R = (S.conn && S.conn.restarts) || { per: {}, events: [], boots: 0 }, conn = S.link && S.link.connected;
+    const names = S.board_pods && S.board_pods.length ? S.board_pods : ["T1", "T7", "T12", "L3", "L5", "S2"];
+    const z = { i2c: 0, silent: 0, selfreset: 0, other: 0, kept: 0, restarted: 0 };
+    const cell = (v, cls) => `<td class="${v ? cls : "zero"}">${v}</td>`;
+    let tot = { ...z };
+    const body = names.map((n, i) => {
+      const d = R.per[n] || z;
+      for (const k in tot) tot[k] += d[k] || 0;
+      return `<tr><th>${esc(n)}</th><td class="bus">${i < 3 ? "A" : "B"}</td>${cell(d.i2c + d.other, "warn")}${cell(d.silent, "warn")}` +
+        `${cell(d.selfreset, "bad")}${cell(d.kept, "good")}${cell(d.restarted, "bad")}</tr>`;
+    }).join("");
+    const h = `<thead><tr><th>IMU</th><th>bus</th><th title="10 I2C transfers in a row failed">lost: I2C errors</th>` +
+      `<th title="It answered but sent no report for 0.3 s">lost: silent</th><th title="The BNO085 sent its own start-up message: it restarted by itself">chip restarted</th>` +
+      `<th title="Came back without any reset: same heading">heading kept</th><th title="Reset: new heading (re-zero or new jig alignment)">restarted</th></tr></thead>` +
+      `<tbody>${body}<tr class="tot"><th colspan="2">Teensy starts</th><td colspan="5" class="${R.boots ? "bad" : "zero"}">${R.boots}` +
+      `${R.boot_cause ? ` · last start: ${esc(R.boot_cause)}` : ""}</td></tr></tbody>`;
+    if ($("rsTable").dataset.h !== h) { $("rsTable").dataset.h = h; $("rsTable").innerHTML = h; }
+    const pill = $("rsPill"), since = R.since ? new Date(R.since * 1000).toTimeString().slice(0, 5) : "";
+    if (!conn) { pill.textContent = "—"; pill.className = "pill"; }
+    else if (!R.fw_reports) { pill.textContent = "NEEDS FIRMWARE 2.4"; pill.className = "pill warn"; }
+    else if (!tot.restarted && !R.boots && !tot.kept) { pill.textContent = `NONE SINCE ${since}`; pill.className = "pill good"; }
+    else { pill.textContent = `${tot.restarted + (R.boots ? ` + ${R.boots} TEENSY` : "")} RESTARTED · ${tot.kept} KEPT · SINCE ${since}`;
+      pill.className = "pill " + (tot.restarted || R.boots ? "warn" : "good"); }
+    for (const b of $("rsKhz").querySelectorAll("button")) {
+      b.classList.toggle("on", conn && R.i2c_khz === +b.dataset.khz); b.disabled = !conn || !R.fw_reports;
+    }
+    // what the counts point to (only what the counts themselves show)
+    const busOf = (k) => names.filter((n, i) => (i < 3) === (k === "A")).reduce((a, n) => a + ((R.per[n] || z).i2c || 0), 0);
+    const hints = [];
+    if (!R.fw_reports && conn) hints.push("This Teensy firmware resets an IMU on every loss and gives no cause: upload firmware 2.4 (firmware/teensy_imu_wifi).");
+    if (R.boots) hints.push(`The Teensy itself started ${R.boots} time(s): every IMU restarts with it. “power-up” = its 5 V supply dropped or was switched (battery, USB cable, power bank cutting out).`);
+    if (tot.selfreset) hints.push("Chip restarted: the BNO085 itself started again. A dip of its 3.3 V does that, so check the red / black wires of its cable and the connector first (not SDA / SCL).");
+    if (busOf("A") + busOf("B")) hints.push(`I2C errors: bus A ${busOf("A")}, bus B ${busOf("B")}. All three IMUs of a bus at the same moment = the cable or connector between the Teensy and that mux; one IMU = its own cable.` +
+      (R.i2c_khz === 400 ? " To test the signal itself, switch to 100 kHz and repeat the same movement." : ""));
+    const ht = hints.join(" ");
+    if ($("rsHint").textContent !== ht) $("rsHint").textContent = ht;
+    const ev = (R.events || []).slice().reverse();
+    const lh = ev.length ? ev.map((e) => {
+      const tm = new Date(e.t * 1000).toTimeString().slice(0, 8);
+      const txt = e.kind === "imu_lost" ? `${e.target} lost: ${RS_WHY[e.cause] || e.cause}`
+        : e.kind === "imu_back" ? `${e.target} back, heading kept (${e.down_ms} ms)`
+        : e.kind === "imu_restart" ? `${e.target} restarted: ${RS_BY[e.reset_by] || e.reset_by} (${e.down_ms} ms)`
+        : e.kind === "teensy_boot" ? `Teensy started: ${e.note}` : `bus ${e.target}: ${e.note}`;
+      return `<li class="${e.kind === "imu_back" ? "" : "warn"}"><span class="t">${tm}</span>${esc(txt)}${e.recording ? " · rec" : ""}</li>`;
+    }).join("") : `<li class="t">none since the GUI started</li>`;
+    if ($("rsLog").dataset.h !== lh) { $("rsLog").dataset.h = lh; $("rsLog").innerHTML = lh; }
   }
 
   function renderLinkTables() {
@@ -708,6 +764,7 @@
     renderEmgView();
     renderImuCard();
     renderReset();
+    renderRestarts();
     renderTransport();
     renderPods();
     renderJigRec(); renderCalRec();

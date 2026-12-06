@@ -9,6 +9,7 @@ not stop a recording; closing this window does (the PC files are closed, the boa
 """
 import argparse
 import collections
+import csv
 import json
 import os
 import re
@@ -140,6 +141,13 @@ class App:
         self.ping_t = self.pong_t = None                  # 'p' sent / '@pong' back: the XIAO -> Teensy wire
         self.ping_unanswered = 0
         self.resets = collections.deque(maxlen=20)        # the firmware's @reset lines (newest last)
+        # Restart log: every time an IMU was lost / came back / was reset, the Teensy started or a bus had to be
+        # freed, with the cause the firmware gives (2.4). Shown in the connection check and appended to
+        # data/imu_restart_log.csv, so a session's restarts can be counted afterwards.
+        self.restart_log = collections.deque(maxlen=200)
+        self.restart_since = time.time()
+        self.pod_pending = {}                             # name -> {t, why}: lost, the firmware looks for it without a reset
+        self._last_up, self._boot_banners = 0.0, 0        # the Teensy's up-time in its last @stat; start-up banners since
         self.counters = collections.deque(maxlen=12)      # (t, i2c A, i2c B, bridge bad, teensy link_bad) every second
         threading.Thread(target=self._pinger, daemon=True, name="ping").start()
         if self.AUTO_REZERO_THREAD:
@@ -399,10 +407,7 @@ class App:
                         self.pod_diag[name] = {"state": kv.get("state"), "bus": kv.get("bus"), "ch": kv.get("ch"),
                                                "addr": kv.get("addr"), "t": time.time()}
                         self.scan_t = time.time()
-                        if kv.get("state") != "ok":              # starting / reset / lost: the IMU starts again
-                            self._mark_started([name], time.time())
-                            if name not in self.excluded:        # an excluded IMU may be unplugged: not a fault
-                                self.log("warn", f"{name}: {kv.get('state')} (mux {kv.get('bus')} ch{kv.get('ch')})", "board")
+                        self._on_pod(name, kv)
                     return
                 if head == "reset":
                     self._on_reset(kv)
@@ -419,10 +424,25 @@ class App:
                     self.stat = dict(kv, t=time.time())
                     self._push_counters()
                     try:                                          # board (re)booted: every IMU started then
-                        boot = time.time() - float(kv.get("up_s"))
-                        if self.board_boot is None or abs(boot - self.board_boot) > 5:
+                        up = float(kv.get("up_s"))
+                        boot = time.time() - up
+                        first = self.board_boot is None
+                        # started again: its up-time went back, its start-up banner came, or (link was down) the
+                        # start time it implies moved
+                        again = not first and (self._boot_banners > 0 or up < self._last_up or abs(boot - self.board_boot) > 5)
+                        self._last_up = up
+                        if first or again:
                             self.board_boot = boot
                             self._mark_started(self.names, boot)
+                            self.pod_pending.clear()
+                        if again:                                 # while this GUI was watching
+                            n, self._boot_banners = self._boot_banners, 0
+                            cause = self._srsr_text() or "cause not reported (firmware older than 2.4)"
+                            if n > 1:
+                                cause += f"; started {n} times in a row"
+                            self._restart_event("teensy_boot", "Teensy", note=cause)
+                            self.log("warn", f"the Teensy started again: every IMU has a new heading. Cause: {cause}", "board")
+                        self._boot_banners = 0
                     except (TypeError, ValueError):
                         pass
                     if kv.get("rec") == "1" and (self.rec is None or self.rec.closed) and self.state == "idle":
@@ -455,10 +475,129 @@ class App:
                 if head == "dump":
                     self._dump_text(kv)
                     return
+        if text.startswith("# Teensy 4.1 IMU logger"):     # printed once in setup(): the Teensy just started
+            with self.lock:
+                if self.board_boot is not None:
+                    self._boot_banners += 1
         level = "warn" if any(w in text.lower() for w in ("no answer", "cannot", "missing", "did not", "no bno", "no card")) else "info"
         if level == "warn" and any(re.search(rf"\b{re.escape(n)}\b", text) for n in self.excluded):
             level = "info"                                # the scan's line about an excluded IMU
         self.log(level, text, "board")
+
+    LOST_WHY = {"i2c": "I2C errors (wiring / contact)", "silent": "it answered but stopped reporting",
+                "selfreset": "the IMU chip restarted by itself (a dip of its 3.3 V does that)"}
+    RESET_BY = {"self": "the IMU chip restarted by itself", "host": "the board had to reset it",
+                "unknown": "it had to be set up again, so it may have restarted", "none": "not reset"}
+
+    def _on_pod(self, name, kv):
+        """One '@pod NAME ... state=..' line (lock held). The game rotation vector's heading is set when the BNO085
+        starts, so what matters is whether the IMU was reset. Firmware 2.4 says so: 'state=lost why=i2c|silent|selfreset',
+        then 'state=ok kept=1|0 reset=none|self|host|unknown down_ms=N'. kept=1 = it was never reset (same heading):
+        not a restart. Older firmware resets on every loss: any state but ok is a restart."""
+        st, now, used = kv.get("state"), time.time(), name not in self.excluded
+        where = f"mux {kv.get('bus')} ch{kv.get('ch')}"
+        if st == "ok":
+            pend = self.pod_pending.pop(name, None)
+            if "kept" not in kv:                             # first start, or after a state that already counted
+                if pend:
+                    self._mark_started([name], now)
+                return
+            why, down = (pend or {}).get("why") or "", kv.get("down_ms") or "?"
+            if kv.get("kept") == "1":
+                self._restart_event("imu_back", name, why, kept=True, reset_by="none", down_ms=down)
+                if used:
+                    self.log("info", f"{name}: back after {down} ms without a reset - heading kept ({self.LOST_WHY.get(why, why or 'lost')})", "board")
+                return
+            by = kv.get("reset") or "unknown"
+            self._mark_started([name], now)
+            self._restart_event("imu_restart", name, why, kept=False, reset_by=by, down_ms=down)
+            if used:
+                self.log("warn", f"{name}: restarted after {down} ms ({self.RESET_BY.get(by, by)}) - new heading", "board")
+            return
+        why = kv.get("why")
+        if st == "lost" and why:                             # firmware 2.4
+            self._restart_event("imu_lost", name, why)
+            if why == "selfreset" or self.info.get("resume") != "1":
+                self._mark_started([name], now)              # the chip restarted: its heading is new from now
+                self.pod_pending.pop(name, None)
+            else:
+                self.pod_pending[name] = {"t": now, "why": why}   # not reset yet: wait for 'state=ok kept=..'
+            if used:
+                self.log("warn", f"{name}: lost ({where}): {self.LOST_WHY.get(why, why)}", "board")
+            return
+        if name not in self.pod_pending:                     # starting / reset / nomux / noimu / nostart (/ lost, old firmware)
+            self._mark_started([name], now)
+            if st == "lost":
+                self._restart_event("imu_lost", name, "")
+        if used:                                             # an excluded IMU may be unplugged: not a fault
+            self.log("warn", f"{name}: {st} ({where})", "board")
+
+    SRSR_BITS = {0: "power-up (the supply came up, or the reset pin)", 1: "CPU lockup / software reset request",
+                 4: "watchdog", 7: "watchdog: the firmware's loop had stopped", 8: "temperature sensor"}
+
+    def _srsr_text(self):
+        """Why the Teensy last started, from @info srsr (i.MX RT1060 SRC_SRSR, read at start-up; firmware 2.4)."""
+        try:
+            v = int(self.info.get("srsr"), 16)
+        except (TypeError, ValueError):
+            return ""
+        bits = [t for b, t in self.SRSR_BITS.items() if v >> b & 1]
+        return (", ".join(bits) if bits else "cause not decoded") + f" [SRC_SRSR 0x{v:X}]"
+
+    def _restart_event(self, kind, target, cause="", **more):
+        """One row of the restart log (lock held): kept in memory for the connection check, appended to
+        data/imu_restart_log.csv, and to the running recording's events.csv."""
+        i2c = (self.stat.get("i2c_err") or ",").split(",")
+        rec = self.rec if self.rec is not None and not self.rec.closed else None
+        ev = {"t": time.time(), "kind": kind, "target": target, "cause": cause or "",
+              "kept": more.get("kept"), "reset_by": more.get("reset_by", ""), "down_ms": more.get("down_ms", ""),
+              "note": more.get("note", ""), "recording": rec.rel if rec else "",
+              "i2c_a": i2c[0] if len(i2c) > 1 else "", "i2c_b": i2c[1] if len(i2c) > 1 else "",
+              "link": self.link.kind or "", "fw": self.info.get("ver", ""), "khz": str(self.info.get("i2c", ""))[:-3]}
+        self.restart_log.append(ev)
+        try:
+            path = os.path.join(self.data_dir, "imu_restart_log.csv")
+            new = not os.path.exists(path)
+            with open(path, "a", newline="", encoding="utf-8") as f:
+                w = csv.writer(f)
+                if new:
+                    w.writerow(["time", "pc_time_s", "kind", "target", "cause", "heading_kept", "reset_by", "down_ms", "note",
+                                "recording", "i2c_err_a", "i2c_err_b", "link", "fw", "i2c_khz"])
+                w.writerow([time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ev["t"])), f"{ev['t']:.3f}", kind, target, ev["cause"],
+                            "" if ev["kept"] is None else int(ev["kept"]), ev["reset_by"], ev["down_ms"], ev["note"],
+                            ev["recording"], ev["i2c_a"], ev["i2c_b"], ev["link"], ev["fw"], ev["khz"]])
+        except OSError:
+            pass
+        if rec and rec.started and kind != "imu_lost":
+            text = {"imu_back": f"{target} back without a reset, heading kept ({cause}, {ev['down_ms']} ms)",
+                    "imu_restart": f"{target} restarted, new heading ({cause}; reset: {ev['reset_by']}; {ev['down_ms']} ms)",
+                    "teensy_boot": f"Teensy started: {ev['note']}", "bus": f"bus {target}: {ev['note']}"}.get(kind, kind)
+            try:
+                rec.event("imu_restart" if kind != "imu_back" else "imu_glitch", text)
+            except Exception:
+                pass
+
+    def restart_summary(self):
+        """For the connection check: per IMU how often it was lost and why, how often its heading survived, the
+        Teensy's starts, and the newest events."""
+        per = {}
+        boots = 0
+        for e in self.restart_log:
+            if e["kind"] == "teensy_boot":
+                boots += 1
+                continue
+            if not e["kind"].startswith("imu_"):
+                continue
+            d = per.setdefault(e["target"], {"i2c": 0, "silent": 0, "selfreset": 0, "other": 0, "kept": 0, "restarted": 0})
+            if e["kind"] == "imu_lost":
+                d[e["cause"] if e["cause"] in d else "other"] += 1
+            elif e["kind"] == "imu_back":
+                d["kept"] += 1
+            else:
+                d["restarted"] += 1
+        return {"since": self.restart_since, "per": per, "boots": boots, "boot_cause": self._srsr_text(),
+                "events": list(self.restart_log)[-40:], "fw_reports": self.info.get("resume") == "1",
+                "i2c_khz": (int(self.info["i2c"]) // 1000 if str(self.info.get("i2c", "")).isdigit() else None)}
 
     RESET_WORDS = {"pulse": "reset", "soft": "soft reset (no RST wire)", "off": "power off", "on": "power on",
                    "reboot": "rebooting", "refused": "reset refused", "recovered": "I2C bus recovered",
@@ -481,6 +620,12 @@ class App:
         if what == "auto":
             self.info["auto_reset"] = "1" if e == "on" else "0"
             return self.log("info", f"automatic resets {e}", "board")
+        if what == "i2c":                                  # '#S1|2|4': streaming I2C clock (the @info that follows has i2c=)
+            return self.log("warn" if e == "refused" else "info", f"I2C clock while streaming: {tgt} kHz"
+                            + (" refused: " + (why or "") if e == "refused" else " (until the Teensy's next power-up)"), "board")
+        if what == "bus" and by in ("auto", "boot") and why and not why.startswith("clocks:0,sda-free"):
+            self._restart_event("bus", tgt, note=f"SDA was held low, freed {by == 'boot' and 'at power-up' or 'automatically'} ({why})"
+                                if "sda-free" in why else f"bus stuck ({why})")
         part = {"imu": tgt, "mux": f"Mux {tgt}", "pwr": f"bus {tgt}", "bus": f"bus {tgt}", "teensy": "Teensy"}.get(what, what)
         text = f"{part}: {self.RESET_WORDS.get(e, e)}"
         if what == "bus":                                  # why=clocks:N,sda-free|sda-stuck|scl-stuck
@@ -543,6 +688,12 @@ class App:
                     if wires["mux_rst"][k:k + 1] == "1":
                         cmds.append(("M", bus))
                     cmds += [("L", str(i)) for i, p in enumerate(pods) if len(p) > 1 and p[1][:1].lower() == bus]
+        elif what == "i2c":                           # streaming I2C clock: 100 / 200 / 400 kHz (firmware 2.4)
+            if target not in ("100", "200", "400"):
+                raise ValueError("target must be 100, 200 or 400 (kHz)")
+            if self.info.get("resume") != "1":
+                raise RuntimeError("this needs Teensy firmware 2.4 or newer")
+            cmds = [("S", target[0])]
         elif what != "teensy":
             raise ValueError(f"unknown reset {what!r}")
         if busy and not force:
@@ -1118,7 +1269,7 @@ class App:
                          "ping_age_s": round(time.time() - self.ping_t, 1) if self.ping_t else None,
                          "pong_age_s": round(time.time() - self.pong_t, 1) if self.pong_t else None,
                          "ping_unanswered": self.ping_unanswered, "rates": self._counter_rates(),
-                         "resets": list(self.resets)[-12:],
+                         "resets": list(self.resets)[-12:], "restarts": self.restart_summary(),
                          "wires": {"imu_rst": self.info.get("imu_rst"), "mux_rst": self.info.get("mux_rst"),
                                    "bus_pwr": self.info.get("bus_pwr"), "auto": self.info.get("auto_reset")}},
             }

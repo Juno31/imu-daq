@@ -9,6 +9,14 @@
 //   WAIT    until the first quaternion arrives (else configure again, then reset again)
 //   RUN     poll when the next report is due; a reset of the IMU itself, too many I2C errors, or no report for
 //           LOST_US sends it back to START. Failed starts are retried every second, forever.
+// LOST WITHOUT A RESET (firmware 2.4): the game rotation vector's heading is set when the BNO085 starts, so every reset
+// costs the heading. An IMU lost through I2C errors (a cable contact that opens for a few ms) is usually still running:
+// it is first looked for again WITHOUT a reset. Reports that come by themselves prove it never restarted (a restarted
+// BNO085 sends nothing until it gets Set Feature): it goes on with its heading ("kept=1"). Only when none come is
+// Set Feature sent again, and only when that fails too is it reset as before. Every loss says why (lostWhy):
+//   i2c        10 I2C transfers in a row failed (wiring / contact / bus)
+//   silent     it answers but sent no report for LOST_US
+//   selfreset  it sent its "reset complete" message by itself: the chip restarted (its supply dipped, or ESD)
 // Reading follows the SHTP rules: a 4-byte header read gives the packet length, then (after a short pause, because
 // a BNO08x answers a read that comes right after another with zeros) the packet is read with its own header again.
 #pragma once
@@ -46,6 +54,16 @@ public:
   bool accNew = false, gyrNew = false;
   uint32_t lastRepUs = 0;
   uint32_t reports = 0, reportsWin = 0, errors = 0, resets = 0, polls = 0, emptyPolls = 0, starts = 0, pulses = 0;
+  // why it last left RUN, and how it came back (for the "@pod" lines and 's')
+  const char* lostWhy = "-";            // i2c / silent / selfreset
+  enum ResetBy : uint8_t { RST_NONE, RST_SELF, RST_HOST, RST_UNKNOWN };
+  uint8_t resetBy = RST_HOST;           // how it was reset before the "ok" now reported: not at all / by itself / by us /
+                                        // unknown (it needed Set Feature again, so it may have restarted unseen)
+  bool headingKept = false;             // it came back without any reset: same heading as before
+  bool cameBack = false;                // the "ok" now reported follows a loss (kept / reset / down_ms are valid)
+  uint32_t downMs = 0;                  // how long it was not running
+  uint32_t lostI2c = 0, lostSilent = 0, lostSelf = 0, keptCount = 0;
+  static bool resumeFirst;              // look for a lost IMU without resetting it first (2.4; 0 = always reset, as 2.3)
   // start-up diagnostics of the last attempt (printed by 's')
   const char* failedIn = "-";           // BOOT (no start-up messages) / WAIT (no report after Set Feature) / ...
   uint16_t bootPkts = 0;                // packets read while booting
@@ -62,11 +80,19 @@ public:
   static void (*onState)(Bno085&);      // called when reason changes (the .ino prints "@pod ...")
 
   void begin(uint32_t now, uint32_t firstDelayUs);
-  void restart(uint32_t now) { setReason("starting", false); phase = RETRY; pending = 0; nextUs = now; }
+  // start again from the beginning. keepResume: an IMU waiting to be looked for without a reset stays that way
+  // (bus recovery / mux reset: the bus was the problem, the IMU may never have stopped)
+  void restart(uint32_t now, bool keepResume = false) {
+    if (keepResume && resuming && !cfgSent) resume = true;     // interrupted while looking: look again
+    if (!keepResume) resume = false;
+    resuming = false;
+    if (!resume) setReason("starting", false);
+    phase = RETRY; pending = 0; nextUs = now;
+  }
   // hard reset through the RST wire (falls back to the soft reset when there is none); then started as usual
   void restartHard(uint32_t now) { restart(now); pulseFirst = rstPin >= 0; }
   // stop using this IMU (its bus is being power-cycled); start it again with begin() / restart()
-  void halt(const char* why) { setReason(why, false); phase = RETRY; pending = 0; nextUs = micros() + 3600000000UL; }
+  void halt(const char* why) { resume = false; resuming = false; setReason(why, false); phase = RETRY; pending = 0; nextUs = micros() + 3600000000UL; }
   bool hasRst() const { return rstPin >= 0; }
   void rstLevel(bool high) { if (rstPin >= 0) digitalWrite(rstPin, high ? HIGH : LOW); }
   void reconfigure() { cfgStep = 0; cfgPending = phase == RUN; }   // send the Set Feature commands again (extras changed)
@@ -84,6 +110,14 @@ private:
   bool resetSeen = false, gotAny = false;
   bool pulseFirst = false;              // START: pulse RST before looking for the IMU (it may not answer at all)
   bool justPulsed = false;              // ... and then it is already booting: no second reset
+  bool resume = false;                  // lost while running: the next START looks for it without a reset
+  bool resuming = false;                // ... and that attempt is under way (until it runs, or is reset after all)
+  bool cfgSent = false;                 // Set Feature was sent since it was lost: the heading is no longer proven kept
+  uint8_t resumeTries = 0;              // tries without a reset since it was lost (RESUME_TRIES, then reset as before)
+  uint8_t rstNow = RST_NONE;            // resets since it was lost (becomes resetBy when it runs again)
+  bool down = false;                    // it ran and was lost (downSinceUs)
+  uint32_t downSinceUs = 0;
+  void lost(const char* why, uint32_t now);
   uint8_t pkt[256];
   uint16_t pktLen = 0;
 

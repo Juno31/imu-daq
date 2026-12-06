@@ -226,6 +226,22 @@
           start clean. Teensy / bridge: restart the board; the link comes back by itself. A reset restarts the IMU's heading:
           <b>capture the jig alignment again</b> after one.</p>
       </section>
+      <section class="card stepcard wide" id="rsLogCard">
+        <h2>IMU restarts <span class="pill" id="rsPill">—</span><span class="spacer"></span>
+          <span class="hint" title="Test only. At 100 kHz six IMUs no longer reach 100 quaternions per second (watch the Hz column). Back to 400 kHz at the Teensy's next power-up.">I2C clock while streaming</span>
+          <span class="seg" id="rsKhz" role="group" aria-label="I2C clock while streaming">
+            <button type="button" data-khz="400">400 kHz</button><button type="button" data-khz="200">200</button><button type="button" data-khz="100">100</button></span></h2>
+        <div class="rstgrid">
+          <div class="restable"><table class="rslog" id="rsTable"></table></div>
+          <div><h3>Recent</h3><ul class="rstlog mono" id="rsLog"></ul></div>
+        </div>
+        <p class="cap" id="rsHint"></p>
+        <p class="cap">An IMU's heading is set when its chip starts, so only a reset costs the heading. Firmware 2.4 first looks for a
+          lost IMU <b>without</b> resetting it: one that is still running comes back with its heading (<i>kept</i>). <b>I2C errors</b> =
+          the board could not talk to it (cable, connector, bus). <b>Chip restarted</b> = the BNO085 sent its own start-up message:
+          it restarted by itself (a dip of its 3.3 V does that). <b>Silent</b> = it answered but sent no data. Every row is also saved in
+          <span class="mono">data/imu_restart_log.csv</span>, and in a running recording's <span class="mono">events.csv</span>.</p>
+      </section>
     </div>
     <div class="slot" data-slot="log"></div>
     <div class="viewnext"><a class="btn" href="#session">Next: 2 · Session ›</a></div>

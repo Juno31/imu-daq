@@ -54,6 +54,20 @@ How the Teensy firmware runs the IMUs (`bno085.cpp`, `pca9546a.h`):
   (bus B). A missing, unplugged or stuck IMU never holds up the others.
 - **Automatic recovery:** a failed IMU is tried again every second. One that stops reporting for 0.3 s, or resets
   itself, is set up again. Each change is reported to the GUI (`@pod … state=ok / nomux / noimu / nostart / lost`).
+- **A lost IMU is not reset unless it has to be (firmware 2.4):** the game rotation vector's heading is set when the
+  BNO085 starts, so every reset costs the heading. An IMU lost through I2C errors (10 failed transfers in a row, e.g. a
+  cable contact that opens for a few ms) is first looked for again *without* a reset. If its reports come by
+  themselves it never restarted (a restarted BNO085 sends nothing until it gets Set Feature) and it carries on with
+  the same heading: `@pod … state=lost why=i2c`, then `state=ok kept=1 reset=none down_ms=…`. If none come, Set Feature
+  is sent again (`kept=0 reset=unknown`: it may have restarted unseen), and only then is it reset as before
+  (`reset=host`). `why=selfreset` / `reset=self` = the chip sent its own start-up message. `why=silent` = it answered
+  but sent no report for 0.3 s. The GUI counts these per IMU (step 1, **IMU restarts**) and appends every event to
+  `data/imu_restart_log.csv` (and to a running recording's `events.csv`); only `kept=0` counts as a restart for the
+  calibration. The Teensy's own starts are logged with the cause (`@info srsr=`, the i.MX RT1060 `SRC_SRSR` register).
+  Checked on the PC against a simulated bus: `host/tests/test_fw_bno085_resume.py`.
+- **I2C clock test:** `#S1` / `#S2` / `#S4` (GUI: *I2C clock while streaming* in the IMU restarts card) set the
+  streaming clock to 100 / 200 / 400 kHz until the next power-up. A test for the wiring, not a setting to record
+  with: at 100 kHz the six IMUs no longer fit the 10 ms frame (see *I2C budget*).
 - **I2C speeds:** start-up traffic at 100 kHz (safe on longer cables), streaming at 400 kHz. Teensy's `Wire`
   allows the BNO085's long clock stretching.
 - **Rate:** frames at 100 Hz, a native BNO085 rate (set `FRAME_PERIOD_US 8333` for 120 Hz).
