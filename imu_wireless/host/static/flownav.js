@@ -18,7 +18,10 @@
   ];
   const read = () => { try { return JSON.parse(localStorage.getItem("imuwl.flow") || "{}") || {}; } catch { return {}; } };
 
+  // Record IMU off (Settings; app.js writes "imuwl.imuoff"): the calibration step has no IMU sub-steps to count
+  const imuOff = () => { try { return localStorage.getItem("imuwl.imuoff") === "1"; } catch { return false; } };
   function stepState(st, done) {
+    if (st.subs && imuOff()) return { done: false, part: "" };
     if (st.subs) {
       const n = st.subs.filter(([k]) => done[k]).length;
       return { done: n === st.subs.length, part: `${n}/${st.subs.length}` };
@@ -57,7 +60,7 @@
       window.FlowNav.current = current;
       window.FlowNav.redraw = draw;
       draw();
-      window.addEventListener("storage", (e) => { if (e.key === "imuwl.flow") draw(); });
+      window.addEventListener("storage", (e) => { if (e.key === "imuwl.flow" || e.key === "imuwl.imuoff") draw(); });
       window.addEventListener("flowchange", draw);
     },
   };

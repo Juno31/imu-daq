@@ -19,6 +19,12 @@
   let names = [];                                 // IMU names (board order)
   const VIEWS = ["connect", "session", "cal", "record", "mvc"];   // "participant" was merged into "session"   // "sensorcal" hidden (flownav.js)
   let ROUTE = "connect";
+  // Settings > IMU recording > Record IMU off: trials record EMG / video only. The board is then not connected, and
+  // every part that only serves the IMU set is hidden (body.imu-off, app.css .imu-only / .imuoff-only).
+  const imuOff = () => !!(S && S.settings && S.settings.record_imu === false);
+  const emgWanted = () => !!(S && S.emg && S.emg.cfg && S.emg.cfg.enabled);
+  const videoWanted = () => !!(S && S.gopro && S.gopro.cfg && S.gopro.cfg.enabled);
+  const offKinds = () => [emgWanted() ? "EMG" : "", videoWanted() ? "video" : ""].filter(Boolean).join(" + ");
 
   // ---------------- quaternions ----------------
   const qmul = (a, b) => [a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3], a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
@@ -580,6 +586,10 @@
   $("emgChip").onclick = (e) => { e.stopPropagation(); topPop("emg"); };
   document.addEventListener("click", (e) => {
     if (e.target.closest("[data-open-settings]")) { topPop(null); openDrawer(true); return; }
+    if (e.target.closest("[data-open-imu-settings]")) {
+      topPop(null); openDrawer(true);
+      setTimeout(() => $("imuCard").scrollIntoView({ behavior: "smooth", block: "start" }), 150); return;
+    }
     if (e.target.closest("[data-close-pop]") || !e.target.closest(".tbsum")) topPop(null);
   });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") topPop(null); });
@@ -592,11 +602,18 @@
     const okN = pods.filter((p) => p.ok).length, n = pods.length;
     const via = kindName(l.kind);
     let cls = "";
-    if (!conn) cls = l.want ? "bad" : "";
+    if (imuOff()) cls = "";
+    else if (!conn) cls = l.want ? "bad" : "";
     else if (n && okN < n) cls = "bad";
     else cls = S.rate_hz > 0.9 * E ? "good" : S.rate_hz > 0.5 * E ? "warn" : "bad";
-    setChip("rateChip", conn ? `IMU ${n ? `${okN}/${n}` : "?"} · ${S.rate_hz.toFixed(0)} Hz · ${via}` : (l.want ? "IMU no link" : "IMU —"), cls);
-    if (!$("imuPop").classList.contains("hidden")) {
+    setChip("rateChip", imuOff() ? "IMU off" : conn ? `IMU ${n ? `${okN}/${n}` : "?"} · ${S.rate_hz.toFixed(0)} Hz · ${via}` : (l.want ? "IMU no link" : "IMU —"), cls);
+    if (!$("imuPop").classList.contains("hidden") && imuOff()) {
+      const rows = [["Record IMU", "off"], ["Trials record", offKinds() ? `${offKinds()} only` : "nothing: EMG and video are off too"],
+        ["Board", "not connected, checked or recorded"]];
+      setHtml("imuPop", `<div class="rstmenu-h"><b>IMU set</b><span class="pill">IMU off</span><span class="spacer"></span>` +
+        `<button class="btn small ghost" type="button" data-open-imu-settings>Settings ›</button></div>` +
+        `<table class="kvt">${rows.map(([k, v]) => `<tr><th>${k}</th><td class="mono">${esc(v)}</td></tr>`).join("")}</table>`);
+    } else if (!$("imuPop").classList.contains("hidden")) {
       const us = +inf.extras_us, every = !!(S.settings && S.settings.record_extras);
       const br = S.bridge;
       const rows = [
@@ -656,43 +673,56 @@
   }
   function renderStatus() {
     const l = S.link || {}, conn = !!l.connected, br = S.bridge, b = S.board || {}, E = S.expected_hz || 100;
-    $("connDot").className = "dot " + (conn ? (S.rate_hz > 0.9 * E ? "on" : "wait") : l.want ? "wait" : "");
-    $("connText").textContent = conn ? S.port : l.want ? `Reconnecting to ${l.want[1]}…` : "No board";
+    const off = imuOff();
+    if (document.body.classList.contains("imu-off") !== off) {
+      document.body.classList.toggle("imu-off", off);
+      try { localStorage.setItem("imuwl.imuoff", off ? "1" : "0"); } catch { /* private mode */ }   // flownav.js, every page
+      if (window.FlowNav && FlowNav.redraw) FlowNav.redraw();
+      spineApply();
+      setTimeout(() => window.dispatchEvent(new Event("resize")), 0);
+    }
+    $("connDot").className = "dot " + (off ? "" : conn ? (S.rate_hz > 0.9 * E ? "on" : "wait") : l.want ? "wait" : "");
+    $("connText").textContent = off ? "IMU off" : conn ? S.port : l.want ? `Reconnecting to ${l.want[1]}…` : "No board";
     $("connChip").title = $("connText").textContent;
     const dgl = l.kind === "dongle", dg = dgl ? S.dongle : null, radioUp = !!(dg && dg.link === "1");
-    const r = dgl ? (radioUp ? +dg.rssi : 0) : br ? +br.rssi : 0;
+    const r = !conn ? 0 : dgl ? (radioUp ? +dg.rssi : 0) : br ? +br.rssi : 0;   // not connected: no signal chip
     $("rssiChip").classList.toggle("hidden", !(conn && r));
     renderDongle();
     const wl = $("stWifi").querySelector("small"), wt = dgl ? "Radio" : "WiFi";
     if (wl && wl.textContent !== wt) wl.textContent = wt;
     if (r) { $("rssiChip").textContent = `${dgl ? "Radio" : "WiFi"} ${r} dBm`; $("rssiChip").className = "chip mono " + (r > -65 ? "good" : r > -78 ? "warn" : "bad"); }
     renderTopSummary();
-    if (!conn) tile("stWifi", l.want ? "bad" : "", l.want ? "No link" : "Not connected", l.want ? `retrying ${l.want[1]}` : "step 1 · Connect");
+    if (off) tile("stWifi", "", "Off", "IMU recording off");
+    else if (!conn) tile("stWifi", l.want ? "bad" : "", l.want ? "No link" : "Not connected", l.want ? `retrying ${l.want[1]}` : "step 1 · Connect");
     else if (l.kind === "usb") tile("stWifi", "ok", "USB", l.addr);
     else if (dgl) tile("stWifi", !radioUp ? "bad" : r && r <= -78 ? "warn" : "ok", !radioUp ? "No radio" : r ? `${r} dBm` : "OK", radioUp ? `dongle · ${dg.peer}` : "dongle · no bridge linked");
     else tile("stWifi", r && r <= -75 ? "warn" : "ok", r ? `${r} dBm` : "OK", br ? `${br.name} · ${br.mode === "ap" ? "own network" : br.ssid}` : l.addr);
     const C = S.conn || {}, pongOk = C.pong_age_s != null && C.pong_age_s < 5;
-    if (!conn) tile("stLink", "", "—", "Teensy ↔ XIAO");
+    if (off) tile("stLink", "", "Off", "IMU recording off");
+    else if (!conn) tile("stLink", "", "—", "Teensy ↔ XIAO");
     else if (S.rate_hz < 1) tile("stLink", "bad", "No frames", "check Teensy power and TX2 → D7");
     else if (l.kind !== "usb" && !pongOk && (C.ping_unanswered || 0) >= 2) tile("stLink", "bad", "No commands", "XIAO D6 → Teensy RX2");
     else tile("stLink", S.rate_hz > 0.9 * E ? "ok live" : "warn", `${S.rate_hz.toFixed(0)} Hz`, `${(S.info && S.info.fw) || "board"} · frame ${b.frame || "—"}`);
     const okN = S.pods.filter((p) => p.ok).length, bad = S.pods.filter((p) => !p.ok).map((p) => p.name);
-    if (!conn || !S.pods.length) tile("stImu", "", "—", "no data");
+    if (off) tile("stImu", "", "Off", "trials without IMU");
+    else if (!conn || !S.pods.length) tile("stImu", "", "—", "no data");
     else tile("stImu", okN === S.pods.length ? "ok" : okN ? "warn" : "bad", `${okN} / ${S.pods.length} OK`, bad.length ? "no data: " + bad.join(" ") : "all streaming");
-    if (!conn || !b.sd) tile("stSd", "", "—", "Teensy SD card");
+    if (off) tile("stSd", "", "Off", "IMU recording off");
+    else if (!conn || !b.sd) tile("stSd", "", "—", "Teensy SD card");
     else if (b.sd === "ok") tile("stSd", +b.ovr ? "warn" : "ok", S.rec ? "Recording" : "Ready", S.rec ? (S.rec.sd_file || b.file) : `${b.free_mb} MB free`);
     else tile("stSd", "bad", "No card", "PC copy only");
     const bn = [];
     if (S.stop_pending) bn.push(["warn", "Stop was pressed while the link was down: the board is told to stop as soon as it is back."]);
+    if (off && !S.rec && !offKinds()) bn.push(["warn", "IMU recording, EMG and video are all off: there is nothing to record. Turn one on in Settings."]);
     if (!S.rec && b.rec === "1" && conn) bn.push(["warn", "The board is recording without this GUI (left from before).", "Stop board"]);
-    if (S.rec && !conn) bn.push(["bad", "Link lost — the Teensy keeps recording to its SD card. Reconnecting…"]);
+    if (S.rec && !conn && S.rec.imu !== false) bn.push(["bad", "Link lost — the Teensy keeps recording to its SD card. Reconnecting…"]);
     const st = S.spine_cal_stale || [];                 // IMUs restarted after the participant's spine calibration
     if (st.join() !== CAL_STALE.join()) { CAL_STALE = st; renderCal(); }
     // Only read the new calibration here. Re-selecting this page's participant on every revision made two open GUI pages
     // on different participants take turns forever (each select is a new revision), so the calibration flickered.
     if (S.spine_cal_rev != null && calRev !== S.spine_cal_rev) { calRev = S.spine_cal_rev; if (calRev > 1) readSpineCal(); }
     const rz = S.rezero || {};
-    if (st.length) bn.push(["warn", `${st.join(", ")} restarted after the spine calibration: its heading changed. ` +
+    if (st.length && !off) bn.push(["warn", `${st.join(", ")} restarted after the spine calibration: its heading changed. ` +
       (rz.state === "waiting" || rz.state === "paused" ? `Re-zeroing automatically: have the participant stand still in the still-hold posture (${rz.msg || "waiting"}).`
         : "In step 3 (Calibration), re-zero the heading with a 5 s still stand before recording (sensors stay on).")]);
     renderAutoRezero(rz);
@@ -728,8 +758,23 @@
   $("linkConnCheck").onclick = () => openDrawer(false);
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("drawer").classList.contains("open")) openDrawer(false); });
   $("btnImuRestart").onclick = () => tryApi("/api/command", { cmd: "r" }).then((j) => j && toast("Restarting the IMUs…"));
+  $("optImu").addEventListener("change", async () => {
+    const on = $("optImu").checked;
+    const j = await tryApi("/api/settings", { record_imu: on });
+    if (!j) { $("optImu").checked = !on; return; }
+    toast(on ? "IMU recording on: connecting to the board…" : "IMU recording off: trials record EMG / video only");
+  });
   function renderImuCard() {
     const conn = S.link && S.link.connected, inf = S.info || {}, E = S.expected_hz || 100;
+    const off = imuOff(), lock = !!S.rec || S.state === "starting" || S.state === "stopping";
+    const known = "record_imu" in S.settings;        // missing: the server still runs older code (restart it)
+    if (document.activeElement !== $("optImu")) $("optImu").checked = !off;
+    $("optImu").disabled = lock || !known;
+    $("optImu").parentElement.title = known ? "Record the IMU set in each trial. Off: trials record EMG and / or video only; the board is not connected, checked, calibrated or recorded (no imu.csv in the trial folder)"
+      : "The server runs older code that does not know this option: close the IMU Wireless server window and open IMU Record again.";
+    $("imuOffCap").hidden = !off;
+    for (const id of ["optFill", "optAuto", "optRezero"]) $(id).disabled = off;
+    if (off) $("optExtras").disabled = true;
     const set = (id, t, cls) => { const el = $(id); if (el.textContent !== t) el.textContent = t; el.className = cls || ""; };
     set("imuRate", conn ? `${S.rate_hz.toFixed(0)} / ${E.toFixed(0)} Hz` : "—", !conn ? "" : S.rate_hz > 0.9 * E ? "good" : "warn");
     // The board streams accelerometer + gyroscope only during a recording (switched on at Start, off after Stop).
@@ -744,8 +789,8 @@
     set("imuFw", inf.fw ? `${inf.fw} ${inf.ver || ""}` : "—", "ellip");
     const okN = S.pods.filter((p) => p.ok).length;
     set("imuOk", conn && S.pods.length ? `${okN} / ${S.pods.length}` : "—", !conn || !S.pods.length ? "" : okN === S.pods.length ? "good" : "bad");
-    $("btnImuRestart").disabled = !conn || !!S.rec;
-    $("imuHint").textContent = conn ? (S.port || "") : "no board";
+    $("btnImuRestart").disabled = !conn || !!S.rec || off;
+    $("imuHint").textContent = off ? "off" : conn ? (S.port || "") : "no board";
   }
   // ---------------- Delsys EMG (Trigno SDK, delsys.py) ----------------
   const emgCfg = (extra) => tryApi("/api/emg", Object.assign({ enabled: $("emgEnabled").checked, require: $("emgRequire").checked }, extra || {}));
@@ -1012,25 +1057,29 @@
   function renderTransport() {
     const r = S.rec, conn = S.link && S.link.connected, st = S.state;
     const rec = !!r, busy = ["starting", "stopping", "connecting"].includes(st);
+    const off = imuOff(), canRec = off ? !!offKinds() : !!conn;   // IMU off: EMG / video only, no board needed
     $("transport").classList.toggle("rec", rec);
     document.body.classList.toggle("recording", rec || st === "starting" || st === "stopping");
-    $("tpMode").className = "tp-mode " + (rec ? "rec" : busy ? "busy" : conn ? "idle" : "");
-    $("tpMode").querySelector("b").textContent = rec ? "REC" : st === "starting" ? "STARTING" : st === "stopping" ? "SAVING" : conn ? "LIVE" : "OFFLINE";
+    $("tpMode").className = "tp-mode " + (rec ? "rec" : busy ? "busy" : conn || (off && canRec) ? "idle" : "");
+    $("tpMode").querySelector("b").textContent = rec ? "REC" : st === "starting" ? "STARTING" : st === "stopping" ? "SAVING" : off ? (canRec ? "READY" : "IMU OFF") : conn ? "LIVE" : "OFFLINE";
     const jig = rec && r.name.includes("_jigcal_");
     $("tpRec").classList.toggle("on", rec);
-    $("tpRec").disabled = (!conn && !rec) || busy || jig;
-    $("tpRec").title = jig ? "A six-face jig recording runs: stop it in step 2" : "Start / stop recording (Space)";
+    $("tpRec").disabled = (!canRec && !rec) || busy || jig;
+    $("tpRec").title = jig ? "A six-face jig recording runs: stop it in step 2"
+      : off && !canRec ? "Nothing to record: IMU recording, EMG and video are all off (Settings)"
+      : off ? `Start / stop recording (Space) · ${offKinds()} only, IMU recording is off` : "Start / stop recording (Space)";
     $("tpMark").disabled = !rec;
     if (rec && recT0 == null) recT0 = performance.now() - r.elapsed * 1000;
     if (!rec) recT0 = null;
     $("tpFrames").textContent = String(rec ? r.frames : 0).padStart(6, "0");
     $("tpMissing").textContent = rec ? r.missing : "—";
     $("tpMarkers").textContent = rec ? r.markers : "—";
-    $("tpData").textContent = conn ? `${S.rate_hz.toFixed(0)} Hz` + (rec && r.sd_file ? ` · ${r.sd_file}` : "") : "—";
+    $("tpData").textContent = off ? (rec && r.imu === false ? "no IMU" : "IMU off") : conn ? `${S.rate_hz.toFixed(0)} Hz` + (rec && r.sd_file ? ` · ${r.sd_file}` : "") : "—";
     for (const id of ["taskSel", "trial", "date", "subject"]) $(id).disabled = rec;
     renderTaskGrid();
     const bd = S.board || {};
-    $("stSdLine").textContent = bd.sd === "ok" ? `SD card: ${rec ? "recording " + (r.sd_file || bd.file) : "ready"} · ${bd.free_mb} MB free${+bd.ovr ? ` · ${bd.ovr} overruns` : ""} · missing frames are filled from it after Stop`
+    $("stSdLine").textContent = off ? (offKinds() ? `IMU recording off: this trial saves ${offKinds()} only (no imu.csv)` : "IMU recording, EMG and video are all off: nothing to record (Settings)")
+      : bd.sd === "ok" ? `SD card: ${rec ? "recording " + (r.sd_file || bd.file) : "ready"} · ${bd.free_mb} MB free${+bd.ovr ? ` · ${bd.ovr} overruns` : ""} · missing frames are filled from it after Stop`
       : bd.sd ? "SD card: none — only the PC copy is saved" : "";
     updateWho();
   }
@@ -1045,15 +1094,19 @@
     if (S && S.rec) {
       if (S.rec.name.includes("_jigcal_")) { toast("A six-face jig recording runs: stop it in step 2", true); return; }
       const j = await tryApi("/api/stop", {});
-      if (j && j.summary) { const s = j.summary; toast(`Saved ${s.name}: ${s.frames} frames, ${s.missing} missing`, s.missing && !S.settings.auto_fill); }
+      if (j && j.summary) {
+        const s = j.summary;
+        if (s.imu_recording === false) toast(`Saved ${s.name}: ${(+s.duration_s || 0).toFixed(1)} s, no IMU` + (s.emg_samples ? ` · ${(s.emg_samples.emg || 0).toLocaleString()} EMG samples` : ""));
+        else toast(`Saved ${s.name}: ${s.frames} frames, ${s.missing} missing`, s.missing && !S.settings.auto_fill);
+      }
       refreshTrial(); loadFiles();
-    } else if (S && S.board && S.board.rec === "1") {
+    } else if (S && !imuOff() && S.board && S.board.rec === "1") {
       await tryApi("/api/stop", {});
     } else {
       const w = who();
       const t = TASKS.find((x) => x.key === taskKey());
       const j = await tryApi("/api/start", { ...w, task: taskKey(), task_name: t ? t.name : taskKey(), trial: +$("trial").value || 1, note: $("notes").value });
-      if (j) { toast(`Recording ${j.name}` + (j.video && j.video.length ? ` + video (${j.video.join(", ")})` : "")); loadFiles(); }
+      if (j) { toast(`Recording ${j.name}` + (j.imu === false ? " without IMU" : "") + (j.video && j.video.length ? ` + video (${j.video.join(", ")})` : "") + (j.imu === false && j.emg ? " + EMG" : "")); loadFiles(); }
     }
   }
   $("tpRec").onclick = toggleRec;
@@ -1439,11 +1492,11 @@
       el.className = "sess2" + (s.rel === openRel ? " open" : "");
       const tk = TASKS.find((x) => x.key === s.task);
       const title = s.task === "jigcal" ? "Six-face jig calibration" : tk ? tk.name : s.task;
-      const tag = s.missing ? (s.filled ? `<span class="pill ok tag">SD filled</span>` : `<span class="pill warn tag">${s.missing} missing</span>`) : `<span class="pill ok tag">complete</span>`;
+      const tag = s.no_imu ? `<span class="pill tag" title="Recorded with IMU recording off: EMG / video only">no IMU</span>` : s.missing ? (s.filled ? `<span class="pill ok tag">SD filled</span>` : `<span class="pill warn tag">${s.missing} missing</span>`) : `<span class="pill ok tag">complete</span>`;
       const fetching = dump && dump.rel === s.rel;
       const hasFilled = s.files.some((x) => x.name === "imu_filled.csv");
       el.innerHTML = `<div class="sh"><span class="who">${esc(title)} · trial ${String(s.trial_n).padStart(2, "0")}</span>${tag}` +
-        `<span class="meta">${esc((s.started || "").slice(11, 16))} · ${s.duration_s ?? 0} s · ${(s.frames ?? 0).toLocaleString()} frames · ${fmtB(s.bytes)}</span></div>` +
+        `<span class="meta">${esc((s.started || "").slice(11, 16))} · ${s.duration_s ?? 0} s · ${s.no_imu ? (s.samples ? `${s.samples.toLocaleString()} EMG samples` : "video") : `${(s.frames ?? 0).toLocaleString()} frames`} · ${fmtB(s.bytes)}</span></div>` +
         `<div class="fl">${s.files.map((f) => `<div class="f${f.name === (hasFilled ? "imu_filled.csv" : "imu.csv") ? " main" : ""}">` +
           `<span class="nm">${esc(f.name)}</span><span class="sz">${fmtB(f.bytes)}</span><span class="ds">${esc(DESC[f.name] || (f.name.startsWith("sd_") ? "the Teensy's SD copy" : f.name.startsWith("video/") ? "GoPro video" : ""))}</span></div>`).join("")}` +
         `<div class="acts">${fetching ? `<span class="hint">fetching SD ${Math.round(100 * dump.got / (dump.size || 1))} %</span>` :
@@ -1662,6 +1715,7 @@
       sel.value = rel; await calFromRec(kind);
       return;
     }
+    if (imuOff()) { toast("IMU recording is off (Settings · IMU recording): the IMU calibration is skipped", true); return; }
     if (kind === "bend" && !(CAL && CAL.q0 && !CAL_STALE.length)) { toast("Do the still hold first", true); return; }
     if (S && S.rec) { toast(`Stop the running recording (${S.rec.name}) first`, true); return; }
     if (!(S && S.link && S.link.connected) || S.state !== "idle") { toast("No board connected (step 1)", true); return; }
@@ -1877,7 +1931,7 @@
   // ---------------- spine panel (left, wide screens, Task recording only) ----------------
   const mq = matchMedia("(min-width: 1280px)"), fr = $("spineFrame");   // = the three-column Task recording layout (app.css)
   function spineApply() {
-    const want = mq.matches && ROUTE === "record";
+    const want = mq.matches && ROUTE === "record" && !imuOff();
     if (want && fr.dataset.on !== "1") { fr.dataset.on = "1"; fr.src = "/spine?embed=1"; }
     else if (!want && fr.dataset.on === "1") { fr.dataset.on = "0"; fr.src = "about:blank"; }
   }
@@ -1905,10 +1959,10 @@
     if (typing || e.ctrlKey || e.altKey || e.metaKey) return;
     if (e.code === "Space" && ROUTE === "record") { e.preventDefault(); if (!e.repeat) toggleRec(); }
     else if (e.key === "m" || e.key === "M") marker();
-    else if (e.key === "z" || e.key === "Z") zeroAll();
+    else if ((e.key === "z" || e.key === "Z") && !imuOff()) zeroAll();
     else if ((e.key === "c" || e.key === "C") && ROUTE === "cal") $("btnCal").click();
     else if ((e.key === "b" || e.key === "B") && ROUTE === "cal") $("btnBend").click();
-    else if (e.key === "1") $("foldImu").querySelector(".foldhead").click();
+    else if (e.key === "1" && !imuOff()) $("foldImu").querySelector(".foldhead").click();
     else if (e.key === "2") $("foldLog").querySelector(".foldhead").click();
     else if (e.key === "?") $("keysHelp").classList.toggle("hidden");
     else if (e.key === "s" || e.key === "S") { e.preventDefault(); openDrawer(!$("drawer").classList.contains("open")); }

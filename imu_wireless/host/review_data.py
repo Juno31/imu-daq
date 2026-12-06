@@ -51,6 +51,8 @@ def sessions(root, limit=300):
         if os.path.isdir(vd):
             files += [{"name": "video/" + e.name, "bytes": e.stat().st_size}
                       for e in sorted(os.scandir(vd), key=lambda e: e.name) if e.is_file() and not e.name.endswith(".part")]
+        no_imu = summ.get("imu_recording") is False
+        samples = int((((_json(os.path.join(d, "emg.json")) or {}).get("samples") or {}).get("emg")) or 0) if no_imu else None
         out.append({"name": os.path.basename(d), "dir": d, "rel": os.path.relpath(d, root).replace(os.sep, "/"),
                     "files": files, "bytes": sum(f["bytes"] for f in files),
                     "started": meta.get("created"), "date": meta.get("date", ""), "subject": meta.get("subject", ""),
@@ -59,6 +61,8 @@ def sessions(root, limit=300):
                     "duration_s": summ.get("duration_s"), "frames": summ.get("frames"), "missing": summ.get("missing"),
                     "filled": bool(summ.get("filled") and not summ["filled"].get("still_missing")),
                     "sd_file": summ.get("sd_file"), "sync": None, "aborted": False,
+                    # recorded with Record IMU off (Settings): EMG / video only, no imu.csv
+                    "no_imu": no_imu, "samples": samples,
                     "video": _video_brief(d),
                     "mtime": os.path.getmtime(s)})
     out += _emg_sessions(root)
@@ -374,11 +378,14 @@ def load(folder, root):
                 "aborted": em["aborted"], "sync_ok": None, "sd_note": "EMG only (no IMU)", "sd_state": "good", "label": em["name"],
                 "notes": em["note"], "rel": os.path.relpath(folder, root).replace(os.sep, "/")}
         return {"ok": True, "meta": meta, "imu": None, "emg": emg, "events": events, "cal": None, "video": None}
-    imu = _imu(folder)
     summ = _json(os.path.join(folder, "summary.json")) or {}
     meta = _json(os.path.join(folder, "session.json")) or {}
+    no_imu = meta.get("imu_recording") is False       # recorded with Record IMU off: EMG / video only
+    imu = None if no_imu else _imu(folder)
     filled = summ.get("filled")
-    if not summ.get("missing"):
+    if no_imu:
+        sd_note, sd_state = "IMU recording was off (no IMU in this trial)", "good"
+    elif not summ.get("missing"):
         sd_note, sd_state = "not needed (no gaps)", "good"
     elif filled and not filled.get("still_missing"):
         sd_note, sd_state = f"filled {filled['from_sd']} frames from {summ.get('sd_file')}", "good"
@@ -398,5 +405,21 @@ def load(folder, root):
     except (OSError, ValueError) as e:
         emg = None
         meta["emg_error"] = str(e)
+    if no_imu:
+        # No board clock: the page's time axis is the PC clock, 0 = the first EMG sample (the latest time it can have
+        # been taken, emg.json emg_t0_window[1]), or without EMG the trial's "start" row in events.csv. Events and the
+        # video offsets (gopro_* rows) are placed by their PC times on that axis.
+        meta["no_imu"] = True
+        win = (((_json(os.path.join(folder, "emg.json")) or {}).get("sync") or {}).get("emg_t0_window") or [None, None])
+        pc0 = (win[1] if win[1] is not None else win[0]) if emg else None
+        if pc0 is None:
+            pc0 = next((float(e["pc_time"]) for e in events if e["type"] == "start" and e["pc_time"]), None)
+        for e in events:
+            try:
+                e["t"] = round(float(e["pc_time"]) - pc0, 4) if pc0 is not None else None
+            except (TypeError, ValueError):
+                e["t"] = None
+        if emg:
+            emg["t0"], emg["t0_src"] = 0.0, "no IMU in this trial: time from the first EMG sample (PC clock)"
     return {"ok": True, "meta": meta, "imu": imu, "emg": emg, "events": events, "cal": _cal(folder),
             "video": _video(folder, rel, events)}

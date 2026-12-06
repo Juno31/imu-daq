@@ -36,6 +36,9 @@
   let svg = null, sel = null, lastProbs = "", autoScan = false, H_ = null, S = null, emgSig = null;
   const EB = [30, 230, 420, 470];                  // Trigno base box x0 x1 y0 y1; its sensors below it
   const emgOn = () => !!(S && S.emg && (S.emg.cfg.enabled || S.emg.connected || S.emg.busy));
+  // Settings > IMU recording > Record IMU off: the whole IMU chain (link, bridge, Teensy, buses, IMUs, SD) is drawn
+  // dimmed like an excluded IMU, is not counted and raises no problem; the EMG chain is checked as usual.
+  const imuOff = () => !!(S && S.settings && S.settings.record_imu === false);
   const emgPaired = () => ((S && S.emg && S.emg.sensors) || []).filter((x) => x.paired);
 
   // ---------------- drawing ----------------
@@ -369,6 +372,9 @@
       if (st === "bad" && wires.fw) acts("bus" + b, [["bus", b, `Recover bus ${b}`], wires.mux(b) && ["mux", b, `Reset Mux ${b}`], wires.pwr(b) && ["pwr", b, `Power-cycle bus ${b}`]]);
       ST["mux" + b] = { ...ST["bus" + b], title: `Mux ${b} · PCA9546A · 0x70` };
     }
+    if (imuOff()) for (const k of Object.keys(ST)) if (k !== "pc")
+      ST[k] = { s: "off", badge: "OFF", title: ST[k].title, facts: ["IMU recording is off: not connected, checked or recorded"],
+        fix: "Turn on Record IMU (Settings, IMU recording) to use the IMU set." };
     computeEmg();
   }
   function computeEmg() {
@@ -436,7 +442,8 @@
     const worst = (all) => { const keys = all.filter((k) => ST[k].s !== "off");
       return keys.some((k) => ST[k].s === "bad") ? "bad" : keys.some((k) => ST[k].s === "warn") ? "warn" : keys.length && keys.every((k) => ST[k].s === "ok") ? "ok" : "unk"; };
     const firstFix = (keys) => { const k = keys.find((x) => ST[x].s === "bad") || keys.find((x) => ST[x].s === "warn"); return k ? `${ST[k].title}: ${ST[k].badge}` : ""; };
-    const tiles = [
+    const iOff = imuOff();
+    const tiles = iOff ? [["teensy", "IMU set", "", "Off", "IMU recording is off (Settings)"]] : [
       ["wifi", ST.wifi.title.startsWith("Radio") ? "Radio link" : "WiFi link", worst(["wifi", "xiao"]), ST.wifi.s === "ok" ? `OK · ${ST.wifi.badge}` : ST.wifi.badge, ST.xiao.facts[0] || ""],
       ["tx", "Teensy ↔ bridge", worst(["tx", "rx"]), `${linkOk}/3 OK`, firstFix(["tx", "rx"]) || "TX2 → D7 and D6 → RX2"],
       ["imu_" + (USE.find((n) => ST["imu_" + n].s === "bad") || USE[0] || ORDER[0]), "IMU", worst([...ORDER.map((n) => "imu_" + n), "busA", "busB"]),
@@ -457,27 +464,27 @@
       $("connTiles").dataset.h = th; $("connTiles").innerHTML = th;
       for (const b of $("connTiles").querySelectorAll("[data-k]")) b.onclick = () => select(b.dataset.k);
     }
-    const all = USE.length > 0 && imuOk === USE.length && linkOk === 3 && ST.sd.s === "ok" && emgOk;
+    const all = iOff ? emgOk : USE.length > 0 && imuOk === USE.length && linkOk === 3 && ST.sd.s === "ok" && emgOk;
     const conn = S && S.link && S.link.connected;
     const pill = $("connPill");
-    pill.textContent = all ? "ALL CONNECTED" : `LINK ${linkOk}/3 · IMU ${imuOk}/${USE.length} · SD ${ST.sd.s === "ok" ? "OK" : ST.sd.badge}` +
+    pill.textContent = iOff ? "IMU OFF" + (eOn ? ` · EMG ${ST.emgsdk.s === "ok" ? `${eAct}/${eList.length}` : ST.emgsdk.badge}` : "") : all ? "ALL CONNECTED" : `LINK ${linkOk}/3 · IMU ${imuOk}/${USE.length} · SD ${ST.sd.s === "ok" ? "OK" : ST.sd.badge}` +
       (eOn ? ` · EMG ${ST.emgsdk.s === "ok" ? `${eAct}/${eList.length}` : ST.emgsdk.badge}` : "");
-    pill.className = "pill " + (all ? "good" : conn ? "warn" : "bad");
+    pill.className = "pill " + (iOff ? (!eOn ? "" : emgOk ? "good" : "warn") : all ? "good" : conn ? "warn" : "bad");
     if (window.FlowMark) window.FlowMark("connect", all);
     // problem list
     const order = ["wifi", "xiao", "x5v", "xgnd", "tx", "rx", "teensy", "pbank", "sd", "busA", "busB", ...ORDER.map((n) => "imu_" + n), ...eKeys];
     const probs = order.filter((k) => ST[k] && (ST[k].s === "bad" || ST[k].s === "warn") && ST[k].badge !== "BUS DOWN");
-    const key = probs.map((k) => k + ST[k].s + ST[k].badge + (ST[k].acts || []).length).join("|") + (conn ? "c" : "") + (S && S.state);
+    const key = probs.map((k) => k + ST[k].s + ST[k].badge + (ST[k].acts || []).length).join("|") + (conn ? "c" : "") + (S && S.state) + (iOff ? "o" : "");
     if (key !== lastProbs) {
       lastProbs = key;
       $("connProblems").innerHTML = probs.length ? probs.map((k) => {
         const st = ST[k];
         return `<li class="cx-prob ${st.s}" data-k="${k}"><b>${esc(st.title)}</b><span class="pill ${st.s === "bad" ? "bad" : "warn"}">${esc(st.badge)}</span><p>${esc(st.fix)}</p>${actHtml(st)}</li>`;
-      }).join("") : `<li class="cx-none">${conn || (eOn && ST.emgsdk.s === "ok") ? "No problem found on any link." : "Connect a board to check it."}</li>`;
+      }).join("") : `<li class="cx-none">${conn || (eOn && ST.emgsdk.s === "ok") ? "No problem found on any link." : iOff ? "IMU recording is off: nothing to check here." : "Connect a board to check it."}</li>`;
     }
     detail();
     const C = (S && S.conn) || {};
-    $("connScan").textContent = (C.scan_t ? `last IMU scan ${Math.max(0, C.now - C.scan_t).toFixed(0)} s ago` : "no IMU scan seen since connecting") +
+    $("connScan").textContent = iOff ? "IMU recording off" : (C.scan_t ? `last IMU scan ${Math.max(0, C.now - C.scan_t).toFixed(0)} s ago` : "no IMU scan seen since connecting") +
       (S && S.board_age_s != null ? ` · Teensy status ${S.board_age_s.toFixed(0)} s old` : "");
     const idle = S && S.state === "idle";
     $("btnConnScan").disabled = !idle;

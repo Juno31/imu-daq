@@ -273,7 +273,13 @@ A drawer on the right, as in the IMU DAQ GUI:
   `sub01_walking_trial01_emg.csv`; letters, digits, `_ - .` only; the next trial's names are previewed), EMG columns
   (active sensors, or all 16 slots; all 16 are kept anyway when an active sensor has several EMG channels), *Save AUX*
   (needed for the tap sync check) and *Save timing log*.
-- **IMU recording:** record accelerometer + gyroscope in every trial, fill missing frames from the SD copy, reconnect
+- **IMU recording:** *Record IMU* (on by default). **Off** is for sessions without the IMU set: trials record EMG
+  and / or video only. The board is then not connected (turning it off closes the link, turning it on opens it again),
+  nothing of it is checked or shown, the IMU calibration (3a to 3c) is skipped, and Task recording starts without a
+  board as long as *Record EMG* or *Record video* is on. Such a trial has no `imu.csv`; `session.json` and
+  `summary.json` say `"imu_recording": false`, and its duration is the time between start and stop on the PC clock.
+  In Review its time axis is the PC clock from the first EMG sample (without EMG: from the trial's start), and it is
+  tagged *no IMU*. Also: record accelerometer + gyroscope in every trial, fill missing frames from the SD copy, reconnect
   to the last board at start; frame and accelerometer rates, firmware, IMUs streaming; *Restart IMUs*. The IMU rates
   themselves are firmware constants (`FRAME_PERIOD_US`, `EXTRAS_US`).
 

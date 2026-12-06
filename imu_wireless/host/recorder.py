@@ -8,7 +8,8 @@
                   Only the IMUs in use: an IMU excluded in the Connection check has no columns (session.json
                   "excluded_imus" lists them; the Teensy's SD copy still holds every IMU)
   events.csv      start / stop / markers / link drops with PC time, frame and board time
-  session.json    what, who, when, board / bridge information, IMU names
+  session.json    what, who, when, board / bridge information, IMU names; "imu_recording": false = recorded with
+                  Record IMU off (Settings): the folder then has no imu.csv, only events.csv, EMG and / or video
   summary.json    frames, missing frames (with ranges), duration, SD file name, gap filling result, and per IMU the
                   rate of new quaternions / accelerometer / gyroscope samples that arrived (rates_hz)
   sd_TRIALnnn.CSV the Teensy's SD copy, when fetched; imu_filled.csv = imu.csv with its gaps filled from it
@@ -133,8 +134,9 @@ def jig_zeroed(ref, q):
 
 
 class Recording:
-    def __init__(self, root, meta, names, extras=False):
+    def __init__(self, root, meta, names, extras=False, imu=True):
         self.root = root
+        self.imu = bool(imu)                         # False (Record IMU off): no imu.csv, the trial is EMG / video only
         sub = subject_dir(root, meta.get("date"), meta.get("subject"))
         os.makedirs(sub, exist_ok=True)
         subj, task = clean_id(meta.get("subject"), "sub01"), clean_id(meta.get("task"), "task")
@@ -162,8 +164,8 @@ class Recording:
         self.meta["jig_zero"] = ({"columns": "<IMU>_jw,_jx,_jy,_jz = conj(q_jig) * q", "alignment_when": self.jig.get("when"),
                                   "imus": sorted(self.jig_ref)} if self.jig_ref else None)
         write_json(os.path.join(self.dir, "session.json"), self.meta)
-        self.f = open(os.path.join(self.dir, "imu.csv"), "w", newline="", buffering=1 << 16)
-        self.w = csv.writer(self.f)
+        self.f = open(os.path.join(self.dir, "imu.csv"), "w", newline="", buffering=1 << 16) if self.imu else None
+        self.w = csv.writer(self.f) if self.imu else None
         head = ["frame", "t_us", "pc_time_s"]
         for n in self.names:
             head += [f"{n}_ok", f"{n}_fresh", f"{n}_w", f"{n}_x", f"{n}_y", f"{n}_z"]
@@ -174,7 +176,8 @@ class Recording:
         if self.jig_ref:                             # orientation relative to the jig alignment (always last)
             for n in self.names:
                 head += [f"{n}_jw", f"{n}_jx", f"{n}_jy", f"{n}_jz"]
-        self.w.writerow(head)
+        if self.imu:
+            self.w.writerow(head)
         self.ef = open(os.path.join(self.dir, "events.csv"), "w", newline="", encoding="utf-8")
         self.ew = csv.writer(self.ef)
         self.ew.writerow(["pc_time_s", "frame", "t_us", "kind", "text"])
@@ -193,9 +196,11 @@ class Recording:
         self.started = True
         self.sd_file = sd_file if sd_file and sd_file != "-" else None
         self.t0 = time.time()
-        self.event("start", f"SD file {self.sd_file or 'none'}")
+        self.event("start", f"SD file {self.sd_file or 'none'}" if self.imu else "IMU recording off: EMG / video only")
 
     def frame(self, f, t_us, pc, x=None):
+        if not self.imu:
+            return
         num = f["frame"]
         if self.last_frame is not None and num > self.last_frame + 1:
             gap = num - self.last_frame - 1
@@ -267,6 +272,8 @@ class Recording:
                               for k, c in zip(("quat", "acc", "gyr") if self.extras else ("quat",), cnt)}
                           for n, cnt in self.counts.items()},
              "stopped": time.strftime("%Y-%m-%d %H:%M:%S")}
+        if not self.imu:                                 # no frames: the time between start and stop on the PC clock
+            s.update(imu_recording=False, duration_s=round(max(0.0, (getattr(self, "t_close", None) or time.time()) - self.t0), 3))
         if extra:
             s.update(extra)
         return s
@@ -276,7 +283,9 @@ class Recording:
             return read_json(os.path.join(self.dir, "summary.json"))
         self.event("stop", (extra or {}).get("stop_note", ""))
         self.closed = True
-        self.f.close()
+        self.t_close = time.time()
+        if self.f:
+            self.f.close()
         self.ef.close()
         s = self.summary(extra)
         write_json(os.path.join(self.dir, "summary.json"), s)

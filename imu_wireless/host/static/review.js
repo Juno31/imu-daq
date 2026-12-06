@@ -59,10 +59,12 @@ function renderList() {
     if (s.sync === true) tag = `<span class="pill ok tag">SYNC <i class="ic ic-check" aria-hidden="true"></i></span>`;
     else if (s.sync === false) tag = `<span class="pill bad tag">SYNC <i class="ic ic-x" aria-hidden="true"></i></span>`;
     if (s.emg_only) tag = `<span class="pill tag">EMG only</span>`;
+    if (s.no_imu) tag = `<span class="pill tag" title="Recorded with IMU recording off: EMG / video only">no IMU</span>`;
     if (s.aborted) tag = `<span class="pill warn tag">ABORTED</span>`;
     el.innerHTML = `<span class="who"></span>${tag}<span class="meta"></span>`;
     el.querySelector(".who").textContent = sessTitle(s);
     el.querySelector(".meta").textContent = s.emg_only ? `${(s.started || "").slice(11, 16)} · ${s.duration_s ?? 0} s · ${(s.samples ?? 0).toLocaleString()} EMG samples` + (s.notes ? ` · ${s.notes}` : "")
+      : s.no_imu ? `${(s.started || "").slice(11, 16)} · ${s.duration_s ?? 0} s · ${s.samples ? `${s.samples.toLocaleString()} EMG samples` : "video"}`
       : `${(s.started || "").slice(11, 16)} · ${s.duration_s ?? 0} s · ${(s.frames ?? 0).toLocaleString()} frames` + (s.missing ? ` · ${s.missing} missing` : "");
     el.title = s.rel || s.name;
     el.onclick = () => openRec(s.rel);
@@ -159,12 +161,14 @@ async function openRec(rel) {
   const ts = [];
   if (D.imu && D.imu.t.length) ts.push(D.imu.t[0], D.imu.t[D.imu.t.length - 1]);
   if (D.emg) ts.push(D.emg.t0, D.emg.t0 + D.emg.n_samples / D.emg.rate_hz);
+  if (!ts.length && D.meta.no_imu && +D.meta.duration_s > 0) ts.push(0, +D.meta.duration_s);   // video only: start .. stop on the PC clock
   full = ts.length ? [Math.min(...ts), Math.max(...ts)] : [0, 1];
   view = full.slice(); cur = D.imu && D.imu.t.length ? D.imu.t[0] : full[0];
   $("rvEmpty").classList.add("hidden"); $("rvBody").classList.remove("hidden");
   // EMG normalization captures (rest / MVC / RVC): EMG only, no spine model, angles or IMU
   emgOnly = String(D.meta.task || "").startsWith("emg_");
-  $("rvBody").classList.toggle("emgonly", emgOnly);
+  // a trial recorded with IMU recording off (meta.no_imu) has no IMU either: the same layout, with its video if any
+  $("rvBody").classList.toggle("emgonly", emgOnly || !!D.meta.no_imu);
   renderInfo(); derive(); buildTracks(); renderList(); setupVideo();
   update(true);                               // plots do not wait for the 3D model
   await spineReady;
@@ -185,6 +189,7 @@ function renderInfo() {
     ["SD copy", m.sd_note || "—", m.sd_state === "bad" ? "bad" : m.sd_state === "good" ? "good" : ""],
     ["Markers", String((D.events || []).filter((e) => e.type === "marker").length)],
   ];
+  if (m.no_imu) st.splice(3, 3, ["IMU", "not recorded"]);
   $("rvStats").innerHTML = "";
   for (const [k, v, c] of st) {
     const d = document.createElement("div");

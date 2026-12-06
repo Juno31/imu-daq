@@ -109,12 +109,17 @@ class App:
         self.settings = {"auto_fill": s.get("auto_fill", True), "last_kind": s.get("last_kind"),
                          "last_addr": s.get("last_addr"), "auto_connect": s.get("auto_connect", True),
                          "record_extras": s.get("record_extras", True), "auto_rezero": s.get("auto_rezero", True),
+                         # Settings > IMU recording > Record IMU. Off: trials record EMG / video only; the board is
+                         # not connected, checked, calibrated or recorded (2026-12-06, user: "occasions when IMU
+                         # recording is unnecessary", the same kind of switch as Record EMG)
+                         "record_imu": bool(s.get("record_imu", True)),
                          # IMUs the operator left out of this setup (Connection check): not shown as a fault, not in
                          # the live views, not recorded, not part of the calibration checks. Board names (T1, ...).
                          "excluded_imus": sorted({str(n) for n in (s.get("excluded_imus") or [])})}
         # after an IMU restart, re-zero its heading by itself once the participant stands still in the still-hold
         # posture (live stream, _auto_rezero_loop); state for the GUI
         self.rezero_live = {"state": "off"}
+        self.imu_off_link = None                          # (kind, addr) of the link closed when Record IMU went off
         self.rezero_lock = threading.Lock()   # the live check (loop) and the "Re-zero heading now" button
         # GoPros on the USB cable (gopro.py, the IMU DAQ GUI's module): started before and stopped after every trial
         # (not six-face jig trials). Their settings live in settings.json "gopro" (Settings drawer).
@@ -179,10 +184,79 @@ class App:
             print(f"[{level}] {text}", flush=True)
 
     # ---------------- link ----------------
+    @property
+    def imu_on(self):
+        """Settings > IMU recording > Record IMU (default on)."""
+        return bool(self.settings.get("record_imu", True))
+
+    def set_record_imu(self, on):
+        """Record IMU on / off. Off closes the link to the board (nothing of it is used, so nothing can warn about it);
+        on opens it again: the link that was open when it went off, else the last board (as at server start)."""
+        on = bool(on)
+        if on == self.imu_on:
+            return
+        if self.state in ("recording", "starting", "stopping") or (self.rec is not None and not self.rec.closed):
+            raise RuntimeError("stop the recording first")
+        if self.dump:
+            raise RuntimeError("an SD download is running; wait for it to finish")
+        if self.linktest.running:
+            raise RuntimeError("a link test is running: wait for it to finish")
+        if not on:
+            self.imu_off_link = tuple(self.link.want) if self.link.want else None
+            self.link.close()
+            with self.lock:
+                self.settings["record_imu"] = False
+                self.state, self.link_note = "disconnected", ""
+                self.frames.clear()
+                self.recent_t.clear()
+                self.board_hist.clear()
+                self.pending_x = self.last_x = None
+                self.stop_pending = False
+            save_settings({"record_imu": False})
+            self.log("info", "IMU recording off: trials record EMG / video only; the board is not connected", "user")
+            return
+        self.settings["record_imu"] = True
+        save_settings({"record_imu": True})
+        self.log("info", "IMU recording on", "user")
+        try:
+            if self.imu_off_link:
+                kind, addr = self.imu_off_link
+                self.imu_off_link = None
+                self.connect(kind, addr, remember=False)
+            else:
+                self.auto_connect()
+        except (RuntimeError, ValueError, OSError) as e:
+            self.log("warn", f"IMU recording on, but the board was not connected: {e} (step 1)")
+
+    def auto_connect(self):
+        """Reconnect to the last board (setting "Reconnect to the last board when the server starts")."""
+        st = self.settings
+        if not (st.get("auto_connect") and st.get("last_addr")) or not self.imu_on:
+            return
+        last = st["last_addr"]
+        if st.get("last_kind") == "wifi":
+            if not last.startswith("127.0.0.1"):
+                self.connect("wifi", last)
+        elif st.get("last_kind") == "dongle":
+            # dongle: the last COM port; if it is gone (Windows gave it another number), the first Espressif USB port
+            ports = linkmod.list_ports()
+            esps = [p["port"] for p in ports if p.get("esp")]
+            port = last if any(p["port"] == last for p in ports) else (esps[0] if esps else last)
+            self.connect("dongle", port, remember=(port != last))
+        elif st.get("last_kind") == "usb":
+            # USB: reconnect too. Prefer the last COM port; if it is gone (Windows renumbers a Teensy moved to another
+            # USB socket), take the first Teensy found. If none is plugged in yet, the link keeps retrying the last port.
+            ports = linkmod.list_ports()
+            teensies = [p["port"] for p in ports if p["teensy"]]
+            port = last if any(p["port"] == last for p in ports) else (teensies[0] if teensies else last)
+            self.connect("usb", port, remember=(port != last))
+
     def connect(self, kind, addr, remember=True):
         addr = (addr or "").strip()
         if not addr:
             raise ValueError("no address / port given")
+        if not self.imu_on:
+            raise RuntimeError("IMU recording is off: turn on Record IMU first (Settings, IMU recording)")
         if self.rec and not self.rec.closed:
             raise RuntimeError("stop the recording first")
         with self.lock:
@@ -610,14 +684,21 @@ class App:
                 for k in range(n):
                     row += [round(v, 3) for v in x["acc"][k]] + [round(v, 4) for v in x["gyr"][k]]
             r = self.rec
-            if r is not None and not r.closed and r.started and self._rec_takes(r, f["frame"], pc):
+            if r is not None and not r.closed and r.started and r.imu and self._rec_takes(r, f["frame"], pc):
                 r.frame(f, t, pc, x)
 
     # ---------------- recording ----------------
     def start(self, body):
-        if not self.link.connected:
+        imu = self.imu_on                              # Record IMU off: EMG / video only, the board is not used
+        if not imu:
+            if body.get("task") in IMU_CAL_TASKS:
+                raise RuntimeError("IMU recording is off (Settings, IMU recording): this calibration needs the IMUs")
+            if not ((self.gopro.cfg.get("enabled") and body.get("video", True))
+                    or (self.emg.cfg.get("enabled") and body.get("emg", True))):
+                raise RuntimeError("nothing to record: IMU, EMG and video are all off (Settings)")
+        elif not self.link.connected:
             raise RuntimeError("no board connected")
-        if not self.board_reachable():
+        elif not self.board_reachable():
             raise RuntimeError("the dongle has no radio link to the body module (step 1: is it powered and in range?)")
         if self.linktest.running:
             raise RuntimeError("a link test is running: wait for it to finish")
@@ -627,28 +708,31 @@ class App:
             raise RuntimeError("an MVC / RVC trial is running (step 5): wait for it to finish")
         if self.dump:
             raise RuntimeError("an SD download is running; wait for it to finish")
-        extras = (bool(body.get("extras")) or body.get("task") == "jigcal"      # jig recordings need accelerometer + gyroscope;
-                  or bool(self.settings.get("record_extras", True)))         # option: every trial records them too
-        if not self.set_extras(extras):
+        extras = imu and (bool(body.get("extras")) or body.get("task") == "jigcal"   # jig recordings need accelerometer + gyroscope;
+                          or bool(self.settings.get("record_extras", True)))       # option: every trial records them too
+        if imu and not self.set_extras(extras):
             raise RuntimeError("the board did not switch the accelerometer / gyroscope streaming " + ("on" if extras else "off"))
         meta = {k: body.get(k) for k in ("date", "subject", "task", "task_name", "trial", "note", "operator")}
         meta["extras"] = extras
+        meta["imu_recording"] = imu                    # False: no imu.csv in this trial (Record IMU was off)
         if extras:                                     # firmware >= 2.2 reports the accelerometer / gyroscope interval
             us = str(self.info.get("extras_us") or "")
             meta["extras_hz"] = round(1e6 / int(us), 2) if us.isdigit() and int(us) else None
             if meta["extras_hz"] is None:
                 self.log("warn", "the board's firmware does not report extras_us (older than 2.2): accelerometer + "
                                  "gyroscope run at the quaternion rate and slow the quaternions down; reflash the Teensy")
-        if self.link.kind == "dongle":
+        if imu and self.link.kind == "dongle":
             meta["dongle"] = {k: v for k, v in self.dongle.items() if k != "t"}
-        meta.update(board=self.info, bridge={k: v for k, v in self.bridge.items() if k != "t"},
-                    link=f"{self.link.kind} {self.link.addr}", app_version=APP_VERSION, frame_us=self.info.get("frame_us"))
+        if imu:
+            meta.update(board=self.info, bridge={k: v for k, v in self.bridge.items() if k != "t"},
+                        link=f"{self.link.kind} {self.link.addr}", frame_us=self.info.get("frame_us"))
+        meta["app_version"] = APP_VERSION
         with self.lock:
-            used, left_out = self.used, [n for n in self.names if n in self.excluded]
-        if not used:
+            used, left_out = (self.used, [n for n in self.names if n in self.excluded]) if imu else ([], [])
+        if imu and not used:
             raise RuntimeError("every IMU is excluded: take at least one in again (step 1, Connection check)")
         meta["excluded_imus"] = left_out                # on the board, left out of this recording (Connection check)
-        rec = recorder.Recording(self.data_dir, meta, used, extras=extras)
+        rec = recorder.Recording(self.data_dir, meta, used, extras=extras, imu=imu)
         if rec.jig_ref:                                # jig-relative columns: still valid? (no IMU restart since)
             from datetime import datetime
             try:
@@ -663,7 +747,7 @@ class App:
                         f"({rec.jig.get('when')}); capture the alignment again")
                 rec.event("jig_zero", note)
                 self.log("warn", note)
-        if self.spine_cal:
+        if self.spine_cal and imu:
             recorder.write_json(os.path.join(rec.dir, "spine_cal.json"), self.spine_cal)
         rec.gopro = None
         if self.gopro.cfg.get("enabled") and body.get("video", True) and body.get("task") != "jigcal":
@@ -673,7 +757,7 @@ class App:
                 rec.gopro = self.gopro.start_all(time.time, rec.dir)   # so the video covers the first IMU frame
             except RuntimeError:                       # "Require all cameras" and one did not start
                 with self.lock:
-                    self.state = "idle" if self.link.connected else "connecting"
+                    self.state = self._idle_state()
                 rec.close({"error": "GoPro did not start"})
                 self._remove_empty(rec.dir)
                 raise
@@ -695,7 +779,7 @@ class App:
                 self.log("warn" if not self.emg.cfg.get("require") else "error", str(e), "emg")
                 if self.emg.cfg.get("require"):
                     with self.lock:
-                        self.state = "idle" if self.link.connected else "connecting"
+                        self.state = self._idle_state()
                     self._gopro_abort(rec)
                     rec.close({"error": "EMG did not start"})
                     self._remove_empty(rec.dir)
@@ -707,6 +791,22 @@ class App:
                 rec.meta["emg"] = {"source": "Trigno SDK", "host": self.emg.cfg.get("host"), "rates": self.emg.rates,
                                    "sensors": [x["slot"] for x in self.emg.sensors if x.get("paired") and x.get("active")]}
                 recorder.write_json(os.path.join(rec.dir, "session.json"), rec.meta)
+        if not imu:                                    # no board: the recording begins once EMG / video run
+            ok = [n for n, r in (rec.gopro or {}).items() if r.get("ok")]
+            if not rec.emg and not ok:                 # EMG failed (not required) and no camera started
+                with self.lock:
+                    self.state = self._idle_state()
+                self._gopro_abort(rec)
+                rec.close({"error": "neither EMG nor video started"})
+                self._remove_empty(rec.dir)
+                raise RuntimeError("nothing was started: neither the EMG nor a camera began recording (see the event log)")
+            rec.radio0 = None
+            with self.lock:
+                rec.begin(None)
+                self.rec = rec
+                self.state = "recording"
+            self.log("ok", f"recording {rec.rel} without IMU" + (f" + video ({', '.join(ok)})" if ok else "") + (" + EMG" if rec.emg else ""))
+            return {"ok": True, "rel": rec.rel, "name": rec.name, "sd_file": None, "video": ok, "emg": bool(rec.emg), "imu": False}
         with self.lock:
             self.rec_evt.clear()
             self.rec_reply = None
@@ -718,7 +818,7 @@ class App:
         if not self.rec_evt.wait(4.0):
             with self.lock:
                 self.rec = None
-                self.state = "idle" if self.link.connected else "connecting"
+                self.state = self._idle_state()
             self.link.send("E")
             self._emg_abort(rec)
             self._gopro_abort(rec)
@@ -743,6 +843,10 @@ class App:
         self.log("ok", f"recording {rec.rel}" + (f" + video ({', '.join(ok)})" if ok else "") + (" + EMG" if rec.emg else ""))
         return {"ok": True, "rel": rec.rel, "name": rec.name, "sd_file": kv.get("file"), "video": ok, "emg": bool(rec.emg)}
 
+    def _idle_state(self):
+        """State when nothing records: by the link (no link wanted, as with Record IMU off: "disconnected")."""
+        return "idle" if self.link.connected else ("connecting" if self.link.want else "disconnected")
+
     def _mvc_busy(self):
         """Why an MVC / RVC trial cannot start now (an IMU trial is starting / running / stopping), or None."""
         if self.state in ("recording", "starting", "stopping") or (self.rec is not None and not self.rec.closed):
@@ -752,6 +856,8 @@ class App:
     # ---------------- GoPro timing in events.csv ----------------
     def board_at(self, pc):
         """Newest (frame, board t_us) that had arrived at PC time pc, or (None, None)."""
+        if not self.imu_on:
+            return None, None
         with self.lock:
             for t, fr, tu in reversed(self.board_hist):
                 if t <= pc:
@@ -834,7 +940,10 @@ class App:
             extra["radio"] = dict(linktest._delta(rec.radio0, self.dongle, ("rx_s", "lost", "late", "retx", "fail", "dup",
                                                                              "usb_drop", "links")),
                                   rate=self.dongle.get("rate"), channel=self.dongle.get("ch"), rssi=self.dongle.get("rssi"))
-        if self.board_reachable():
+        if not rec.imu:                                # Record IMU off: no board to stop
+            with self.lock:
+                self.state = "stopping"
+        elif self.board_reachable():
             with self.lock:
                 self.rec_evt.clear()
                 self.state = "stopping"
@@ -889,6 +998,9 @@ class App:
         if rec.extras and self.link.connected:
             threading.Thread(target=self.set_extras, args=(False,), daemon=True).start()   # back to the lighter stream
         msg = f"saved {rec.rel}: {summ['frames']} frames, {summ['missing']} missing"
+        if not rec.imu:
+            msg = (f"saved {rec.rel}: no IMU, {summ['duration_s']:.1f} s" +
+                   (f", {(self.last_summary['emg_samples'] or {}).get('emg', 0)} EMG samples" if "emg_samples" in self.last_summary else ""))
         self.log("ok" if not summ["missing"] else "warn", msg)
         if summ["missing"] and rec.sd_file and self.settings["auto_fill"] and self.board_reachable():
             threading.Thread(target=self._auto_fill, args=(rec.rel,), daemon=True).start()
@@ -1075,7 +1187,7 @@ class App:
             rec = None
             r = self.rec
             if r is not None and not r.closed:
-                rec = {"name": r.name, "rel": r.rel, "dir": r.dir, "started": r.started,
+                rec = {"name": r.name, "rel": r.rel, "dir": r.dir, "started": r.started, "imu": r.imu,
                        "elapsed": round(time.time() - r.t0, 1), "frames": r.frames, "missing": r.missing,
                        "markers": r.markers, "sd_file": r.sd_file, "last_frame": r.last_frame}
             d = self.dump
@@ -1336,6 +1448,10 @@ class App:
     def _rezero_check(self, manual):
         import numpy as np
         import spinecal
+        if not self.imu_on:                            # Record IMU off: no live stream to re-zero from
+            if manual:
+                raise RuntimeError("IMU recording is off (Settings, IMU recording)")
+            return {"state": "off"}
         if not manual and not self.settings.get("auto_rezero", True):
             return {"state": "off"}
         stale = self.cal_stale()
@@ -1821,6 +1937,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/sensors/exclude":         # Connection check: leave a sensor out / take it in again
                 return self._json(APP.set_excluded(b))
             if path == "/api/settings":
+                if "record_imu" in b:                  # Settings drawer: Record IMU (off: EMG / video only)
+                    APP.set_record_imu(b["record_imu"])
                 for k in ("auto_fill", "auto_connect", "record_extras", "auto_rezero"):
                     if k in b:
                         APP.settings[k] = bool(b[k])
@@ -1958,25 +2076,13 @@ def main():
         import sim_board
         sim_board.start_background(a.sim_drop, a.sim_port, faults=[f for f in a.sim_fault.split(",") if f], jig=a.sim_jig,
                                    dongle=a.sim_dongle)
-        APP.connect("dongle" if a.sim_dongle else "wifi", ("tcp:" if a.sim_dongle else "") + f"127.0.0.1:{a.sim_port}", remember=False)
-    elif (APP.settings.get("auto_connect") and APP.settings.get("last_kind") == "wifi" and APP.settings.get("last_addr")
-          and not APP.settings["last_addr"].startswith("127.0.0.1")):
-        APP.connect("wifi", APP.settings["last_addr"])
-    elif APP.settings.get("auto_connect") and APP.settings.get("last_kind") == "dongle" and APP.settings.get("last_addr"):
-        # dongle: the last COM port; if it is gone (Windows gave it another number), the first Espressif USB port
-        ports = linkmod.list_ports()
-        last = APP.settings["last_addr"]
-        esps = [p["port"] for p in ports if p.get("esp")]
-        port = last if any(p["port"] == last for p in ports) else (esps[0] if esps else last)
-        APP.connect("dongle", port, remember=(port != last))
-    elif APP.settings.get("auto_connect") and APP.settings.get("last_kind") == "usb" and APP.settings.get("last_addr"):
-        # USB: reconnect too. Prefer the last COM port; if it is gone (Windows renumbers a Teensy moved to another
-        # USB socket), take the first Teensy found. If none is plugged in yet, the link keeps retrying the last port.
-        ports = linkmod.list_ports()
-        last = APP.settings["last_addr"]
-        teensies = [p["port"] for p in ports if p["teensy"]]
-        port = last if any(p["port"] == last for p in ports) else (teensies[0] if teensies else last)
-        APP.connect("usb", port, remember=(port != last))
+        sim_link = ("dongle" if a.sim_dongle else "wifi", ("tcp:" if a.sim_dongle else "") + f"127.0.0.1:{a.sim_port}")
+        if APP.imu_on:
+            APP.connect(*sim_link, remember=False)
+        else:
+            APP.imu_off_link = sim_link              # connected when Record IMU is turned on
+    else:
+        APP.auto_connect()                           # the last board (not when Record IMU is off)
     if not a.no_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     try:
