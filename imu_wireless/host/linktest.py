@@ -11,6 +11,9 @@
                 counters, and the signal strength at both ends
     throughput  bytes per second that arrived at the PC
 
+Times are taken with time.perf_counter(): on Windows time.time() moves in steps of up to 15.6 ms, which would show up
+as delay and hide the ping time (seen on the lab PC, 2026-12-06).
+
 App.linktest.start(...) runs it in a thread; the result is saved as data/link_tests/<time>_<label>.json.
 """
 import json
@@ -82,13 +85,13 @@ class LinkTest:
     # ---- hooks from the server (cheap when no test runs) ----
     def on_frame(self, pc, frame, t_us):
         if self.running:
-            self.frames.append((pc, frame, t_us))
+            self.frames.append((time.perf_counter(), frame, t_us))
 
     def on_pong(self, pc):
         if self.running:
             with self.lock:
                 if self.ping_sent is not None:
-                    self.pings.append((pc - self.ping_sent) * 1000.0)
+                    self.pings.append((time.perf_counter() - self.ping_sent) * 1000.0)
                     self.ping_sent = None
 
     def on_status(self):
@@ -130,10 +133,11 @@ class LinkTest:
             snap = lambda: (dict(a.dongle or {}), dict(a.bridge or {}), dict(a.stat or {}), a.link.rx_bytes, a.link.parser.bad,
                             a.link_drops)
             d0, b0, s0, rx0, bad0, drops0 = snap()
-            t0 = self.t0 = time.time()
+            t0, p0 = time.time(), time.perf_counter()
+            self.t0 = t0
             while time.time() - t0 < seconds and a.link.connected:
                 with self.lock:
-                    self.ping_sent = time.time()           # an unanswered ping is simply replaced by the next one
+                    self.ping_sent = time.perf_counter()   # an unanswered ping is simply replaced by the next one
                     self.pings_sent += 1
                 a.link.send("p")
                 time.sleep(self.PING_S)
@@ -144,7 +148,7 @@ class LinkTest:
                 frames, pings, rssi, sent = list(self.frames), list(self.pings), list(self.rssi), self.pings_sent
                 self.running = False
             frame_us = int(a.info.get("frame_us") or 10000)
-            fr, delay = frame_stats([f for f in frames if f[0] <= t0 + dur], frame_us)
+            fr, delay = frame_stats([f for f in frames if f[0] <= p0 + dur], frame_us)
             res = {"time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t0)), "label": label, "seconds": round(dur, 1),
                    "link": {"kind": a.link.kind, "addr": a.link.addr}, "extras": bool(a.extras_on),
                    "frame_hz": round(1e6 / frame_us, 1), "frames": fr, "delay": delay,
