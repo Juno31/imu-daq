@@ -13,6 +13,64 @@ const idx = Object.fromEntries(ORDER.map((n, i) => [n, i]));
 const toOs = (q) => new THREE.Quaternion(-q[2], q[3], -q[1], q[0]);   // body frame -> OpenSim frame
 const MODEL_HEIGHT_CM = 180;
 
+// Global reference frame of the spine view. The model is posed with R_i = B^-1 (q_i q0_i^-1) B (spine.js header), so
+// the frame it moves in is the body frame fixed at calibration: X = the forward-bend axis, horizontal, pointing
+// to the participant's left; Z = up (the game rotation vector's vertical, i.e. gravity); Y = Z x X = posterior.
+// It stays where the participant stood during calibration: it does not follow the body when the participant turns.
+export const GLOBAL_AXES = [
+  { name: "X", meaning: "left", body: [1, 0, 0], color: 0xe5484d },
+  { name: "Y", meaning: "posterior", body: [0, 1, 0], color: 0x30a46c },
+  { name: "Z", meaning: "up", body: [0, 0, 1], color: 0x3b82f6 },
+];
+// a body-frame vector in the scene's (OpenSim) frame; the same mapping toOs applies to rotations
+export const vecToOs = (v) => new THREE.Vector3(-v[1], v[2], -v[0]);
+function axisLabel(name, meaning, color) {
+  const c = document.createElement("canvas"), g = c.getContext("2d"), face = "ui-sans-serif, system-ui, sans-serif";
+  const f1 = "700 44px " + face, f2 = "500 32px " + face;
+  g.font = f1; const w1 = g.measureText(name).width;
+  g.font = f2; const w2 = g.measureText(meaning).width;
+  c.width = Math.ceil(w1 + w2) + 42; c.height = 64;
+  g.textBaseline = "alphabetic";
+  g.fillStyle = "rgba(17,20,24,.78)"; g.beginPath(); g.roundRect(0, 0, c.width, c.height, 14); g.fill();
+  g.fillStyle = "#" + color.toString(16).padStart(6, "0");
+  g.font = f1; g.fillText(name, 16, 47);
+  g.font = f2; g.fillText(meaning, 26 + w1, 45);
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
+  const h = 0.42; sp.scale.set(h * c.width / c.height, h, 1); sp.renderOrder = 10;
+  return sp;
+}
+// Labeled triad of the global frame, drawn as an inset in the view's bottom-left corner. It turns with the camera, so
+// it always shows where the global axes point in the current view, and the model can never hide it. The arrows show
+// directions only (no origin, no length scale). render() goes right after the main scene's render call.
+export function makeAxes() {
+  const HALF_H = 1.75, ASPECT = 1.4;                    // inset frustum: wider than tall, so the labels fit beside the arrows
+  const scene = new THREE.Scene(), cam = new THREE.OrthographicCamera(-HALF_H * ASPECT, HALF_H * ASPECT, HALF_H, -HALF_H, 0.1, 20);
+  const up = new THREE.Vector3(0, 1, 0), vp = new THREE.Vector4();
+  for (const a of GLOBAL_AXES) {
+    const d = vecToOs(a.body), m = new THREE.MeshBasicMaterial({ color: a.color }), arrow = new THREE.Group();
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.8, 12), m); shaft.position.y = 0.4;
+    const head = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.24, 16), m); head.position.y = 0.9;
+    arrow.add(shaft, head); arrow.quaternion.setFromUnitVectors(up, d);
+    const label = axisLabel(a.name, a.meaning, a.color); label.position.copy(d).multiplyScalar(1.32);
+    scene.add(arrow, label);
+  }
+  scene.add(new THREE.Mesh(new THREE.SphereGeometry(0.06, 12, 8), new THREE.MeshBasicMaterial({ color: 0x8a93a3 })));
+  const axes = {
+    visible: true,
+    render(renderer, camera) {
+      if (!axes.visible) return;
+      cam.quaternion.copy(camera.quaternion); cam.position.set(0, 0, 8).applyQuaternion(cam.quaternion); cam.updateMatrixWorld();
+      const auto = renderer.autoClear; renderer.getViewport(vp);
+      renderer.autoClear = false; renderer.clearDepth(); const h = Math.round(Math.max(150, Math.min(210, renderer.domElement.clientWidth * 0.4)));   // CSS px
+      renderer.setViewport(4, 4, Math.round(h * ASPECT), h);
+      renderer.render(scene, cam);
+      renderer.setViewport(vp); renderer.autoClear = auto;
+    },
+  };
+  return axes;
+}
+
 // IMU layouts (which levels carry a sensor) live in braces.js, shared with the main page's classic scripts.
 import { NODE_OF, SENSOR_SEGS, SENSOR_NODES } from "/static/braces.js";
 export { BRACES, NODE_OF, BRACE, SENSOR_SEGS, UP, LO, ANGLES, SENSOR_NODES, braceFor, useBrace, labelBrace } from "/static/braces.js";
@@ -168,6 +226,7 @@ export async function createSpine(host) {
   const TRAIL_N = 400;
   const trails = makeTrails(scene, (sgm) => { const b = bones.find((x) => x.seg === nodeOf(sgm)); return b && b.box; }, TRAIL_N);
   const legend = trailLegend(host);
+  const axes = makeAxes();
   const setPose = (segQ, share) => { const J = jointsFromSensors(segQ, share); nodes.forEach((nd, i) => nd.node.quaternion.copy(toOs(J[i]))); };
   function resize() {
     const w = host.clientWidth, h = host.clientHeight;
@@ -185,7 +244,7 @@ export async function createSpine(host) {
 
   (function loop() {                         // render only when something changed
     controls.update();
-    if (dirty) { renderer.render(scene, camera); dirty = false; }
+    if (dirty) { renderer.render(scene, camera); axes.render(renderer, camera); dirty = false; }
     requestAnimationFrame(loop);
   })();
 
@@ -193,6 +252,7 @@ export async function createSpine(host) {
     setView, markSensors,
     setHeight(cm) { scale = cm >= 100 && cm <= 230 ? cm / MODEL_HEIGHT_CM : 1; root.scale.setScalar(scale); setView(view); },
     setRibs(on) { for (const r of ribs) r.visible = on; dirty = true; },
+    setAxes(on) { axes.visible = !!on; dirty = true; },
     // {segment: q}; null = neutral standing pose. history: earlier poses (oldest first) drawn as each sensor's
     // path trail, ending at this pose; null / empty = no trails
     pose(segQ, share = 0.7, history = null) {

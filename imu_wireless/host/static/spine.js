@@ -13,7 +13,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
-import { SENSOR_SEGS, SENSOR_NODES, NODE_OF, UP, LO, useBrace, jointsFromSensors, makeTrails, trailLegend } from "/static/spinemodel.js";
+import { SENSOR_SEGS, SENSOR_NODES, NODE_OF, UP, LO, useBrace, jointsFromSensors, makeTrails, trailLegend, makeAxes } from "/static/spinemodel.js";
 
 const $ = (id) => document.getElementById(id);
 const D = 180 / Math.PI;
@@ -246,7 +246,7 @@ function fillMap() {
 }
 $("btnNeutral").onclick = () => startCapture("neutral", 3);
 $("btnFlex").onclick = () => startCapture("flex", 6);
-for (const id of ["showRibs", "showTrail"]) {          // shared with the main page's spine panel
+for (const id of ["showRibs", "showTrail", "showAxes"]) {          // shared with the main page's spine panel
   const v = load(id); if (v != null) $(id).checked = !!v;
   $(id).addEventListener("change", () => save(id, $(id).checked));
 }
@@ -255,6 +255,7 @@ function applyOpts(o) {
   if (o.view && three) setView(o.view);
   if (o.ribs != null) $("showRibs").checked = !!o.ribs;
   if (o.trail != null) $("showTrail").checked = !!o.trail;
+  if (o.axes != null) $("showAxes").checked = !!o.axes;
   if ("height" in o) {
     if (o.height == null) delete cal.height_cm; else cal.height_cm = o.height;
     $("heightCm").value = cal.height_cm || ""; applyScale();
@@ -287,7 +288,7 @@ $("heightCm").addEventListener("change", () => {
 });
 // the embedded copy in the main GUI follows changes made on the Spine page
 window.addEventListener("storage", (e) => {
-  if (e.key === "showRibs" || e.key === "showTrail") { $(e.key).checked = !!load(e.key); return; }
+  if (e.key === "showRibs" || e.key === "showTrail" || e.key === "showAxes") { $(e.key).checked = !!load(e.key); return; }
   if (e.key !== "spineCal") return;
   const c = load("spineCal"); if (!c) return;
   Object.assign(cal, c); if (!("height_cm" in c)) delete cal.height_cm;
@@ -413,7 +414,7 @@ async function initThree() {
   }
   // one path trail per sensor (its box on the spinous process), colours named by the legend in the view
   const trails = makeTrails(scene, (sgm) => boxes[NODE_OF[sgm] || sgm], 400);
-  three = { renderer, scene, camera, controls, nodes, ribs, trails, legend: trailLegend(host), host, root, view: "iso" };
+  three = { renderer, scene, camera, controls, nodes, ribs, trails, legend: trailLegend(host), axes: makeAxes(), host, root, view: "iso" };
   three.view = load("spineView") || "iso";
   applyScale();
   new ResizeObserver(resize).observe(host); resize();
@@ -448,6 +449,7 @@ function updateModel() {
   const J = jointsFromSensors(segQ, LUMBAR_SHARE);   // joint rotation of each segment w.r.t. the one below
   three.nodes.forEach((nd, i) => nd.node.quaternion.copy(toOs(J[i])));
   for (const r of three.ribs) r.visible = $("showRibs").checked;
+  three.axes.visible = $("showAxes").checked;
   const t = three, trailsOn = $("showTrail").checked && !!qUp;
   if (trailsOn) t.trails.push(); else t.trails.clear();
   t.legend(trailsOn);
@@ -478,7 +480,7 @@ function drawPlot() {
 }
 
 function loop() {
-  if (three) { updateModel(); three.controls.update(); three.renderer.render(three.scene, three.camera); }
+  if (three) { updateModel(); three.controls.update(); three.renderer.render(three.scene, three.camera); three.axes.render(three.renderer, three.camera); }
   drawPlot();
   requestAnimationFrame(loop);
 }
