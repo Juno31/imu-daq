@@ -1056,3 +1056,6 @@ body.imu-off .cxrow { grid-template-columns: minmax(0, 1fr); }
 .imuoff-note { margin-bottom: 14px; }
 .imuoff-note h2 { display: flex; align-items: center; gap: 8px; }
 body.imu-off #imuCard .switch:has(input:disabled) { opacity: .5; }
+/* Settings > IMU recording: the beep switch with its Test button on one line */
+.drawer .beeprow { margin-bottom: 8px; }
+.drawer .beeprow .switch { margin-bottom: 0; }

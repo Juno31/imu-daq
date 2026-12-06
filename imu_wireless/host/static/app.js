@@ -448,6 +448,55 @@
   $("optAuto").onchange = () => tryApi("/api/settings", { auto_connect: $("optAuto").checked });
   $("optExtras").onchange = () => tryApi("/api/settings", { record_extras: $("optExtras").checked });
   $("optRezero").onchange = () => tryApi("/api/settings", { auto_rezero: $("optRezero").checked });
+
+  // ---------------- start / stop beep ----------------
+  // The server asks for a tone when a recording starts and when Stop arrives (stream message "b", server.py _beep);
+  // one open page plays it and tells the server when the tone began (POST /api/beep -> events.csv beep_start /
+  // beep_stop). Same tones as the MVC / RVC cues (mvc.js): high = start, low = stop. A browser only lets a page make
+  // sound after a click or key press in it, so the audio is switched on with the first one.
+  const TONES = { start: [1320, 350], stop: [440, 350] };
+  let AC = null;
+  function audioOn() {
+    try {
+      AC = AC || new (window.AudioContext || window.webkitAudioContext)();
+      if (AC.state !== "running") AC.resume();
+    } catch { /* no audio */ }
+  }
+  for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, audioOn, { capture: true, passive: true });
+  function playTone(kind, delay = 0) {            // -> {hz, ms, onset (performance.now() scale, ms), latency_ms} | null
+    if (!AC || AC.state !== "running") return null;
+    const [hz, ms] = TONES[kind], d = ms / 1000;
+    try {
+      const o = AC.createOscillator(), g = AC.createGain();
+      o.frequency.value = hz; o.connect(g); g.connect(AC.destination);
+      const t = AC.currentTime + 0.03 + delay;      // a little ahead, so the tone starts cleanly at a known time
+      g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.5, t + 0.005);   // sharp onset: easy to find in a video's sound
+      g.gain.setValueAtTime(0.5, t + d - 0.04); g.gain.linearRampToValueAtTime(0, t + d);
+      o.start(t); o.stop(t + d + 0.02);
+      // when the speakers start sounding it: the audio clock mapped to this page's clock (getOutputTimestamp is the
+      // sample now leaving the device); without it the browser's latency estimate is added to the scheduled time
+      const lat = ((AC.outputLatency || 0) + (AC.baseLatency || 0)) * 1000;
+      const ts = AC.getOutputTimestamp ? AC.getOutputTimestamp() : null;
+      const onset = ts && ts.contextTime > 0 ? ts.performanceTime + (t - ts.contextTime) * 1000
+        : performance.now() + (t - AC.currentTime) * 1000 + lat;
+      return { hz, ms, onset, latency_ms: Math.round(lat * 10) / 10 };
+    } catch { return null; }
+  }
+  async function onBeep(b) {
+    if (!b || !TONES[b.kind] || !AC || AC.state !== "running") return;   // a page not clicked yet stays silent
+    const run = () => {                           // one page only: the first to get here marks the tone as taken
+      const done = LS.get("beepDone", null);
+      if (done && done[0] === b.boot && done[1] >= b.n) return;
+      LS.set("beepDone", [b.boot, b.n]);
+      const p = playTone(b.kind);
+      if (!p) return;
+      setTimeout(() => api("/api/beep", { n: b.n, kind: b.kind, hz: p.hz, ms: p.ms, latency_ms: p.latency_ms, age_ms: performance.now() - p.onset }).catch(() => {}),
+        Math.max(0, p.onset - performance.now()) + 40);
+    };
+    if (navigator.locks) await navigator.locks.request("imuwl-beep", run); else run();
+  }
+  $("optBeep").onchange = () => tryApi("/api/settings", { beep: $("optBeep").checked });
+  $("btnBeepTest").onclick = () => { audioOn(); if (!playTone("start")) { setTimeout(() => { playTone("start"); playTone("stop", 0.6); }, 150); } else playTone("stop", 0.6); };
   // ---------------- hardware reset (firmware 2.1: #L #M #P #T, bridge 'Z') ----------------
   async function hwReset(what, target, label) {
     if (what === "all" && !confirm("Reset all devices?\n\nFrees both I2C buses, then power-cycles both buses: both muxes and all IMUs " +
@@ -831,6 +880,9 @@
       : "The server runs older code that does not know this option: close the IMU Wireless server window and open IMU Record again.";
     $("imuOffCap").hidden = !off;
     for (const id of ["optFill", "optAuto", "optRezero"]) $(id).disabled = off;
+    const beepKnown = "beep" in S.settings;          // missing: the server still runs older code (restart it)
+    if (document.activeElement !== $("optBeep")) $("optBeep").checked = beepKnown && S.settings.beep !== false;
+    $("optBeep").disabled = !beepKnown;
     if (off) $("optExtras").disabled = true;
     const set = (id, t, cls) => { const el = $(id); if (el.textContent !== t) el.textContent = t; el.className = cls || ""; };
     set("imuRate", conn ? `${S.rate_hz.toFixed(0)} / ${E.toFixed(0)} Hz` : "—", !conn ? "" : S.rate_hz > 0.9 * E ? "good" : "warn");
@@ -2067,6 +2119,7 @@
       if (m.f && m.f.length) onRows(m.f);
       if (m.e && m.e.length) onEmg(m.e);
       if (m.log) addLog(m.log);
+      if (m.b) onBeep(m.b);
     };
     es.onerror = () => { $("connDot").className = "dot"; $("connText").textContent = "Server offline (start.bat)"; };
   }

@@ -8,6 +8,8 @@
                   Only the IMUs in use: an IMU excluded in the Connection check has no columns (session.json
                   "excluded_imus" lists them; the Teensy's SD copy still holds every IMU)
   events.csv      start / stop / markers / link drops with PC time, frame and board time
+                  beep_start / beep_stop = when the GUI's start / stop tone began on the PC's speakers (Settings,
+                  IMU recording, Beep ...; server.py _beep). beep_stop comes about 0.1 s after the IMUs stopped
   session.json    what, who, when, board / bridge information, IMU names; "imu_recording": false = recorded with
                   Record IMU off (Settings): the folder then has no imu.csv, only events.csv, EMG and / or video
   summary.json    frames, missing frames (with ranges), duration, SD file name, gap filling result, and per IMU the
