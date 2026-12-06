@@ -33,7 +33,7 @@
       title="Delsys EMG: active / paired sensors, EMG rate, sensor IMU on / off (click for details)">EMG off</button>
     <div class="rstmenu tbpop card hidden" id="emgPop" role="dialog" aria-label="EMG configuration"></div>
   </div>
-  <div class="rstnav">
+  <div class="rstnav imu-only">
     <button class="btn small ghost tbicon" id="btnRst" type="button" aria-haspopup="true" aria-expanded="false"
       title="Hardware reset: IMUs, I2C buses, muxes, bus power, Teensy, bridge (from any step)" aria-label="Hardware reset"><i class="ic ic-reset" aria-hidden="true"></i>Reset</button>
     <div class="rstmenu card hidden" id="rstMenu" role="dialog" aria-label="Hardware reset">
@@ -43,16 +43,16 @@
       <p class="cap">A reset restarts the IMU's heading: capture the jig alignment again after one.</p>
     </div>
   </div>
-  <a class="btn small ghost tbicon" href="/spine" target="_blank" aria-label="Spine view" style="text-decoration:none" title="Calibrated 3D spine view (new tab)">Spine view<i class="ic ic-external" aria-hidden="true"></i></a>
+  <a class="btn small ghost tbicon imu-only" href="/spine" target="_blank" aria-label="Spine view" style="text-decoration:none" title="Calibrated 3D spine view (new tab)">Spine view<i class="ic ic-external" aria-hidden="true"></i></a>
   <button class="btn small ghost tbicon" id="btnKeys" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)"><i class="ic ic-keyboard" aria-hidden="true"></i>Keys</button>
-  <button class="btn small ghost tbicon" id="btnSettings" aria-label="Settings" title="GoPro cameras, Delsys EMG, IMU recording options, colour theme (S)"><i class="ic ic-settings" aria-hidden="true"></i>Settings</button>
+  <button class="btn small ghost tbicon" id="btnSettings" aria-label="Settings" title="GoPro cameras, Delsys EMG, IMU recording on / off and options, colour theme (S)"><i class="ic ic-settings" aria-hidden="true"></i>Settings</button>
 </header>
 
 <div id="banners"></div>
 
 <div class="shell">
 <!-- Spine rendering (Task recording only, screens >= 1280 px: under the devices + trial setup column) -->
-<aside class="spinepanel card" id="spinePanel">
+<aside class="spinepanel card imu-only" id="spinePanel">
   <div class="fileshead"><h2>Spine</h2><span class="hint" id="spineHint"></span><div class="spacer"></div>
     <a class="btn small ghost" href="#cal" title="Jig alignment, still hold, forward bend">Calibrate</a></div>
   <iframe id="spineFrame" title="Spine rendering" scrolling="no"></iframe>
@@ -85,7 +85,7 @@
       <button class="stile" id="stEmg" data-go="drawerEmg" title="Delsys Trigno EMG through the Trigno SDK (click for settings)">
         <span class="sl"></span><span class="st"><small>EMG</small><b>—</b><span class="sd">—</span></span></button>
     </div>
-    <section class="card fold open" id="foldImu" data-fold="imu">
+    <section class="card fold open imu-only" id="foldImu" data-fold="imu">
       <div class="foldhead" tabindex="0" role="button" aria-expanded="true">
         <span class="chev">›</span><h2>IMU</h2><span class="foldsum" id="sumImu"></span>
         <div class="spacer"></div>
@@ -141,8 +141,15 @@
     <div class="viewhead"><span class="stepn">1</span><h1>Connect &amp; check</h1>
       <span class="hint">find the bridge (WiFi or USB dongle), connect, and check every wire, mux and IMU</span></div>
     <div class="slot" data-slot="tiles"></div>
+    <!-- Record IMU off (Settings > IMU recording): the board cards are hidden, the connection check keeps the EMG chain -->
+    <section class="card stepcard imuoff-note imuoff-only">
+      <h2>IMU recording is off <span class="pill">OFF</span></h2>
+      <p class="cap">Trials record <b>EMG and / or video only</b>: the IMU board is not connected, checked, calibrated or recorded.
+        Turn <b>Record IMU</b> on again in Settings to use the IMU set.</p>
+      <div class="row"><button class="btn small" type="button" data-open-imu-settings><i class="ic ic-settings" aria-hidden="true"></i>Settings · IMU recording</button></div>
+    </section>
     <div class="cxrow">
-      <section class="card stepcard">
+      <section class="card stepcard imu-only">
         <h2>Board <span class="hint" id="linkNote"></span></h2>
         <h3>WiFi bridges found</h3>
         <div id="wifiList" class="blist"><div class="empty">Looking for bridges…</div></div>
@@ -200,7 +207,7 @@
         </div>
       </section>
     </div>
-    <div class="formgrid">
+    <div class="formgrid imu-only">
       <section class="card stepcard">
         <h2>Link and board <span class="spacer"></span>
           <button class="btn small ghost" id="cmdStatus" title="Pod status lines in the event log (s)">Status</button></h2>
@@ -318,7 +325,13 @@
   <section class="view" data-view="cal">
     <div class="viewhead"><span class="stepn">3</span><h1>Calibration</h1>
       <span class="hint">per participant: jig alignment (3a) · still hold (3b) and forward bend (3c), recorded and saved here · EMG offset (3d)</span></div>
-    <div class="formgrid">
+    <section class="card stepcard imuoff-note imuoff-only">
+      <h2>IMU calibration is skipped <span class="pill">IMU OFF</span></h2>
+      <p class="cap">IMU recording is off (Settings · IMU recording), so the jig alignment (3a), still hold (3b) and forward bend (3c)
+        are not needed. Only the EMG offset (3d) is recorded here.</p>
+      <div class="row"><button class="btn small" type="button" data-open-imu-settings><i class="ic ic-settings" aria-hidden="true"></i>Settings · IMU recording</button></div>
+    </section>
+    <div class="formgrid imu-only">
       <section class="card stepcard wide protocol" id="calProtocol">
         <h2>Protocol <span class="hint">&nbsp;which steps need the same facing direction</span></h2>
         <table class="proto">
@@ -340,7 +353,7 @@
         </ol>
       </section>
     </div>
-    <section class="calgroup" aria-label="IMU calibration">
+    <section class="calgroup imu-only" aria-label="IMU calibration">
       <div class="calgroup-head"><h2>IMU</h2><span class="hint">a · jig alignment, b · still hold, c · forward bend, with the live IMU signals</span></div>
       <div class="calcards">
       <section class="card stepcard">
@@ -447,7 +460,7 @@
           <p class="cap taskinfo" id="taskInfo"></p>
           <div class="takepath mono" id="takePath" title="Where the next trial is saved"></div>
           <p class="cap mono" id="stSdLine"></p>
-          <div class="rzrow" id="recRezero"><span class="cap rzmsg" id="recRezeroMsg"></span><button class="btn small" id="btnRezeroNow" title="After an IMU restart: uses the last 3 s of the live stream (participant standing still in the still-hold posture, sensors stay on). Works while a trial records: that trial keeps the old heading before the restart and gets the new one from the restart on."><i class="ic ic-rec" aria-hidden="true"></i>Re-zero heading now</button></div>
+          <div class="rzrow imu-only" id="recRezero"><span class="cap rzmsg" id="recRezeroMsg"></span><button class="btn small" id="btnRezeroNow" title="After an IMU restart: uses the last 3 s of the live stream (participant standing still in the still-hold posture, sensors stay on). Works while a trial records: that trial keeps the old heading before the restart and gets the new one from the restart on."><i class="ic ic-rec" aria-hidden="true"></i>Re-zero heading now</button></div>
           <div class="camstrip" id="camStrip" title="GoPro cameras over USB: started before and stopped after each trial (Settings → GoPro cameras)"></div>
         </div>
       </div>
@@ -635,6 +648,10 @@
 
   <section class="card" id="imuCard">
     <h2>IMU recording <span class="hint" id="imuHint"></span></h2>
+    <div class="row">
+      <label class="switch" title="Record the IMU set in each trial. Off: trials record EMG and / or video only; the board is not connected, checked, calibrated or recorded (no imu.csv in the trial folder)"><input type="checkbox" id="optImu"><span></span> Record IMU</label>
+    </div>
+    <p class="cap warn" id="imuOffCap" hidden>IMU recording is off: trials record EMG / video only, and the board is not connected.</p>
     <label class="switch" title="Adds ax ay az (m/s&#178;) and gx gy gz (rad/s) per IMU to imu.csv and the SD copy. Jig trials always record them. 50 Hz with firmware 2.2; summary.json rates_hz shows the rates each IMU reached."><input type="checkbox" id="optExtras"><span></span> Record accelerometer + gyroscope in every trial</label>
     <label class="switch"><input type="checkbox" id="optFill"><span></span> Fill missing frames from the SD copy after Stop</label>
     <label class="switch" title="After an IMU restart, reset its heading by itself as soon as the participant stands still in the still-hold posture (tilt within 3° of the still hold)"><input type="checkbox" id="optRezero"><span></span> Re-zero a restarted IMU's heading automatically</label>
