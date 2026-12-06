@@ -532,7 +532,7 @@ class App:
         if used:                                             # an excluded IMU may be unplugged: not a fault
             self.log("warn", f"{name}: {st} ({where})", "board")
 
-    SRSR_BITS = {0: "power-up (the supply came up, or the reset pin)", 1: "CPU lockup / software reset request",
+    SRSR_BITS = {0: "power-up (the supply came up, the reset pin, or a firmware upload)", 1: "CPU lockup / software reset request",
                  4: "watchdog", 7: "watchdog: the firmware's loop had stopped", 8: "temperature sensor"}
 
     def _srsr_text(self):

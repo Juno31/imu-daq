@@ -566,7 +566,7 @@
     const busOf = (k) => names.filter((n, i) => (i < 3) === (k === "A")).reduce((a, n) => a + ((R.per[n] || z).i2c || 0), 0);
     const hints = [];
     if (!R.fw_reports && conn) hints.push("This Teensy firmware resets an IMU on every loss and gives no cause: upload firmware 2.4 (firmware/teensy_imu_wifi).");
-    if (R.boots) hints.push(`The Teensy itself started ${R.boots} time(s): every IMU restarts with it. “power-up” = its 5 V supply dropped or was switched (battery, USB cable, power bank cutting out).`);
+    if (R.boots) hints.push(`The Teensy itself started ${R.boots} time(s): every IMU restarts with it. “power-up” = its 5 V supply dropped or was switched (battery, USB cable, power bank cutting out); a firmware upload reads the same.`);
     if (tot.selfreset) hints.push("Chip restarted: the BNO085 itself started again. A dip of its 3.3 V does that, so check the red / black wires of its cable and the connector first (not SDA / SCL).");
     if (busOf("A") + busOf("B")) hints.push(`I2C errors: bus A ${busOf("A")}, bus B ${busOf("B")}. All three IMUs of a bus at the same moment = the cable or connector between the Teensy and that mux; one IMU = its own cable.` +
       (R.i2c_khz === 400 ? " To test the signal itself, switch to 100 kHz and repeat the same movement." : ""));
