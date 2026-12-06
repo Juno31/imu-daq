@@ -131,8 +131,10 @@ class Sim:
         pods = ",".join(f"{n}:{'A' if i < 3 else 'B'}{i % 3}:{'4A' if self.state[i] in ('ok', 'nostart') else '00'}:{self.ok[i]}"
                         for i, n in enumerate(NAMES))
         old = "oldfw" in self.faults
-        self.say(f"@info fw=sim_board ver={'2.2' if old else '2.3'} frame_us={FRAME_US} report_us=10000 extras_us={EXTRAS_US} extras={int(self.extras)} npods={len(NAMES)} pods={pods} sd=1 link_baud=1000000"
-                 f" imu_rst=111111 mux_rst=11 bus_pwr=11 auto_reset={int(self.auto)}" + ("" if old else " fetch=1"))
+        fw23 = "fw23" in self.faults                       # firmware 2.3: resets a lost IMU, gives no cause
+        self.say(f"@info fw=sim_board ver={'2.2' if old else '2.3' if fw23 else '2.4'} frame_us={FRAME_US} report_us=10000 extras_us={EXTRAS_US} extras={int(self.extras)} npods={len(NAMES)} pods={pods} sd=1 link_baud=1000000"
+                 f" i2c={getattr(self, 'khz', 400)}000 imu_rst=111111 mux_rst=11 bus_pwr=11 auto_reset={int(self.auto)}" + ("" if old else " fetch=1")
+                 + ("" if old or fw23 else f" srsr={getattr(self, 'srsr', 1):X} resume=1"))
 
     # ---------------- resets ----------------
     def later(self, dt, fn):
@@ -142,6 +144,26 @@ class Sim:
         n = NAMES[i]
         self.state[i], self.ok[i] = st, 1 if st == "ok" else 0
         self.say(f"@pod {n} bus={'A' if i < 3 else 'B'} ch={i % 3} addr={'4A' if st in ('ok', 'nostart', 'lost') else '-'} state={st}")
+
+    def lose(self, i, why="i2c", kept=True, reset_by=None, down_ms=60):
+        """Test hook: IMU i is lost while running and comes back, as firmware 2.4 reports it. kept=True: it was found
+        again without a reset (same heading). Else reset_by self / host / unknown. Firmware 2.3 ("fw23"): plain
+        'state=lost', then 'state=ok', and the IMU was reset."""
+        with self.lock:
+            n, bus, ch = NAMES[i], "A" if i < 3 else "B", i % 3
+            self.state[i], self.ok[i] = "lost", 0
+            if "fw23" in self.faults or "oldfw" in self.faults:
+                self.say(f"@pod {n} bus={bus} ch={ch} addr=4A state=lost")
+                back = f"@pod {n} bus={bus} ch={ch} addr=4A state=ok"
+            else:
+                self.say(f"@pod {n} bus={bus} ch={ch} addr=4A state=lost why={why}")
+                rb = "none" if kept else (reset_by or ("self" if why == "selfreset" else "host"))
+                back = f"@pod {n} bus={bus} ch={ch} addr=4A state=ok kept={int(kept)} reset={rb} down_ms={down_ms}"
+
+            def ok():
+                self.state[i], self.ok[i] = "ok", 1
+                self.say(back)
+            self.later(down_ms / 1000.0, ok)
 
     def native(self, i):                                   # the state an IMU comes back in after a good reset
         n, bus = NAMES[i], "A" if i < 3 else "B"
@@ -204,8 +226,11 @@ class Sim:
                 c.close()
             except OSError:
                 pass
-        if not bridge:                                     # a fresh Teensy: frame 0, IMUs start again
+        if not bridge:                                     # a fresh Teensy: frame 0, up_s 0, IMUs start again
             self.frame = 0
+            self.t0 = time.perf_counter()
+            self.srsr = 2                                  # (not a power-up: a reset request)
+            self.khz = 400
             for i in range(len(NAMES)):
                 self.ok[i] = 0
                 self.later(1.8 + 0.05 * i, lambda i=i: self.pod(i, self.native(i) if self.state[i] != "lost" else "lost"))
@@ -218,7 +243,7 @@ class Sim:
             self.auto = arg == "1"
             self.auto_step = [0, 0]
             return self.say(f"@reset what=auto target=- event={'on' if self.auto else 'off'} by=user")
-        what = {"L": "imu", "M": "mux", "P": "pwr", "R": "bus", "T": "teensy"}.get(kind, "?")
+        what = {"L": "imu", "M": "mux", "P": "pwr", "R": "bus", "T": "teensy", "S": "i2c"}.get(kind, "?")
         if busy and not force:
             return self.reset_line(what, arg or "-", "refused", "user", "recording" if self.recording or self.start_pending else "dumping")
         k = {"a": 0, "A": 0, "0": 0, "b": 1, "B": 1, "1": 1}.get(arg, -1)
@@ -236,6 +261,10 @@ class Sim:
             self.power_cycle(k, "user")
         elif kind == "T":
             self.reboot("user")
+        elif kind == "S" and arg in "124" and "fw23" not in self.faults:
+            self.khz = int(arg) * 100
+            self.reset_line("i2c", f"{arg}00", "set", "user")
+            self.info()
         else:
             self.reset_line("?", arg or "-", "refused", "user", "unknown")
 
@@ -252,7 +281,7 @@ class Sim:
             elif c in "T?":
                 self.rparse = None
                 self.reset_cmd(c, "", r["force"])
-            elif c in "LMPAR":
+            elif c in "LMPARS":
                 r["kind"], r["st"] = c, 2
             elif c == "F" and "oldfw" not in self.faults:   # old firmware: '#F' is dropped, the digits are ignored
                 r["st"], r["num"] = 3, ""

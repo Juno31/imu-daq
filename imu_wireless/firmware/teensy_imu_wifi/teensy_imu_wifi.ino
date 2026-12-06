@@ -21,7 +21,11 @@
 //     its start-up messages, ask for the game rotation vector, wait for the first one, then poll it when due.
 //   - One short I2C transaction per step, alternating bus A and bus B, so one missing or stuck IMU never stops the
 //     others. A failed IMU is tried again every second; one that stops reporting or resets itself is set up again.
-//   - Start-up traffic runs at I2C_BOOT_HZ (100 kHz, safe on long cables), streaming at I2C_RUN_HZ (400 kHz).
+//   - Start-up traffic runs at I2C_BOOT_HZ (100 kHz, safe on long cables), streaming at I2C_RUN_HZ (400 kHz;
+//     "#S1" / "#S2" / "#S4" = 100 / 200 / 400 kHz until the next power-up, to test the wiring).
+//   - An IMU lost through I2C errors is looked for again without a reset first, so a short contact fault does not
+//     cost its heading (2.4, see bno085.h). "@pod ... state=lost why=i2c|silent|selfreset", then
+//     "state=ok kept=1|0 reset=none|self|host|unknown down_ms=N" say what happened.
 //   - Teensy's Wire allows the BNO085's long clock stretching. A stuck SDA is clocked free by busRecover() (#R, boot).
 //
 //  FRAMES: the Teensy's own clock makes one frame every FRAME_US. A frame holds each IMU's newest quaternion,
@@ -49,6 +53,7 @@
 //            #Ra / #Rb I2C bus recovery: up to 9 SCL clocks until SDA is released, then START + STOP (no wires needed)
 //            #L0..#L5 one IMU (RST pin, else soft reset), #La all | #Ma / #Mb mux | #Pa / #Pb power-cycle a bus
 //            #T reboot the Teensy | #A1 / #A0 automatic resets on / off | #? show what is wired (@info)
+//            #S1 / #S2 / #S4 streaming I2C clock 100 / 200 / 400 kHz (both buses; back to I2C_RUN_HZ at power-up)
 //  AUTOMATIC (AUTO_RESET): an IMU that fails is hard-reset on its next try (RST wired). A bus with none of its IMUs
 //  running gets a bus recovery after 2 s, a mux reset after 5 s, then power cycles after 10, 40, 100 and 220 s;
 //  then it is left alone until one of its IMUs runs again. Not while recording (AUTO_RESET_REC 0).
@@ -97,7 +102,7 @@
 #define USE_SD 0
 #endif
 #define FW_NAME "teensy_imu_wifi"
-#define FW_VERSION "2.3"
+#define FW_VERSION "2.4"
 #ifndef BUS_PWR_ON
 #define BUS_PWR_ON LOW               // gate level that switches the bus on (P-MOSFET: low)
 #endif
@@ -174,7 +179,13 @@ void say(const char* fmt, ...) {
 // "@pod T1 bus=A ch=0 addr=4A state=ok" whenever an IMU's state changes (the GUI's connection check reads these)
 void podLine(Bno085& m) {
   char a[4]; if (m.addr) snprintf(a, sizeof a, "%02X", m.addr); else strcpy(a, "-");
-  say("@pod %s bus=%s ch=%d addr=%s state=%s", m.name, m.bus->name, m.ch, a, m.reason);
+  // lost: why (i2c / silent / selfreset). ok after a loss: kept=1 it was never reset (same heading), else who reset it
+  static const char* const rb[] = {"none", "self", "host", "unknown"};
+  if (!strcmp(m.reason, "lost")) say("@pod %s bus=%s ch=%d addr=%s state=lost why=%s", m.name, m.bus->name, m.ch, a, m.lostWhy);
+  else if (!strcmp(m.reason, "ok") && m.cameBack)
+    say("@pod %s bus=%s ch=%d addr=%s state=ok kept=%d reset=%s down_ms=%lu", m.name, m.bus->name, m.ch, a,
+        m.headingKept ? 1 : 0, rb[m.resetBy & 3], (unsigned long)m.downMs);
+  else say("@pod %s bus=%s ch=%d addr=%s state=%s", m.name, m.bus->name, m.ch, a, m.reason);
   static const char* const human[][2] = {
     {"ok", "streaming"}, {"nomux", "mux does not answer at 0x70 (or the channel did not switch)"},
     {"noimu", "no BNO085 at 0x4A or 0x4B behind this channel"}, {"nostart", "answers but did not start streaming"},
@@ -244,10 +255,12 @@ void printInfo() {
   for (int i = 0; i < NIMU; i++)
     L += snprintf(pl + L, sizeof pl - L, "%s%s:%s%d:%02X:%d", i ? "," : "", imus[i].name, imus[i].bus->name, imus[i].ch, imus[i].addr, imus[i].ok());
   char rst[8]; for (int i = 0; i < NIMU; i++) rst[i] = imus[i].hasRst() ? '1' : '0'; rst[NIMU] = 0;
+  // srsr = why the Teensy last started (SRC_SRSR, read at power-up); resume=1: lost IMUs are first looked for without a reset
   say("@info fw=%s ver=%s frame_us=%lu report_us=%lu extras_us=%lu npods=%d pods=%s sd=%d link_baud=%lu i2c=%lu extras=%d"
-      " imu_rst=%s mux_rst=%d%d bus_pwr=%d%d auto_reset=%d boot_bus=%s fetch=1", FW_NAME, FW_VERSION,
-      (unsigned long)FRAME_US, (unsigned long)Bno085::reportUs, (unsigned long)Bno085::extrasUs, NIMU, pl, USE_SD ? 1 : 0, (unsigned long)LINK_BAUD, (unsigned long)I2C_RUN_HZ,
-      Bno085::extras ? 1 : 0, rst, MUX_RST[0] >= 0, MUX_RST[1] >= 0, BUS_PWR[0] >= 0, BUS_PWR[1] >= 0, autoReset ? 1 : 0, bb);
+      " imu_rst=%s mux_rst=%d%d bus_pwr=%d%d auto_reset=%d boot_bus=%s fetch=1 srsr=%lX resume=%d", FW_NAME, FW_VERSION,
+      (unsigned long)FRAME_US, (unsigned long)Bno085::reportUs, (unsigned long)Bno085::extrasUs, NIMU, pl, USE_SD ? 1 : 0, (unsigned long)LINK_BAUD, (unsigned long)busA.runHz,
+      Bno085::extras ? 1 : 0, rst, MUX_RST[0] >= 0, MUX_RST[1] >= 0, BUS_PWR[0] >= 0, BUS_PWR[1] >= 0, autoReset ? 1 : 0, bb,
+      (unsigned long)resetCause, Bno085::resumeFirst ? 1 : 0);
 }
 
 void printStat(uint32_t winUs) {
@@ -280,6 +293,8 @@ void printStatus() {
         m.name, m.bus->name, m.ch, m.addr, m.reason, (unsigned long)m.reports, m.accuracy, (unsigned long)m.starts,
         (unsigned long)m.resets, (unsigned long)m.errors, (unsigned long)m.polls, (unsigned long)m.emptyPolls,
         m.failedIn, m.bootPkts, m.sawReset ? "yes" : "no", m.sawFeature ? "yes" : "no", m.lastChan == 0xFF ? -1 : m.lastChan, m.lastLen);
+    say("#   %s lost while running: %lu I2C errors, %lu silent, %lu reset itself | came back without a reset (heading kept): %lu",
+        m.name, (unsigned long)m.lostI2c, (unsigned long)m.lostSilent, (unsigned long)m.lostSelf, (unsigned long)m.keptCount);
     if (m.lastLen) {
       char hx[80]; int H = 0;
       for (int k = 0; k < min((int)m.lastLen, 20); k++) H += snprintf(hx + H, sizeof hx - H, "%02X ", m.lastHead[k]);
@@ -408,7 +423,7 @@ int busRecover(int k, const char* by, bool quiet = false) {
   b->hz = 0; b->speed(b->bootHz);
   b->mux.invalidate();
   uint32_t now = micros();
-  for (int i = 0; i < NIMU; i++) if (imus[i].bus == b && !imus[i].ok()) imus[i].restart(now);
+  for (int i = 0; i < NIMU; i++) if (imus[i].bus == b && !imus[i].ok()) imus[i].restart(now, true);
   if (!quiet || r || lastClocks[k]) {
     char why[40]; snprintf(why, sizeof why, "clocks:%u,%s", lastClocks[k], r == 0 ? "sda-free" : r == 1 ? "sda-stuck" : "scl-stuck");
     resetSay("bus", b->name, r == 0 ? "recovered" : "stuck", by, why);
@@ -463,7 +478,7 @@ bool muxReset(int k, const char* by) {
   if (MUX_RST[k] < 0) { resetSay("mux", BUSES[k]->name, "refused", by, "nowire"); return false; }
   BUSES[k]->mux.hardReset();                               // all channels off; running IMUs carry on (verify re-selects)
   uint32_t now = micros();
-  for (int i = 0; i < NIMU; i++) if (imus[i].bus == BUSES[k] && !imus[i].ok()) imus[i].restart(now);
+  for (int i = 0; i < NIMU; i++) if (imus[i].bus == BUSES[k] && !imus[i].ok()) imus[i].restart(now, true);
   resetSay("mux", BUSES[k]->name, "pulse", by);
   return true;
 }
@@ -541,7 +556,7 @@ void resetCmd(char kind, char arg, bool force) {
   if (kind == 'A') { autoReset = arg == '1'; if (autoReset) for (int k = 0; k < 2; k++) autoStep[k] = 0;
                      say("@reset what=auto target=- event=%s by=user", autoReset ? "on" : "off"); return; }
   char tgt[4] = {arg, 0};
-  if (busy && !force) { resetSay(kind == 'L' ? "imu" : kind == 'M' ? "mux" : kind == 'P' ? "pwr" : kind == 'R' ? "bus" : "teensy", tgt, "refused", "user",
+  if (busy && !force) { resetSay(kind == 'L' ? "imu" : kind == 'M' ? "mux" : kind == 'P' ? "pwr" : kind == 'R' ? "bus" : kind == 'S' ? "i2c" : "teensy", tgt, "refused", "user",
                                  recording || startPending ? "recording" : "dumping"); return; }
   switch (kind) {
     case 'L':
@@ -552,6 +567,15 @@ void resetCmd(char kind, char arg, bool force) {
     case 'P': if (busArg(arg) >= 0) { autoStep[busArg(arg)] = 0; powerCycle(busArg(arg), "user"); return; } break;
     case 'R': if (busArg(arg) >= 0) { busRecover(busArg(arg), "user"); return; } break;
     case 'T': rebootTeensy("user"); return;
+    case 'S':                                              // streaming I2C clock, both buses (applied at the next transfer)
+      if (arg == '1' || arg == '2' || arg == '4') {
+        for (I2cBus* b : BUSES) b->runHz = (uint32_t)(arg - '0') * 100000UL;
+        snprintf(tgt, sizeof tgt, "%c00", arg);
+        resetSay("i2c", tgt, "set", "user");
+        printInfo();
+        return;
+      }
+      break;
   }
   resetSay("?", tgt, "refused", "user", "unknown");
 }
@@ -578,7 +602,7 @@ bool resetParse(char c, bool fromUsb) {
   if (r.st == 1) {
     if (c == '!') { r.force = true; return true; }
     if (c == 'T' || c == '?') { r.st = 0; resetCmd(c, 0, r.force); return true; }
-    if (c == 'L' || c == 'M' || c == 'P' || c == 'A' || c == 'R' || c == 'J') { r.kind = c; r.st = 2; return true; }
+    if (c == 'L' || c == 'M' || c == 'P' || c == 'A' || c == 'R' || c == 'J' || c == 'S') { r.kind = c; r.st = 2; return true; }
     if (c == 'F') { r.st = 3; r.nd = 0; r.num = 0; return true; }
     r.st = 0; return true;
   }

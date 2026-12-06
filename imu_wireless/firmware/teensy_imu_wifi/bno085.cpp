@@ -4,6 +4,7 @@ uint32_t Bno085::reportUs = 9000;
 uint32_t Bno085::gapUs = 200;
 uint32_t Bno085::lostUs = 300000;
 bool Bno085::extras = false;
+bool Bno085::resumeFirst = true;
 uint32_t Bno085::extrasUs = 20000;
 void (*Bno085::onState)(Bno085&) = nullptr;
 
@@ -25,6 +26,8 @@ static const uint16_t READ_MAX = 128;             // per I2C read (Teensy Wire b
 static const uint32_t BOOT_WAIT_US = 150000;      // after a reset the BNO085 does not answer for ~100 ms
 static const uint32_t BOOT_TIMEOUT_US = 1500000;
 static const uint32_t WAIT_TIMEOUT_US = 300000;   // first report after Set Feature
+static const uint32_t RESUME_WAIT_US = 100000;    // found again without a reset: its reports (every reportUs) must come by then
+static const uint8_t RESUME_TRIES = 3;            // times a lost IMU is looked for without a reset (mux reachable)
 static const uint32_t RETRY_US = 1000000;         // a failed start is tried again after this
 
 void Bno085::begin(uint32_t now, uint32_t firstDelayUs) {
@@ -45,9 +48,20 @@ void Bno085::fail(const char* why, uint32_t now, uint32_t waitUs) {
   failedIn = names[phase];
   phase = RETRY; pending = 0; duds = 0;
   nextUs = now + waitUs;
-  if (rstPin >= 0 && strcmp(why, "nomux")) pulseFirst = true;   // RST wired: the next try starts with a hard reset
+  // RST wired: the next try starts with a hard reset - but not while it is first looked for without one
+  if (rstPin >= 0 && strcmp(why, "nomux") && !resume) pulseFirst = true;
   bus->mux.invalidate();
   setReason(why, wasRunning);
+}
+
+// It was running and is not any more (why: i2c / silent). The next START looks for it without a reset first.
+void Bno085::lost(const char* why, uint32_t now) {
+  lostWhy = why;
+  if (!strcmp(why, "i2c")) lostI2c++; else lostSilent++;
+  down = true; downSinceUs = now;
+  rstNow = RST_NONE; cfgSent = false; resuming = false; resumeTries = 0;
+  resume = resumeFirst;
+  fail("lost", now, 50000);
 }
 
 void Bno085::ioError(uint32_t now) {
@@ -58,8 +72,11 @@ void Bno085::ioError(uint32_t now) {
   uint8_t limit = phase == BOOT ? 30 : 10;      // while booting the IMU may not answer for a while
   if (errRun >= limit) {
     errRun = 0;
-    fail(phase == RUN ? "lost" : phase == BOOT || phase == WAIT || phase == CONFIG ? "nostart" : "noimu", now,
-         phase == RUN ? 50000 : RETRY_US);
+    if (phase == RUN) { lost("i2c", now); return; }
+    bool wasResuming = resuming;                  // the try without a reset was cut short by I2C errors: look again
+    resuming = false;                             // soon (RESUME_TRIES in all), reset it only after that
+    if (wasResuming && !cfgSent) resume = true;
+    fail(phase == BOOT || phase == WAIT || phase == CONFIG ? "nostart" : "noimu", now, wasResuming ? 50000 : RETRY_US);
   }
 }
 
@@ -119,11 +136,15 @@ bool Bno085::parse(uint32_t now) {
   if (chan == 2 && pkt[4] == 0xFC && pkt[5] == SH2_GRV) sawFeature = true;   // Get Feature Response: GRV accepted
   if (chan == 0 || (chan == 1 && pkt[4] == 0x01)) {          // advertisement / "reset complete": the IMU (re)started
     resetSeen = true; sawReset = true;
+    if (rstNow == RST_NONE) rstNow = RST_SELF;                 // a reset nobody asked for
     if (phase == RUN) {                                        // it reset by itself (brown-out, ESD): set it up again
       phase = BOOT; phaseUs = now; gotAny = true; quietUs = now;
+      lostWhy = "selfreset"; lostSelf++;
+      down = true; downSinceUs = now; cfgSent = false; resume = false; resuming = false;
       setReason("lost", true);
     } else if (phase == WAIT) {                                // a late start-up message: let it finish, then configure
       phase = BOOT; phaseUs = now; gotAny = true; quietUs = now;
+      resuming = false;                                        // (found again without a reset: it had restarted after all)
     }
     return false;
   }
@@ -153,7 +174,17 @@ bool Bno085::parse(uint32_t now) {
   }
   if (got) {
     lastRepUs = now; fresh = true;
-    if (phase != RUN) { phase = RUN; errRun = 0; setReason("ok", true); }   // reports flow: it runs, whatever stage it was in
+    if (phase != RUN) {                                        // reports flow: it runs, whatever stage it was in
+      phase = RUN; errRun = 0;
+      cameBack = down;
+      // heading kept = nothing reset it and its reports came without a new Set Feature (a restarted BNO085 is silent)
+      headingKept = down && rstNow == RST_NONE && !cfgSent;
+      resetBy = rstNow == RST_NONE && cfgSent ? RST_UNKNOWN : rstNow;
+      if (headingKept) keptCount++;
+      downMs = down ? (now - downSinceUs) / 1000 : 0;
+      down = false; resuming = false; resume = false; rstNow = RST_NONE; cfgSent = false;
+      setReason("ok", true);
+    }
   }
   return got;
 }
@@ -169,6 +200,7 @@ bool Bno085::sendFeature(uint32_t now) {
                    0, 0, 0, 0,                                 // batch interval
                    0, 0, 0, 0};                                // sensor-specific
   if (!writePacket(2, p, sizeof p)) { ioError(now); return false; }
+  if (cfgStep == 0) cfgSent = true;                            // (the game rotation vector's Set Feature)
   cfgStep++;
   return true;
 }
@@ -185,13 +217,14 @@ void Bno085::noData(uint32_t now) {
       } else nextUs = now + 5000;
       break;
     case WAIT:
-      if (now - phaseUs > WAIT_TIMEOUT_US) {
+      if (now - phaseUs > (resuming && !cfgSent ? RESUME_WAIT_US : WAIT_TIMEOUT_US)) {
         if (++tries < 3) { phase = CONFIG; cfgStep = 0; nextUs = now; }
+        else if (resuming) { resuming = false; fail("nostart", now, 50000); }   // not without a reset: reset it now
         else fail("nostart", now, RETRY_US);
       } else nextUs = now + 1000;
       break;
     case RUN: {
-      if (now - lastRepUs > lostUs) { fail("lost", now, 50000); break; }
+      if (now - lastRepUs > lostUs) { lost("silent", now); break; }
       // after an accelerometer / gyroscope packet the next quaternion is still not due before 60 % of reportUs:
       // wait for that instead of polling every 600 us (each empty poll is a header read on a blocking bus)
       uint32_t due = lastRepUs + reportUs * 6 / 10;
@@ -208,8 +241,8 @@ bool Bno085::step(uint32_t now) {
   switch (phase) {
     case RETRY:
     case START: {
-      if (pulseFirst && rstPin >= 0) {                         // hard reset first: also frees an IMU that no longer
-        pulseFirst = false; pulses++;                          // answers on I2C at all
+      if (pulseFirst && rstPin >= 0 && !resume) {              // hard reset first: also frees an IMU that no longer
+        pulseFirst = false; pulses++; rstNow = RST_HOST;       // answers on I2C at all
         digitalWrite(rstPin, LOW); delayMicroseconds(50); digitalWrite(rstPin, HIGH);
         justPulsed = true; phase = START;
         nextUs = now + BOOT_WAIT_US;
@@ -219,6 +252,10 @@ bool Bno085::step(uint32_t now) {
       starts++;
       bus->speed(bus->bootHz);
       if (!bus->mux.verify(ch)) { fail("nomux", now, RETRY_US); return true; }
+      if (resume && ++resumeTries > RESUME_TRIES) {            // not found without a reset: from here on as before
+        resume = false;
+        if (rstPin >= 0) { pulseFirst = true; nextUs = now; return true; }
+      }
       addr = 0;
       for (uint8_t a : ADDRS) {                                // probe with a 4-byte read: the BNO085 logs an empty
         bus->transfers++;                                      // write as "host write too short" and can stop answering
@@ -228,6 +265,18 @@ bool Bno085::step(uint32_t now) {
         if (ack) { addr = a; break; }
       }
       if (!addr) { justPulsed = false; fail("noimu", now, RETRY_US); return true; }
+      if (resume) {                                            // lost while running: no reset yet. Running still =
+        resume = false; resuming = true;                       // its reports come by themselves (i2c); it answered but
+        pending = 0; errRun = 0; duds = 0;                     // was silent = Set Feature again, one try
+        bool silent = !strcmp(lostWhy, "silent");
+        tries = silent ? 2 : 1;
+        if (silent) { phase = CONFIG; cfgStep = 0; }
+        else { phase = WAIT; phaseUs = now; }
+        nextUs = now;
+        return true;
+      }
+      resuming = false;
+      rstNow = RST_HOST;
       resets++;
       justPulsed = false;
       {                                                        // always a soft reset too: then start-up works the same
@@ -263,7 +312,7 @@ bool Bno085::step(uint32_t now) {
       }
       if (!pending) {
         if (phase == RUN && intPin >= 0 && digitalRead(intPin) == HIGH) {   // INT high = nothing waiting
-          if (now - lastRepUs > lostUs) fail("lost", now, 50000); else nextUs = now + 200;
+          if (now - lastRepUs > lostUs) lost("silent", now); else nextUs = now + 200;
           return false;
         }
         polls++;
