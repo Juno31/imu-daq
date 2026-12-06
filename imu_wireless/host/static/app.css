@@ -338,10 +338,23 @@ input:disabled, select:disabled, textarea:disabled { opacity: .6; }
 
 /* settings drawer */
 .scrim { position: fixed; inset: 0; background: rgba(10, 14, 22, .35); z-index: 30; }
-.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(400px, 100vw); z-index: 31; overflow-y: auto;
+/* Two columns of cards (2026-12-06, user): left IMU recording, GoPro cameras, Appearance; right Delsys EMG
+   (the tall one), so the first row is IMU | EMG. Below 820 px one column, in the order IMU, EMG, cameras, appearance. */
+.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(940px, 100vw); z-index: 31; overflow-y: auto;
   background: var(--bg); border-left: 1px solid var(--border); box-shadow: -8px 0 30px rgba(0, 0, 0, .18);
-  padding: 14px 16px 24px; display: flex; flex-direction: column; gap: 14px;
+  padding: 14px 16px 24px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px;
+  align-content: start; align-items: start; scrollbar-gutter: stable;
   transform: translateX(105%); transition: transform .2s ease; }
+.drawerhead, .drawerfoot { grid-column: 1 / -1; }
+.drawercol { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.drawer .card { min-width: 0; }
+.drawer .row.wrap { flex-wrap: wrap; }
+@media (max-width: 820px) {
+  .drawer { grid-template-columns: minmax(0, 1fr); }
+  .drawercol { display: contents; }
+  #imuCard { order: 1; } #emgCard { order: 2; } #goproCard { order: 3; } #themeCard { order: 4; }
+  .drawerfoot { order: 5; }
+}
 .drawer.open { transform: none; }
 .drawerhead { display: flex; align-items: center; justify-content: space-between; }
 .drawerhead h2 { margin: 0; font-size: 14px; }
@@ -788,10 +801,23 @@ body.recording #setupGroup, body.recording #filesPanel { opacity: .4; pointer-ev
 
 /* ---------- settings drawer (as in the IMU DAQ GUI, host/static/app.css) ---------- */
 .scrim { position: fixed; inset: 0; background: rgba(10, 14, 22, .35); z-index: 30; }
-.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(400px, 100vw); z-index: 31; overflow-y: auto;
+/* Two columns of cards (2026-12-06, user): left IMU recording, GoPro cameras, Appearance; right Delsys EMG
+   (the tall one), so the first row is IMU | EMG. Below 820 px one column, in the order IMU, EMG, cameras, appearance. */
+.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(940px, 100vw); z-index: 31; overflow-y: auto;
   background: var(--bg); border-left: 1px solid var(--border); box-shadow: -8px 0 30px rgba(0, 0, 0, .18);
-  padding: 14px 16px 24px; display: flex; flex-direction: column; gap: 14px;
+  padding: 14px 16px 24px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px;
+  align-content: start; align-items: start; scrollbar-gutter: stable;
   transform: translateX(105%); transition: transform .2s ease; }
+.drawerhead, .drawerfoot { grid-column: 1 / -1; }
+.drawercol { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.drawer .card { min-width: 0; }
+.drawer .row.wrap { flex-wrap: wrap; }
+@media (max-width: 820px) {
+  .drawer { grid-template-columns: minmax(0, 1fr); }
+  .drawercol { display: contents; }
+  #imuCard { order: 1; } #emgCard { order: 2; } #goproCard { order: 3; } #themeCard { order: 4; }
+  .drawerfoot { order: 5; }
+}
 .drawer.open { transform: none; }
 .drawerhead { display: flex; align-items: center; justify-content: space-between; }
 .drawerhead h2 { margin: 0; font-size: 14px; }
@@ -843,11 +869,12 @@ body.recording #setupGroup, body.recording #filesPanel { opacity: .4; pointer-ev
 .gpcur.warn { color: var(--warn); }
 
 /* Delsys EMG card (Settings drawer) */
-#emgCard .f-host { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); }
-#emgCard .f-host input { width: 150px; }
-#emgCard .f-emgfile input { width: 160px; }
-#emgCard .f-host select { height: 34px; width: 150px; }
-#emgFilePreview { margin: 2px 0 8px; overflow-wrap: anywhere; }
+/* fields: label above a full-width control, as in the GoPro video settings (they were inline with fixed widths,
+   which clipped the button row and the path / rate texts) */
+#emgCard .f-host { min-width: 0; }
+#emgFilePreview { margin: 2px 0 8px; overflow-wrap: anywhere; min-height: 34px; }   /* two lines kept: Save AUX / timing change the list */
+#emgTcuMissing[hidden] { display: block; visibility: hidden; }   /* its line is kept, so the switch above moves nothing */
+.drawer .stats dd { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #emgFilePreview.warn { color: var(--warn); }
 #emgList .camrow { width: 100%; }
 #emgList .emgname { width: 110px; height: 28px; padding: 0 8px; font-size: 13px; }
