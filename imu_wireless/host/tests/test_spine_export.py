@@ -255,7 +255,7 @@ class TestSameAsReview(Base):
     def ref(self, d):
         cal = recorder.read_json(os.path.join(d, "spine_cal.json"))
         aa = review_data._align_after(d, cal.get("align_after_restart"))
-        r = subprocess.run(["node", os.path.join(HERE, "spine_export_ref.mjs"), d, json.dumps(aa)], capture_output=True, text=True)
+        r = subprocess.run(["node", os.path.join(HERE, "spine_export_ref.mjs"), d, json.dumps(aa)], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout), cal, aa
 
