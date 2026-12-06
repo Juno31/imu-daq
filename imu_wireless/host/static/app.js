@@ -376,7 +376,58 @@
     sel.innerHTML = j.usb.length ? j.usb.map((p) => `<option value="${esc(p.port)}">${esc(p.port)} · ${esc(p.desc)}${p.teensy ? " (Teensy)" : ""}</option>`).join("")
       : `<option value="">no serial port</option>`;
     if (was && [...sel.options].some((o) => o.value === was)) sel.value = was;
+    // dongle ports: Espressif USB devices first
+    const dg = $("dgPort"), dwas = dg.value, dl = [...j.usb].sort((a, b) => (b.esp ? 1 : 0) - (a.esp ? 1 : 0));
+    const dh = dl.length ? dl.map((p) => `<option value="${esc(p.port)}">${esc(p.port)} · ${esc(p.desc)}${p.esp ? " (ESP32)" : ""}</option>`).join("")
+      : `<option value="">no serial port</option>`;
+    if (dg.dataset.h !== dh) { dg.dataset.h = dh; dg.innerHTML = dh; if (dwas && [...dg.options].some((o) => o.value === dwas)) dg.value = dwas; }
   }
+  // ---------------- USB dongle (ESP-NOW) and link test ----------------
+  const kindName = (k) => (k === "wifi" ? "WiFi" : k === "dongle" ? "Dongle" : "USB");
+  function ltLine(r) {
+    if (!r) return "";
+    const f = r.frames || {}, d = r.delay, p = r.ping || {}, ra = r.radio;
+    const parts = [`${r.label || "test"} · ${r.seconds} s · ${kindName(r.link && r.link.kind)}${r.extras ? " · acc + gyro on" : ""}`,
+      `frames ${f.received}/${f.expected} (${f.loss_pct != null ? (+f.loss_pct).toFixed(2) : "?"} % lost, longest gap ${f.longest_gap_ms ?? 0} ms)`];
+    if (d) parts.push(`delay p50 ${d.p50_ms} · p95 ${d.p95_ms} · max ${d.max_ms} ms`);
+    parts.push(p.answered ? `ping ${p.p50_ms} ms (p95 ${p.p95_ms}, ${p.answered}/${p.sent} answered)` : `ping: no answer (${p.sent} sent)`);
+    if (ra) parts.push(`radio: ${ra.stream_loss_pct != null ? (+ra.stream_loss_pct).toFixed(2) : "?"} % of frame packets lost, ${(ra.bridge && ra.bridge.now_retx) ?? "?"} repeats` +
+      (ra.rssi_at_dongle ? `, ${ra.rssi_at_dongle.mean} dBm (min ${ra.rssi_at_dongle.min})` : ""));
+    parts.push(`${r.throughput_kbit_s} kbit/s`);
+    if (r.last_sd_fetch) parts.push(`last SD fetch ${r.last_sd_fetch.kB_s} kB/s`);
+    return parts.join(" · ");
+  }
+  function renderDongle() {
+    const l = S.link || {}, d = S.dongle, on = l.kind === "dongle" && !!l.connected, up = on && d && d.link === "1";
+    const tot = d ? (+d.rx_s || 0) + (+d.lost || 0) : 0;
+    $("dgState").textContent = !on ? "not connected" : !d ? "waiting for the dongle's status…"
+      : up ? `linked to ${d.peer} · ch ${d.ch} · ${d.rssi} dBm · ${d.lost} of ${tot} frame packets lost · ${d.retx} repeats`
+        : `no bridge linked · looking on channel ${d.ch}${d.pair !== "any" ? " for " + d.pair : ""}`;
+    const seen = on ? (S.dongle_seen || []) : [];
+    const sh = seen.length ? seen.map((b) => {
+      const cur = up && d.peer_mac === b.mac, paired = d && d.pair === b.mac;
+      return `<div class="brow${cur ? " cur" : ""}"><span class="dot ${cur ? "on" : ""}"></span><b>${esc(b.name)}</b><span class="mono">${esc(b.mac)}</span>
+        <span class="hint">ch ${esc(b.ch)} · ${esc(b.rssi)} dBm${cur ? " · linked to this dongle" : b.linked === "1" ? " · has a dongle" : " · free"}${paired ? " · paired" : ""}</span>
+        <button class="btn small" data-mac="${esc(b.mac)}"${paired ? " disabled" : ""} title="Use only this bridge with this dongle (kept in the dongle)">${paired ? "Paired" : "Pair"}</button></div>`;
+    }).join("") : `<div class="empty">${on ? "No bridge heard yet: is the body module powered and running esp32_wifi_bridge 1.2 or newer?" : "Bridges the dongle hears show here."}</div>`;
+    if ($("dgSeen").dataset.h !== sh) {
+      $("dgSeen").dataset.h = sh; $("dgSeen").innerHTML = sh;
+      for (const b of $("dgSeen").querySelectorAll("button[data-mac]")) b.onclick = () => tryApi("/api/dongle", { pair: b.dataset.mac });
+    }
+    $("dgRate").disabled = !on || !d; $("dgAny").disabled = !on || !d || d.pair === "any";
+    if (d && document.activeElement !== $("dgRate")) $("dgRate").value = d.rate || "0";
+    const t = S.linktest || {};
+    $("btnLinkTest").disabled = !l.connected || !!t.running;
+    $("ltState").textContent = t.running ? `running · ${Math.min(t.elapsed, t.seconds).toFixed(0)} / ${t.seconds} s` : t.error ? "failed: " + t.error : "";
+    const out = t.result ? ltLine(t.result) : "No test yet. Results are saved in data/link_tests.";
+    if ($("ltOut").textContent !== out) $("ltOut").textContent = out;
+  }
+  $("connDongle").onclick = () => connect("dongle", $("dgPort").value);
+  $("dgRate").onchange = () => tryApi("/api/dongle", { rate: +$("dgRate").value });
+  $("dgAny").onclick = () => tryApi("/api/dongle", { pair: "any" });
+  $("btnLinkTest").onclick = async () => {
+    if (await tryApi("/api/linktest", { seconds: +$("ltSecs").value, extras: $("ltExtras").checked, label: $("ltLabel").value.trim() })) toast("Link test started");
+  };
   setInterval(() => { if (ROUTE === "connect") pollBoards(); }, 2000);
   async function connect(kind, addr) {
     if (kind === "wifi") { $("addr").value = addr; LS.set("addr", addr); }
@@ -421,7 +472,7 @@
   const RST_EV = { pulse: "reset", soft: "soft reset", off: "power off", on: "power on", reboot: "reboot", refused: "refused",
     recovered: "recovered", stuck: "still stuck" };
   function renderReset() {
-    const W = (S.conn && S.conn.wires) || {}, conn = S.link && S.link.connected, wifi = S.link && S.link.kind === "wifi";
+    const W = (S.conn && S.conn.wires) || {}, conn = S.link && S.link.connected, wifi = S.link && (S.link.kind === "wifi" || S.link.kind === "dongle");
     const exI = S.excluded_imus || [];             // excluded IMUs (Connection check) are not marked as down
     const fw = W.imu_rst != null, okOf = (n) => exI.includes(n) || (S.pods.find((p) => p.name === n) || {}).ok;
     const btn = (what, tgt, text, label, wired, bad) =>
@@ -449,7 +500,7 @@
         btn("pwr", "all", "Both buses", "Power-cycle both buses", both(bp), false) +
         `<span class="nw">mux + 3 IMUs, 0.3 s off</span>`],
       ["Teensy", btn("teensy", "", "Reboot Teensy", "Reboot the Teensy", fw, false)],
-      ["WiFi bridge", btn("bridge", "", "Restart bridge", "Restart the WiFi bridge", wifi, false) + (wifi ? "" : `<span class="nw">WiFi only</span>`)],
+      ["WiFi bridge", btn("bridge", "", "Restart bridge", "Restart the WiFi bridge", wifi, false) + (wifi ? "" : `<span class="nw">WiFi / dongle only</span>`)],
     ];
     const h = rows.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${v}</td></tr>`).join("");
     for (const id of ["rstTable", "rstMenuTable"]) if ($(id).dataset.h !== h) { $(id).dataset.h = h; $(id).innerHTML = h; }
@@ -480,12 +531,15 @@
   function renderLinkTables() {
     const l = S.link || {}, b = S.board || {}, br = S.bridge, inf = S.info || {};
     const rows = [
-      ["link", l.connected ? `${l.kind === "wifi" ? "WiFi" : "USB"} ${l.addr}` : (l.want ? `retrying ${l.want[1]}` : "not connected")],
+      ["link", l.connected ? `${kindName(l.kind)} ${l.addr}` : (l.want ? `retrying ${l.want[1]}` : "not connected")],
       ["frames", `${S.rate_hz.toFixed(1)} Hz at the PC (board ${S.expected_hz} Hz)`],
       ["link quality", `${l.drops} drop(s) · ${l.bad_packets} bad packet(s) · ${(l.rx_bytes / 1e6).toFixed(1)} MB`],
     ];
     if (br) rows.push(["bridge", `${br.name} · ${br.mode === "ap" ? "own network" : br.mode === "sim" ? "simulator" : br.ssid} · ${br.ip}`],
       ["WiFi signal", +br.rssi ? `${br.rssi} dBm (ch ${br.ch})` : `own network (ch ${br.ch})`]);
+    const dg = l.kind === "dongle" ? S.dongle : null;
+    if (dg) rows.push(["dongle", `${dg.name} ${dg.ver} · ${dg.link === "1" ? `linked to ${dg.peer}` : "no bridge linked"} · ch ${dg.ch} · rate ${["1", "2", "5.5", "11", "6", "12", "24"][+dg.rate] || "?"} Mbps`],
+      ["radio", dg.link === "1" ? `${dg.rssi} dBm at the dongle${br && +br.now_rssi ? `, ${br.now_rssi} dBm at the bridge` : ""} · ${dg.lost} frame packets lost · ${dg.retx} + ${(br && br.now_retx) || 0} repeats` : "—"]);
     if (inf.fw) rows.push(["firmware", `${inf.fw} ${inf.ver} · ${inf.npods} IMUs · accel/gyro ${S.extras ? "on" : "off"}`]);
     if (b.sd) rows.push(["SD card", b.sd === "ok" ? `OK · ${b.free_mb} MB free · ${b.file}` : b.sd === "off" ? "not built in" : "MISSING"]);
     if (b.i2c_err) rows.push(["Teensy", `I2C errors ${b.i2c_err} · missed frames ${b.missed} · up ${b.up_s} s`]);
@@ -536,7 +590,7 @@
     const l = S.link || {}, conn = !!l.connected, E = S.expected_hz || 100, inf = S.info || {}, pods = S.pods || [];
     // IMU: sensors sending / expected · frames per second · link
     const okN = pods.filter((p) => p.ok).length, n = pods.length;
-    const via = l.kind === "usb" ? "USB" : "WiFi";
+    const via = kindName(l.kind);
     let cls = "";
     if (!conn) cls = l.want ? "bad" : "";
     else if (n && okN < n) cls = "bad";
@@ -547,6 +601,7 @@
       const br = S.bridge;
       const rows = [
         ["Link", !conn ? (l.want ? `no link · retrying ${l.want[1]}` : "not connected") : l.kind === "usb" ? `USB · ${l.addr || ""}`
+          : l.kind === "dongle" ? `Dongle · ${S.dongle && S.dongle.link === "1" ? `${S.dongle.peer} · ${S.dongle.rssi} dBm` : "no radio link"}`
           : `WiFi · ${br ? `${br.name} · ${br.mode === "ap" ? "own network" : br.ssid || ""}${+br.rssi ? ` · ${br.rssi} dBm` : ""}` : l.addr || ""}`],
         ["Frames", conn ? `${S.rate_hz.toFixed(1)} / ${E.toFixed(0)} Hz at the PC` : "—"],
         ["Quaternions", "game rotation vector, every frame"],
@@ -604,17 +659,22 @@
     $("connDot").className = "dot " + (conn ? (S.rate_hz > 0.9 * E ? "on" : "wait") : l.want ? "wait" : "");
     $("connText").textContent = conn ? S.port : l.want ? `Reconnecting to ${l.want[1]}…` : "No board";
     $("connChip").title = $("connText").textContent;
-    const r = br ? +br.rssi : 0;
+    const dgl = l.kind === "dongle", dg = dgl ? S.dongle : null, radioUp = !!(dg && dg.link === "1");
+    const r = dgl ? (radioUp ? +dg.rssi : 0) : br ? +br.rssi : 0;
     $("rssiChip").classList.toggle("hidden", !(conn && r));
-    if (r) { $("rssiChip").textContent = `WiFi ${r} dBm`; $("rssiChip").className = "chip mono " + (r > -65 ? "good" : r > -78 ? "warn" : "bad"); }
+    renderDongle();
+    const wl = $("stWifi").querySelector("small"), wt = dgl ? "Radio" : "WiFi";
+    if (wl && wl.textContent !== wt) wl.textContent = wt;
+    if (r) { $("rssiChip").textContent = `${dgl ? "Radio" : "WiFi"} ${r} dBm`; $("rssiChip").className = "chip mono " + (r > -65 ? "good" : r > -78 ? "warn" : "bad"); }
     renderTopSummary();
     if (!conn) tile("stWifi", l.want ? "bad" : "", l.want ? "No link" : "Not connected", l.want ? `retrying ${l.want[1]}` : "step 1 · Connect");
     else if (l.kind === "usb") tile("stWifi", "ok", "USB", l.addr);
+    else if (dgl) tile("stWifi", !radioUp ? "bad" : r && r <= -78 ? "warn" : "ok", !radioUp ? "No radio" : r ? `${r} dBm` : "OK", radioUp ? `dongle · ${dg.peer}` : "dongle · no bridge linked");
     else tile("stWifi", r && r <= -75 ? "warn" : "ok", r ? `${r} dBm` : "OK", br ? `${br.name} · ${br.mode === "ap" ? "own network" : br.ssid}` : l.addr);
     const C = S.conn || {}, pongOk = C.pong_age_s != null && C.pong_age_s < 5;
     if (!conn) tile("stLink", "", "—", "Teensy ↔ XIAO");
     else if (S.rate_hz < 1) tile("stLink", "bad", "No frames", "check Teensy power and TX2 → D7");
-    else if (l.kind === "wifi" && !pongOk && (C.ping_unanswered || 0) >= 2) tile("stLink", "bad", "No commands", "XIAO D6 → Teensy RX2");
+    else if (l.kind !== "usb" && !pongOk && (C.ping_unanswered || 0) >= 2) tile("stLink", "bad", "No commands", "XIAO D6 → Teensy RX2");
     else tile("stLink", S.rate_hz > 0.9 * E ? "ok live" : "warn", `${S.rate_hz.toFixed(0)} Hz`, `${(S.info && S.info.fw) || "board"} · frame ${b.frame || "—"}`);
     const okN = S.pods.filter((p) => p.ok).length, bad = S.pods.filter((p) => !p.ok).map((p) => p.name);
     if (!conn || !S.pods.length) tile("stImu", "", "—", "no data");
@@ -1123,17 +1183,34 @@
     let m = PLOT === "acc" ? 12 : 30;
     for (let i = i0; i < src.length; i++) if (src[i]) for (const v of src[i]) m = Math.max(m, Math.abs(v));
     m = PLOT === "ang" ? Math.min(180, Math.ceil(m / 30) * 30) : Math.ceil(m);
-    const step = Math.max(1, Math.floor((L.t.length - i0) / w * 1.5));
-    ["--roll", "--pitch", "--yaw"].forEach((col, j) => {
-      g.strokeStyle = css(col); g.lineWidth = 1.5 * k; g.beginPath();
-      let prev = null, pen = false;
-      for (let i = i0; i < L.t.length; i += step) {
+    // More samples than pixels (30 s = 3000 samples): draw each pixel column's lowest and highest value. The columns are
+    // fixed in time (not counted from the left edge), so a peak that is drawn once keeps its height while it scrolls;
+    // taking every n-th sample from the left edge picked other samples at every redraw and the past trace kept changing.
+    const col = WIN / w;                                      // seconds per pixel column
+    ["--roll", "--pitch", "--yaw"].forEach((cname, j) => {
+      g.strokeStyle = css(cname); g.lineWidth = 1.5 * k; g.beginPath();
+      const Y = (v) => h / 2 - v / m * (h / 2 - 2);
+      let prev = null, pen = false, b = null, lo = 0, hi = 0, loFirst = true, last = 0;
+      const flush = () => {
+        if (b == null) return;
+        const x = ((b + 0.5) * col - t0) / WIN * w;
+        const a = loFirst ? lo : hi, z = loFirst ? hi : lo;
+        if (pen) g.lineTo(x, Y(a)); else g.moveTo(x, Y(a));
+        if (z !== a) g.lineTo(x, Y(z));
+        if (last !== z) g.lineTo(x, Y(last));
+        pen = true; b = null;
+      };
+      for (let i = i0; i < L.t.length; i++) {
         const v = src[i] && src[i][j];
-        if (v == null) { pen = false; continue; }
-        const x = (L.t[i] - t0) / WIN * w, y = h / 2 - v / m * (h / 2 - 2);
-        if (pen && !(PLOT === "ang" && Math.abs(v - prev) > 180)) g.lineTo(x, y); else g.moveTo(x, y);
-        pen = true; prev = v;
+        if (v == null) { flush(); pen = false; prev = null; continue; }
+        if (PLOT === "ang" && prev != null && Math.abs(v - prev) > 180) { flush(); pen = false; }   // ±180° wrap: no line across
+        const bi = Math.floor(L.t[i] / col);
+        if (bi !== b) { flush(); b = bi; lo = hi = v; loFirst = true; }
+        else if (v < lo) { lo = v; loFirst = false; }
+        else if (v > hi) { hi = v; loFirst = true; }
+        last = v; prev = v;
       }
+      flush();
       g.stroke();
     });
     g.textAlign = "left";

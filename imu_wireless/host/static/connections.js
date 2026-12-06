@@ -192,7 +192,9 @@
   function compute() {
     for (const k of Object.keys(ST)) delete ST[k];
     const s = S || {}, l = s.link || {}, C = s.conn || {}, R = C.rates || {}, br = s.bridge, bd = s.board || {};
-    const conn = !!l.connected, wifi = l.kind === "wifi", hz = s.rate_hz || 0, E = s.expected_hz || 100;   // E: board frame rate
+    // wifi = the link goes through the bridge (WiFi, or the USB dongle's ESP-NOW radio)
+    const dongle = l.kind === "dongle", dg = dongle ? s.dongle : null, radioUp = !!(dg && dg.link === "1");
+    const conn = !!l.connected, wifi = l.kind === "wifi" || dongle, hz = s.rate_hz || 0, E = s.expected_hz || 100;   // E: board frame rate
     const brOk = wifi && conn && br && s.bridge_age_s != null && s.bridge_age_s < 3.5;
     const teensy = hz > 1 || (s.board_age_s != null && s.board_age_s < 3.5);
     set("pc", "ok", "", "PC · this GUI", [`IMU Wireless ${s.app_version || ""}`, `data folder ${s.data_dir || ""}`]);
@@ -204,7 +206,19 @@
     if (br && +br.rssi) wf.push(`signal ${br.rssi} dBm at the bridge`);
     wf.push(`${l.drops || 0} link drop(s) since start · ${l.bad_packets || 0} bad packet(s) at the PC`);
     if (l.error && !conn) wf.push("last error: " + l.error);
-    if (conn && !wifi) set("wifi", "unk", "USB", "WiFi link", ["connected over the USB cable instead"], "The WiFi parts are not checked while the GUI uses USB. Connect over WiFi to check them.");
+    if (dongle && conn) {                       // USB dongle: the radio link (ESP-NOW) takes the place of the WiFi link
+      const df = [`dongle ${dg ? `${dg.name} ${dg.ver}` : "?"} on ${l.addr}`];
+      if (dg) df.push(radioUp ? `linked to ${dg.peer} · channel ${dg.ch} · rate code ${dg.rate}` : `no bridge linked · looking on channel ${dg.ch}${dg.pair !== "any" ? " for " + dg.pair : ""}`);
+      if (radioUp) df.push(`signal ${dg.rssi} dBm at the dongle${br && +br.now_rssi ? `, ${br.now_rssi} dBm at the bridge` : ""}`,
+        `frame packets lost on the radio: ${dg.lost} of ${(+dg.rx_s || 0) + (+dg.lost || 0)}` + (R.radio_loss_pct != null ? ` (${R.radio_loss_pct} % in the last ${R.span_s} s)` : ""),
+        `repeats: ${dg.retx} by the dongle, ${(br && br.now_retx) ?? "?"} by the bridge · ${dg.usb_drop} dropped at the USB port`);
+      if (!dg) set("wifi", "warn", "NO STATUS", "Radio link · USB dongle", df, "The COM port is open but the dongle sends no status: is this the dongle's port, and does it run esp32_espnow_dongle?");
+      else if (!radioUp) set("wifi", "bad", "NO RADIO", "Radio link · USB dongle", df,
+        "The dongle hears no bridge it may use. Is the body module powered (the XIAO's LED blinks while it waits) and running esp32_wifi_bridge 1.2 or newer? If the dongle is paired to another bridge, press Any bridge or Pair on the left.");
+      else if (+dg.rssi && +dg.rssi <= -80) set("wifi", "warn", `${dg.rssi} dBm`, "Radio link · USB dongle", df, "The signal is weak: frames may be lost (the SD card still has them). Move the dongle closer or onto a USB extension cable, and use the XIAO antennas.");
+      else if ((R.radio_loss_pct || 0) > 2) set("wifi", "warn", `${R.radio_loss_pct} % LOST`, "Radio link · USB dongle", df, "Frame packets are lost on the radio (the SD card still has every frame). Busy 2.4 GHz air, distance, or the body between the antennas. Try the link test, another radio rate, or another AP_CHANNEL in the bridge.");
+      else set("wifi", "ok", +dg.rssi ? `${dg.rssi} dBm` : "OK", "Radio link · USB dongle", df);
+    } else if (conn && !wifi) set("wifi", "unk", "USB", "WiFi link", ["connected over the USB cable instead"], "The WiFi parts are not checked while the GUI uses USB. Connect over WiFi to check them.");
     else if (!conn && l.want) set("wifi", "bad", "NO LINK", "WiFi link", wf,
       `The PC cannot reach the bridge at ${l.want[1]}. Is the XIAO powered (its LED blinks while it waits)? Is the PC on the same network, or on the bridge's own IMU-WIFI-xxxx network? Is the address right (see the list on the left)?`);
     else if (!conn) set("wifi", "unk", "—", "WiFi link", ["not connected"], "Pick a bridge on the left, or type its address.");
@@ -218,8 +232,8 @@
     const xf = br ? [`${br.name} · bridge ${br.ver} · up ${br.up_s} s`, `IP ${br.ip} · port ${br.port}`,
       `from the Teensy: ${br.rx ?? "?"} good packets, ${br.bad} bad · ${br.drops} dropped to the PC`] : ["no status from the bridge"];
     if (brOk) set("xiao", "ok", br.mode === "ap" ? "OWN NET" : br.mode === "sim" ? "SIM" : "WIFI", "XIAO ESP32-S3 bridge", xf);
-    else if (wifi && conn) set("xiao", "warn", "NO STATUS", "XIAO ESP32-S3 bridge", xf, "Connected, but no bridge status for 4 s: is it running esp32_wifi_bridge? Re-upload it.");
-    else if (ST.wifi.s === "bad") set("xiao", "unk", "?", "XIAO ESP32-S3 bridge", xf, "Not reachable: see the WiFi link.");
+    else if (wifi && conn && !(dongle && !radioUp)) set("xiao", "warn", "NO STATUS", "XIAO ESP32-S3 bridge", xf, "Connected, but no bridge status for 4 s: is it running esp32_wifi_bridge? Re-upload it.");
+    else if (ST.wifi.s === "bad") set("xiao", "unk", "?", "XIAO ESP32-S3 bridge", xf, dongle ? "Not reachable: see the radio link." : "Not reachable: see the WiFi link.");
     else set("xiao", "unk", "—", "XIAO ESP32-S3 bridge", xf);
     // power and ground to the XIAO: it runs = it has them
     const pwrUnk = ST.wifi.s === "bad" ? "If no bridge is found at all: check Teensy VIN → XIAO 5V and GND → GND, and that the power bank is on." : "";
@@ -423,7 +437,7 @@
       return keys.some((k) => ST[k].s === "bad") ? "bad" : keys.some((k) => ST[k].s === "warn") ? "warn" : keys.length && keys.every((k) => ST[k].s === "ok") ? "ok" : "unk"; };
     const firstFix = (keys) => { const k = keys.find((x) => ST[x].s === "bad") || keys.find((x) => ST[x].s === "warn"); return k ? `${ST[k].title}: ${ST[k].badge}` : ""; };
     const tiles = [
-      ["wifi", "WiFi link", worst(["wifi", "xiao"]), ST.wifi.s === "ok" ? `OK · ${ST.wifi.badge}` : ST.wifi.badge, ST.xiao.facts[0] || ""],
+      ["wifi", ST.wifi.title.startsWith("Radio") ? "Radio link" : "WiFi link", worst(["wifi", "xiao"]), ST.wifi.s === "ok" ? `OK · ${ST.wifi.badge}` : ST.wifi.badge, ST.xiao.facts[0] || ""],
       ["tx", "Teensy ↔ bridge", worst(["tx", "rx"]), `${linkOk}/3 OK`, firstFix(["tx", "rx"]) || "TX2 → D7 and D6 → RX2"],
       ["imu_" + (USE.find((n) => ST["imu_" + n].s === "bad") || USE[0] || ORDER[0]), "IMU", worst([...ORDER.map((n) => "imu_" + n), "busA", "busB"]),
         `${imuOk} / ${USE.length} OK`, (USE.filter((n) => ST["imu_" + n].s !== "ok").map((n) => `${n} ${ST["imu_" + n].badge}`).join(" · ") || (USE.length ? "all sending" : "no IMU in use")) +

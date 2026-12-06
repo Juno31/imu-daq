@@ -11,7 +11,12 @@ the PC, where the GUI plots them live and starts and stops the recordings.
                                                      XIAO ESP32-S3 ─── WiFi (TCP 3333, beacon UDP 3334)
                                                                           ▼
                                        PC: host/server.py ── browser GUI  http://127.0.0.1:8766
+
+ or, without the PC's WiFi:          XIAO ESP32-S3 ─── ESP-NOW ─── XIAO ESP32-C3 dongle ── USB ── PC
 ```
+
+The bridge offers both links at the same time: WiFi as before, and ESP-NOW to a **USB dongle** on the PC
+(see [USB dongle](#usb-dongle-esp-now)). With the dongle the PC's own WiFi stays free, e.g. for the internet.
 
 ## Wiring
 
@@ -113,6 +118,77 @@ With arduino-cli:
 arduino-cli compile --upload -p COM5 --fqbn teensy:avr:teensy41:usb=serial firmware/teensy_imu_wifi
 arduino-cli compile --upload -p COM6 --fqbn esp32:esp32:XIAO_ESP32S3:USBMode=hwcdc,CDCOnBoot=default firmware/esp32_wifi_bridge
 ```
+
+### USB dongle (ESP-NOW)
+
+A second XIAO (ESP32-C3) on a USB port of the PC talks to the bridge over ESP-NOW, Espressif's direct radio protocol
+on the 2.4 GHz WiFi channels. Neither board joins a network, and the PC's WiFi is not involved.
+
+1. Bridge: upload `firmware/esp32_wifi_bridge` **1.2** to the XIAO ESP32-S3 (same sketch as for WiFi; nothing to set).
+   Leave `wifi_config.h` out, so the bridge makes its own network on `AP_CHANNEL` (6) and the radio stays on that
+   channel. (With `wifi_config.h` it follows the router's channel, and loses the dongle while it looks for the router.)
+2. Dongle: board *XIAO_ESP32C3*, *USB CDC On Boot: Enabled* (the default), upload `firmware/esp32_espnow_dongle`:
+   ```
+   arduino-cli compile --upload -p COM7 --fqbn esp32:esp32:XIAO_ESP32C3 firmware/esp32_espnow_dongle
+   ```
+   No wiring: only the USB-C cable. Fit the antennas on both XIAOs.
+3. GUI, step 1 *Connect & check* → **USB dongle (ESP-NOW)**: pick the dongle's COM port, *Connect dongle*. The dongle
+   looks through channels 1–13, finds the bridge and connects by itself; the bridges it hears are listed with their
+   signal. *Pair* ties the dongle to one bridge (kept in the dongle; needed only when several body modules are on);
+   *Any bridge* removes the pairing. The GUI reconnects to the dongle at the next start (*Reconnect at start*).
+
+What is different from WiFi:
+
+- **Frames** (`F`, `X`) are sent once and numbered. A lost radio packet is a missing frame on the PC, counted by the
+  dongle (*frame packets lost*, also in `summary.json` → `radio`) and filled from the SD file after *Stop* as before.
+  An `X` packet travels in the same radio packet as its frame.
+- **Everything else** (text, SD file chunks, status, and the PC's commands) is repeated until the other side
+  acknowledges it and arrives complete and in order, so *Start* / *Stop* and *Fetch SD* work as over TCP.
+  ESP-NOW itself does not guarantee delivery to the application
+  ([Espressif](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/network/esp_now.html)); this
+  is done in `espnow_link.h` (protocol at the top of that file), which both sketches share.
+- **Radio rate**: 1 Mbps by default (ESP-NOW's default, longest range). Espressif measured about 214 kbit/s in open air
+  at this rate ([ESP-FAQ](https://docs.espressif.com/projects/esp-faq/en/latest/application-solution/esp-now.html));
+  100 Hz frames with accelerometer + gyroscope need about 142 kbit/s, so the margin is small and *Fetch SD* is slower
+  than over WiFi. A faster rate (*Radio rate* in the GUI, kept in the dongle, used by both ends) shortens every packet
+  on the air at the cost of range. Which rate suits the lab is what the link test is for.
+- Not encrypted and not authenticated, like the TCP port: any dongle in range can connect to a bridge.
+- If the radio link drops, the dongle stays connected to the PC, the GUI shows *No radio*, the board keeps recording
+  to SD, and the dongle reconnects by itself.
+
+**Link test** (same card, any link): *Test link* measures for 15–120 s and saves `data/link_tests/<time>_<label>.json`:
+
+| Value | Meaning |
+|---|---|
+| frames received / expected, % lost, longest gap | from the board's own frame numbers |
+| delay p50 / p95 / max | how much later than the fastest frames a frame arrives (PC arrival time − board frame time, clock offset and drift removed). Jitter and queueing; not the fixed part of the delay |
+| ping median / p95 | round trip of a command (`p` → `@pong`), 4 per second; half of it bounds the one-way command delay |
+| radio | dongle and bridge counters over the test: frame packets lost, repeats, packets the radio did not acknowledge, signal at both ends |
+| kbit/s | what arrived at the PC |
+
+*Fetch SD* reports its speed in the event log (`… kB/s`), and the next link test result includes the last one.
+
+#### Bench test before relying on the dongle
+
+None of the numbers above are measured on this hardware yet. Suggested checks, each one a 30 s link test with
+*acc + gyro* ticked (the recording stream), label as given, and the same with the WiFi link for comparison:
+
+| # | Setup | Label | Accept when |
+|---|---|---|---|
+| 1 | module on the bench, 1 m from the dongle | `bench_1m` | 0 % frames lost, no repeats to speak of: the baseline |
+| 2 | module worn, participant facing the PC, 2 m | `worn_front_2m` | frames lost < 1 %, longest gap ≤ 50 ms |
+| 3 | worn, back to the PC (body and brace between the antennas), 2 m | `worn_back_2m` | as 2 |
+| 4 | worn, moving through the tasks (bending, turning) | `worn_moving` | as 2; note the longest gap |
+| 5 | worn at the far end of the working area (e.g. 5 m) | `worn_5m` | frames lost < 2 % |
+| 6 | 2–5 again at another radio rate (e.g. 6 or 12 Mbps) | `…_6M` | keep the rate with the lowest loss at the far end |
+| 7 | a 60 s recording with acc + gyro, then *Fetch SD* | — | fetch completes; note kB/s; `imu_filled.csv` has 0 frames still missing |
+| 8 | 10 × Start / Stop while worn | — | every one confirmed; no "did not confirm" in the log |
+| 9 | walk out of range during a recording and come back | — | GUI shows *No radio*, then recovers; the SD file is complete |
+
+The accept values are a starting point, not a standard: the SD copy makes every recording complete regardless, so
+they only decide how good the live view is and how often the (slow) SD fetch is needed. For GoPro / EMG timing the
+ping and delay rows show how far the "frame that had arrived" in `events.csv` can lag; the tap tools give the offset
+itself and do not depend on the link.
 
 ### I2C budget (six IMUs)
 
@@ -311,9 +387,11 @@ Packets in both directions: `A5 | type | length u16 | payload | Fletcher-16`.
 | `X` | Teensy → PC | accelerometer (Q8 m/s²) and gyroscope (Q9 rad/s) of the next frame, only with extras on (`a` / `A`) |
 | `T` | Teensy → PC | a text line: `#…` log, `@info`, `@stat` (every second), `@pod` (IMU scan result), `@pong`, `@rec start/stop`, `@dump …`, `@reset …` |
 | `D` | Teensy → PC | SD file bytes: offset u32 + data (the PC confirms every 4 KB with `n`) |
-| `B` | bridge → PC | `@bridge name=… mode=sta/ap ip=… rssi=…` every second |
+| `B` | bridge → PC | `@bridge name=… mode=sta/ap ip=… rssi=… now=… via=tcp/now …` every second (`now_*`: the ESP-NOW side) |
+| `B` | dongle → PC | `@dongle name=… link=0/1 peer=… ch=… rssi=… rate=… pair=… rx_s=… lost=… retx=…` every second, and `@seen name=… mac=… rssi=… linked=…` per bridge heard |
 | `C` | PC → Teensy | command letters: `i` info, `p` ping, `s` status, `h` header, `r` restart IMUs, `S` start, `E` end, `D` send last SD file, `#Fnnn` send `TRIALnnn.CSV` (firmware 2.3), `n` / `x` download ack / abort, `#…` resets (see *Hardware reset*) |
 | `Z` | PC → bridge | for the XIAO itself, not passed on: `restart` |
+| `Y` | PC → dongle | for the dongle itself: `pair any`, `pair <address>`, `rate 0`…`rate 6`, `status`, `restart` |
 
 The bridge reads the Teensy's stream packet by packet, so its own `B` packets never split one. Commands are framed,
 so stray bytes (an ESP32 reset, noise) can never start or stop a recording. Over USB, plain command letters work

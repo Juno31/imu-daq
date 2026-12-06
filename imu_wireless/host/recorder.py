@@ -203,6 +203,9 @@ class Recording:
             self.gaps.append([self.last_frame + 1, gap])
         elif self.last_frame is not None and num <= self.last_frame:
             return                                   # repeated / old frame
+        elif self.last_frame is None and num > 0:    # the recording's first frames did not arrive
+            self.missing += num
+            self.gaps.append([0, num])
         if self.first_t is None:
             self.first_t = t_us
         self.last_frame, self.last_t = num, t_us

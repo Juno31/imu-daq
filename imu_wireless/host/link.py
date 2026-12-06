@@ -1,10 +1,13 @@
-"""Link to the wireless IMU logger: over WiFi (TCP to the ESP32 bridge) or USB (the Teensy's serial port).
+"""Link to the wireless IMU logger: over WiFi (TCP to the ESP32 bridge), over the USB dongle (XIAO ESP32-C3 on a COM
+port, ESP-NOW to the bridge; firmware/esp32_espnow_dongle) or over USB (the Teensy's serial port).
 
 Both carry the same packets (see firmware/teensy_imu_wifi/teensy_imu_wifi.ino):
     A5 | type u8 | len u16 | payload | Fletcher-16 over type, len and payload
     'F' frame, 'X' accelerometer + gyroscope of the next frame (extras on), 'T' text line, 'D' SD file chunk,
-    'B' bridge status (WiFi only)
-Commands to the Teensy: over WiFi as 'C' packets, over USB as plain characters (after 'b' = packets on USB).
+    'B' status of the bridge ("@bridge ...", WiFi and dongle) and of the dongle ("@dongle ...", "@seen ...")
+Commands to the Teensy: over WiFi and the dongle as 'C' packets, over USB as plain characters (after 'b' = packets
+on USB). 'Z' packets are for the bridge, 'Y' packets for the dongle.
+A dongle address "tcp:host:port" opens a TCP connection instead of a COM port (the simulated dongle in the tests).
 
 Link(on_frame, on_text, on_dump, on_bridge) runs one reader thread. Beacons() listens for the bridges'
 UDP broadcasts so the GUI can list them.
@@ -127,7 +130,7 @@ class Link:
         self.on_frame, self.on_text, self.on_dump, self.on_bridge = on_frame, on_text, on_dump, on_bridge
         self.on_extras = on_extras
         self.on_state = on_state or (lambda *a: None)
-        self.kind = None            # "wifi" / "usb"
+        self.kind = None            # "wifi" / "usb" / "dongle"
         self.addr = None
         self.sock = None
         self.ser = None
@@ -170,8 +173,8 @@ class Link:
     def _open(self, kind, addr, stop):
         """Open the link; returns the socket or serial port, owned by the calling thread."""
         parser = Parser()
-        if kind == "wifi":
-            host, _, port = addr.partition(":")
+        if kind == "wifi" or (kind == "dongle" and addr.startswith("tcp:")):
+            host, _, port = addr[4:].partition(":") if kind == "dongle" else addr.partition(":")
             o = socket.create_connection((host, int(port or TCP_PORT)), timeout=4)
             o.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             o.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
@@ -184,6 +187,13 @@ class Link:
             time.sleep(0.1)
             o.reset_input_buffer()
             o.write(b"qb")                    # USB: no text frame lines, packets instead
+        elif kind == "dongle":
+            if serial is None:
+                raise RuntimeError("pyserial is not installed (pip install pyserial)")
+            o = serial.Serial(addr, 115200, timeout=0.05, write_timeout=1.0)
+            o.dtr = True
+            time.sleep(0.1)
+            o.reset_input_buffer()
         else:
             raise ValueError(f"unknown link kind {kind}")
         with self.wlock:
@@ -191,7 +201,7 @@ class Link:
                 o.close()
                 raise ConnectionError("link closed")
             self.parser = parser
-            self.sock, self.ser = (o, None) if kind == "wifi" else (None, o)
+            self.sock, self.ser = (o, None) if isinstance(o, socket.socket) else (None, o)
             self.kind, self.addr = kind, addr
             self.connected, self.error = True, None
             self.last_rx = time.time()
@@ -221,13 +231,14 @@ class Link:
                 self.send("h")
                 backoff = 0.5
                 while not stop.is_set():
-                    if kind == "wifi":
+                    if isinstance(o, socket.socket):
                         try:
                             data = o.recv(65536)
                             if not data:
                                 if stop.is_set():
                                     break
-                                raise ConnectionError("the bridge closed the connection")
+                                raise ConnectionError("the bridge closed the connection" if kind == "wifi"
+                                                      else "the dongle closed the connection")
                         except socket.timeout:
                             data = b""
                     else:
@@ -274,23 +285,11 @@ class Link:
             self.on_bridge(p.decode("utf-8", "replace"))
 
     # ---------------- commands ----------------
-    def send_bridge(self, text):
-        """A 'Z' packet for the WiFi bridge itself (e.g. "restart"); WiFi only."""
+    def _write(self, data):
         with self.wlock:
             try:
                 if self.sock:
-                    self.sock.sendall(packet(ord("Z"), text.encode()))
-                    return True
-            except Exception as e:  # noqa: BLE001
-                self.error = str(e)
-        return False
-
-    def send(self, chars):
-        data = chars.encode()
-        with self.wlock:
-            try:
-                if self.sock:
-                    self.sock.sendall(packet(ord("C"), data))
+                    self.sock.sendall(data)
                     return True
                 if self.ser:
                     self.ser.write(data)
@@ -299,6 +298,18 @@ class Link:
                 self.error = str(e)
         return False
 
+    def send_bridge(self, text):
+        """A 'Z' packet for the bridge itself (e.g. "restart"); WiFi and dongle."""
+        return self.kind in ("wifi", "dongle") and self._write(packet(ord("Z"), text.encode()))
+
+    def send_dongle(self, text):
+        """A 'Y' packet for the USB dongle itself ("pair any", "pair <mac>", "rate N", "status", "restart")."""
+        return self.kind == "dongle" and self._write(packet(ord("Y"), text.encode()))
+
+    def send(self, chars):
+        data = chars.encode()
+        return self._write(data if self.kind == "usb" else packet(ord("C"), data))
+
 
 def list_ports():
     if serial is None:
@@ -306,7 +317,8 @@ def list_ports():
     out = []
     for p in serial.tools.list_ports.comports():
         teensy = (p.vid == 0x16C0) or "teensy" in (p.description or "").lower()
-        out.append({"port": p.device, "desc": p.description or "", "teensy": teensy})
+        # Espressif's own USB id: the dongle (XIAO ESP32-C3), but also a bridge (XIAO ESP32-S3) plugged in by USB
+        out.append({"port": p.device, "desc": p.description or "", "teensy": teensy, "esp": p.vid == 0x303A})
     out.sort(key=lambda d: (not d["teensy"], d["port"]))
     return out
 

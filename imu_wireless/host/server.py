@@ -25,6 +25,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import link as linkmod                    # noqa: E402
+import linktest                           # noqa: E402
 from gopro import GoProRig                # noqa: E402
 from delsys import Trigno                  # noqa: E402
 import mvc                                # noqa: E402
@@ -88,6 +89,11 @@ class App:
         self.logbuf = collections.deque(maxlen=400)
         self.lseq = 0
         self.info, self.stat, self.bridge = {}, {}, {}
+        # USB dongle (ESP-NOW): its own status ("@dongle ..."), the bridges it hears ("@seen ...", by address), and
+        # whether its radio link to the bridge is up (None = not a dongle link)
+        self.dongle, self.dongle_seen, self.radio_up = {}, {}, None
+        self.radio_hist = collections.deque(maxlen=7)     # (t, stream packets received, lost) from the dongle, ~6 s
+        self.linktest = linktest.LinkTest(self, os.path.join(data_dir, "link_tests"))
         self.names = []
         self.recent_t = collections.deque(maxlen=240)
         self.last_frame_pc = 0.0
@@ -142,7 +148,7 @@ class App:
     def _pinger(self):
         while True:
             time.sleep(2.0)
-            if self.link.connected and not self.dump:
+            if self.link.connected and not self.dump and not self.linktest.running:
                 with self.lock:
                     if self.ping_t and (not self.pong_t or self.pong_t < self.ping_t):
                         self.ping_unanswered += 1
@@ -157,7 +163,12 @@ class App:
         a = next((x for x in c if c[-1][0] - x[0] <= 4.5), c[0])
         b = c[-1]
         d = lambda i: (b[i] - a[i]) if b[i] is not None and a[i] is not None and b[i] >= a[i] else None
-        return {"i2c_A": d(1), "i2c_B": d(2), "bridge_bad": d(3), "link_bad": d(4), "span_s": round(b[0] - a[0], 1)}
+        out = {"i2c_A": d(1), "i2c_B": d(2), "bridge_bad": d(3), "link_bad": d(4), "span_s": round(b[0] - a[0], 1)}
+        h = list(self.radio_hist)                        # dongle: share of stream (frame) packets lost on the radio
+        if len(h) >= 2 and h[-1][1] >= h[0][1] and h[-1][2] >= h[0][2]:
+            got, lost = h[-1][1] - h[0][1], h[-1][2] - h[0][2]
+            out["radio_loss_pct"] = round(100.0 * lost / (got + lost), 2) if got + lost > 0 else None
+        return out
 
     # ---------------- log ----------------
     def log(self, level, text, src="app"):
@@ -177,10 +188,11 @@ class App:
         with self.lock:
             self.state = "connecting"
             self.info, self.stat, self.bridge = {}, {}, {}
+            self.dongle, self.dongle_seen, self.radio_up = {}, {}, None
             self.pod_diag, self.scan_t, self.ping_t, self.pong_t, self.ping_unanswered = {}, None, None, None, 0
             self.counters.clear()
             self.link_note = f"connecting to {kind} {addr}"
-        if remember and not addr.startswith("127.0.0.1"):       # never remember the simulator
+        if remember and "127.0.0.1" not in addr:                # never remember the simulator
             self.settings.update(last_kind=kind, last_addr=addr)
             save_settings({"last_kind": kind, "last_addr": addr})
         self.log("info", f"connecting: {kind} {addr}")
@@ -285,10 +297,72 @@ class App:
         return self.extras_evt.wait(wait) and self.extras_on == on
 
     def _on_bridge(self, text):
-        _, kv = linkmod.parse_kv(text)
+        head, kv = linkmod.parse_kv(text)
+        if head == "seen":                               # dongle: a bridge it hears
+            with self.lock:
+                self.dongle_seen[kv.get("mac", "?")] = dict(kv, t=time.time())
+            return
+        if head == "dongle":
+            if "restarting" in (kv.get("_") or []):
+                self.log("warn", "USB dongle restarting: the link comes back in a few seconds", "dongle")
+                return
+            up = kv.get("link") == "1"
+            with self.lock:
+                was, self.radio_up = self.radio_up, up
+                self.dongle = dict(kv, t=time.time())
+                if str(kv.get("rx_s", "")).isdigit() and str(kv.get("lost", "")).isdigit():
+                    self.radio_hist.append((time.time(), int(kv["rx_s"]), int(kv["lost"])))
+                recording = self.rec is not None and not self.rec.closed
+            if up and not was:                           # radio link (back) up: ask the board who it is, as on connect
+                self.log("ok", f"dongle: radio link to {kv.get('peer')} up (channel {kv.get('ch')}, {kv.get('rssi')} dBm)", "dongle")
+                self.link.send("i")
+                self.link.send("h")
+                if recording:
+                    self.rec.event("link", "radio link back")
+                if self.stop_pending:
+                    self.log("info", "radio link back: telling the board to stop the recording")
+                    self.link.send("E")
+                    self.stop_pending = False
+            elif was and not up:
+                with self.lock:
+                    self.link_drops += 1
+                self.log("warn", "dongle: radio link to the body module lost; it reconnects by itself"
+                         + (" - the board keeps recording to SD" if recording else ""), "dongle")
+                if recording:
+                    self.rec.event("link", "radio link lost")
+            self.linktest.on_status()
+            return
         with self.lock:
             self.bridge = dict(kv, t=time.time())
             self._push_counters()
+        self.linktest.on_status()
+
+    def board_reachable(self):
+        """Commands can reach the board now: the link is up, and with the dongle its radio link too."""
+        return self.link.connected and not (self.link.kind == "dongle" and not self.radio_up)
+
+    def dongle_cmd(self, b):
+        """POST /api/dongle {pair: "any" | "<12 hex digits>"} | {rate: 0..6} | {restart: true}."""
+        if self.link.kind != "dongle" or not self.link.connected:
+            raise RuntimeError("no USB dongle connected")
+        if self.rec and not self.rec.closed:
+            raise RuntimeError("stop the recording first")
+        if b.get("restart"):
+            cmd = "restart"
+        elif "pair" in b:
+            pair = str(b.get("pair") or "").strip()
+            if pair != "any" and not re.fullmatch(r"[0-9A-Fa-f]{12}", pair):
+                raise ValueError("pair must be 'any' or a bridge address (12 hex digits)")
+            cmd = "pair any" if pair == "any" else f"pair {pair.upper()}"
+        elif "rate" in b:
+            rate = int(b.get("rate"))
+            if not 0 <= rate <= 6:
+                raise ValueError("rate must be 0..6")
+            cmd = f"rate {rate}"
+        else:
+            raise ValueError("nothing to do")
+        self.log("info", f"dongle: {cmd}", "dongle")
+        return {"ok": self.link.send_dongle(cmd), "sent": cmd}
 
     def _push_counters(self):
         num = lambda v: int(v) if v not in (None, "") and str(v).lstrip("-").isdigit() else None
@@ -339,6 +413,7 @@ class App:
                 if head == "pong":
                     self.pong_t = time.time()
                     self.ping_unanswered = 0
+                    self.linktest.on_pong(self.pong_t)
                     return
                 if head == "stat":
                     self.stat = dict(kv, t=time.time())
@@ -368,7 +443,14 @@ class App:
                             self.rec.begin(kv.get("file"))
                             self.state = "recording"
                         elif sub == "stop" and self.rec and not self.rec.closed:
-                            self.rec.started = False      # frames after this one are not part of the recording
+                            # Frames after the board's last one are not part of the recording. The board says how
+                            # many it made: over the dongle the answer can overtake the last frames (frames and text
+                            # travel separately on the radio), so those are still taken when they arrive.
+                            n = str(kv.get("frames", ""))
+                            if n.isdigit() and int(n) > 0:
+                                self.rec.end_frame = int(n) - 1
+                            else:
+                                self.rec.started = False
                     return
                 if head == "dump":
                     self._dump_text(kv)
@@ -433,8 +515,8 @@ class App:
             return {"ok": self.link.send("#A1" if b.get("on") else "#A0")}
         cmds = []                                     # (letter, arg); the firmware runs '#' commands one after another
         if what == "bridge":
-            if self.link.kind != "wifi":
-                raise RuntimeError("the bridge can only be restarted over WiFi (connected by USB now)")
+            if self.link.kind not in ("wifi", "dongle"):
+                raise RuntimeError("the bridge can only be restarted over WiFi or the dongle (connected by USB now)")
         elif what == "imu":
             if target == "all":
                 cmds = [("L", "a")]
@@ -478,6 +560,25 @@ class App:
             self.log("warn", f"reset {'all devices' if what == 'all' else what + ' on both buses'}: {line}")
         return {"ok": self.link.send(line), "sent": line}
 
+    def _rec_takes(self, r, num, pc):
+        """Is frame number num part of recording r? 'S' restarts the board's frame numbers at 0. Over TCP and USB
+        everything arrives in the board's order, but over the dongle frames and text travel separately on the radio:
+        frames numbered before the start can arrive after "@rec start" (lab PC, 2026-12-06: the first row was frame
+        264 of the old numbering, and frames 0-263 of the recording were then dropped as old), and the last frames
+        can arrive after "@rec stop".
+        - a frame of this recording cannot have a number further on than the time since 'S' was sent allows
+          (0.5 s margin; checked until the first frame is in);
+        - after "@rec stop frames=N", frames up to N - 1 are still taken."""
+        end = getattr(r, "end_frame", None)
+        if end is not None and num > end:
+            return False
+        if r.last_frame is None:
+            sent = getattr(r, "s_sent", None)
+            frame_s = int(self.info.get("frame_us") or 10000) / 1e6
+            if sent is not None and num * frame_s > (pc - sent) + 0.5:
+                return False
+        return True
+
     def _on_frame(self, f):
         pc = time.time()
         with self.lock:
@@ -487,6 +588,7 @@ class App:
                 t += 1 << 32
             self.t_last = t
             self.board_hist.append((pc, f["frame"], t))
+            self.linktest.on_frame(pc, f["frame"], t)
             self.fseq += 1
             n = len(f["q"])
             if len(self.names) != n:
@@ -507,13 +609,18 @@ class App:
             if x:                                        # extras on: per IMU ax ay az gx gy gz after the quaternions
                 for k in range(n):
                     row += [round(v, 3) for v in x["acc"][k]] + [round(v, 4) for v in x["gyr"][k]]
-            if self.rec is not None and not self.rec.closed and self.rec.started:
-                self.rec.frame(f, t, pc, x)
+            r = self.rec
+            if r is not None and not r.closed and r.started and self._rec_takes(r, f["frame"], pc):
+                r.frame(f, t, pc, x)
 
     # ---------------- recording ----------------
     def start(self, body):
         if not self.link.connected:
             raise RuntimeError("no board connected")
+        if not self.board_reachable():
+            raise RuntimeError("the dongle has no radio link to the body module (step 1: is it powered and in range?)")
+        if self.linktest.running:
+            raise RuntimeError("a link test is running: wait for it to finish")
         if self.rec is not None and not self.rec.closed:
             raise RuntimeError("already recording")
         if self.mvc.active:
@@ -532,6 +639,8 @@ class App:
             if meta["extras_hz"] is None:
                 self.log("warn", "the board's firmware does not report extras_us (older than 2.2): accelerometer + "
                                  "gyroscope run at the quaternion rate and slow the quaternions down; reflash the Teensy")
+        if self.link.kind == "dongle":
+            meta["dongle"] = {k: v for k, v in self.dongle.items() if k != "t"}
         meta.update(board=self.info, bridge={k: v for k, v in self.bridge.items() if k != "t"},
                     link=f"{self.link.kind} {self.link.addr}", app_version=APP_VERSION, frame_us=self.info.get("frame_us"))
         with self.lock:
@@ -603,6 +712,8 @@ class App:
             self.rec_reply = None
             self.rec = rec
             self.state = "starting"
+        rec.radio0 = dict(self.dongle) if self.link.kind == "dongle" else None
+        rec.s_sent = time.time()
         self.link.send("S")
         if not self.rec_evt.wait(4.0):
             with self.lock:
@@ -719,7 +830,11 @@ class App:
                 return {"ok": True, "note": "told the board to stop"}
             raise RuntimeError("not recording")
         extra = {}
-        if self.link.connected:
+        if getattr(rec, "radio0", None) and self.dongle:   # the dongle's counters over this recording
+            extra["radio"] = dict(linktest._delta(rec.radio0, self.dongle, ("rx_s", "lost", "late", "retx", "fail", "dup",
+                                                                             "usb_drop", "links")),
+                                  rate=self.dongle.get("rate"), channel=self.dongle.get("ch"), rssi=self.dongle.get("rssi"))
+        if self.board_reachable():
             with self.lock:
                 self.rec_evt.clear()
                 self.state = "stopping"
@@ -729,6 +844,16 @@ class App:
                 extra.update(board_frames=int(kv.get("frames", 0) or 0), board_missed=int(kv.get("missed", 0) or 0))
                 if kv.get("file") not in (None, "-"):
                     rec.sd_file = kv.get("file")
+                # the board's last frames may still be on their way (dongle): wait for them a moment, then count
+                # what did not come as missing, so it is filled from the SD copy like any other gap
+                t_end = time.time() + 0.5
+                while time.time() < t_end and (rec.last_frame if rec.last_frame is not None else -1) < extra["board_frames"] - 1:
+                    time.sleep(0.01)
+                with self.lock:
+                    nxt = (rec.last_frame if rec.last_frame is not None else -1) + 1
+                    if extra["board_frames"] > nxt:
+                        rec.missing += extra["board_frames"] - nxt
+                        rec.gaps.append([nxt, extra["board_frames"] - nxt])
             else:
                 extra["stop_note"] = "the board did not confirm the stop"
                 self.stop_pending = True
@@ -765,7 +890,7 @@ class App:
             threading.Thread(target=self.set_extras, args=(False,), daemon=True).start()   # back to the lighter stream
         msg = f"saved {rec.rel}: {summ['frames']} frames, {summ['missing']} missing"
         self.log("ok" if not summ["missing"] else "warn", msg)
-        if summ["missing"] and rec.sd_file and self.settings["auto_fill"] and self.link.connected:
+        if summ["missing"] and rec.sd_file and self.settings["auto_fill"] and self.board_reachable():
             threading.Thread(target=self._auto_fill, args=(rec.rel,), daemon=True).start()
         return {"ok": True, "summary": self.last_summary}
 
@@ -799,8 +924,12 @@ class App:
             raise RuntimeError(f"unexpected SD file name in summary.json: {name}")
         if not self.link.connected:
             raise RuntimeError("no board connected")
+        if not self.board_reachable():
+            raise RuntimeError("the dongle has no radio link to the body module")
         if self.rec and not self.rec.closed:
             raise RuntimeError("not while recording")
+        if self.linktest.running:
+            raise RuntimeError("a link test is running")
         with self.lock:
             if self.dump:
                 raise RuntimeError("an SD download is already running")
@@ -890,12 +1019,14 @@ class App:
         secs = time.time() - d["t0"]
         try:
             res = recorder.fill_from_sd(d["folder"])
-            self.log("ok", f"SD copy {d['file']} ({d['got'] / 1e6:.2f} MB, {secs:.1f} s): "
+            self.log("ok", f"SD copy {d['file']} ({d['got'] / 1e6:.2f} MB, {secs:.1f} s, {d['got'] / 1000.0 / max(secs, 1e-3):.0f} kB/s): "
                      f"{res['from_sd']} frames filled, {res['still_missing']} still missing")
         except Exception as e:  # noqa: BLE001
             res = {"error": str(e)}
             self.log("warn", f"SD copy saved, but filling the gaps failed: {e}")
-        self.last_dump = {"rel": d["rel"], "ok": True, "fill": res}
+        self.last_dump = {"rel": d["rel"], "ok": True, "fill": res, "bytes": d["got"], "seconds": round(secs, 1),
+                          "kB_s": round(d["got"] / 1000.0 / secs, 1) if secs > 0 else None,
+                          "link": self.link.kind}
 
     # ---------------- views ----------------
     def _folder(self, rel):
@@ -952,7 +1083,8 @@ class App:
             br = self.bridge
             return {
                 "app_version": APP_VERSION, "state": self.state,
-                "port": (f"WiFi {self.link.addr}" if self.link.kind == "wifi" else f"USB {self.link.addr}") if self.link.connected else None,
+                "port": (f"WiFi {self.link.addr}" if self.link.kind == "wifi" else f"Dongle {self.link.addr}"
+                         if self.link.kind == "dongle" else f"USB {self.link.addr}") if self.link.connected else None,
                 "link": {"kind": self.link.kind, "addr": self.link.addr, "connected": self.link.connected,
                          "note": self.link_note, "error": self.link.error, "rx_bytes": self.link.rx_bytes,
                          "bad_packets": self.link.parser.bad, "drops": self.link_drops,
@@ -965,6 +1097,13 @@ class App:
                 "board_age_s": round(time.time() - self.stat["t"], 1) if self.stat.get("t") else None,
                 "bridge": {k: v for k, v in br.items() if k != "t"} if br else None,
                 "bridge_age_s": round(time.time() - br["t"], 1) if br.get("t") else None,
+                "dongle": ({k: v for k, v in self.dongle.items() if k != "t"} if self.dongle else None)
+                if self.link.kind == "dongle" else None,
+                "dongle_age_s": round(time.time() - self.dongle["t"], 1) if self.dongle.get("t") else None,
+                "dongle_seen": [dict({k: v for k, v in e.items() if k != "t"}, age_s=round(time.time() - e["t"], 1))
+                                for e in self.dongle_seen.values() if time.time() - e["t"] < 6],
+                "radio_up": self.radio_up if self.link.kind == "dongle" else None,
+                "linktest": self.linktest.snapshot(),
                 "rate_hz": round(rate, 2), "pods": pods,
                 "expected_hz": round(1e6 / int(self.info.get("frame_us") or 10000), 1), "rec": rec, "dump": dump,
                 "last_dump": getattr(self, "last_dump", None), "stop_pending": self.stop_pending,
@@ -1439,6 +1578,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(APP.status())
             if path == "/api/boards":
                 return self._json({"wifi": APP.beacons.list(), "beacon_error": APP.beacons.error, "usb": linkmod.list_ports()})
+            if path == "/api/linktest/history":
+                return self._json({"tests": APP.linktest.history()})
             if path == "/api/spine_cal":
                 return self._json(APP.cal_info())
             if path == "/api/spine_cal/sources":        # the participant's calibration recordings (and old Static / flexion trials)
@@ -1545,6 +1686,10 @@ class Handler(BaseHTTPRequestHandler):
                 if c not in ("r", "s", "i", "h"):
                     raise ValueError("unknown command")
                 return self._json({"ok": APP.link.send(c)})
+            if path == "/api/dongle":                  # USB dongle: pairing, tx rate, restart ('Y' packets)
+                return self._json(APP.dongle_cmd(b))
+            if path == "/api/linktest":                # measure the link for some seconds (linktest.py)
+                return self._json(APP.linktest.start(b.get("seconds", 30), b.get("extras"), b.get("label", "")))
             if path == "/api/reset":                   # hardware resets (firmware 2.1 '#' commands, bridge 'Z')
                 return self._json(APP.reset(b))
             if path == "/api/gopro":                   # Settings drawer: Record video / Download after stop / Require
@@ -1759,6 +1904,7 @@ def main():
                     help="also N simulated GoPros (sim_gopro.py) instead of cameras on USB")
     ap.add_argument("--sim-gopro-mp4", default="", metavar="FILE", help="simulated GoPros record this MP4 (player tests)")
     ap.add_argument("--sim-delsys", action="store_true", help="also a simulated Trigno SDK server (sim_delsys.py)")
+    ap.add_argument("--sim-dongle", action="store_true", help="simulator: look like the USB dongle (ESP-NOW link)")
     ap.add_argument("--sim-fault", default="", help="simulator faults, e.g. imu:T7,busB,rx (see sim_board.py)")
     a = ap.parse_args()
     url = f"http://127.0.0.1:{a.port}/"
@@ -1810,11 +1956,19 @@ def main():
     print(f"IMU Wireless {APP_VERSION}: {url}  (data: {APP.data_dir})")
     if a.sim:
         import sim_board
-        sim_board.start_background(a.sim_drop, a.sim_port, faults=[f for f in a.sim_fault.split(",") if f], jig=a.sim_jig)
-        APP.connect("wifi", f"127.0.0.1:{a.sim_port}", remember=False)
+        sim_board.start_background(a.sim_drop, a.sim_port, faults=[f for f in a.sim_fault.split(",") if f], jig=a.sim_jig,
+                                   dongle=a.sim_dongle)
+        APP.connect("dongle" if a.sim_dongle else "wifi", ("tcp:" if a.sim_dongle else "") + f"127.0.0.1:{a.sim_port}", remember=False)
     elif (APP.settings.get("auto_connect") and APP.settings.get("last_kind") == "wifi" and APP.settings.get("last_addr")
           and not APP.settings["last_addr"].startswith("127.0.0.1")):
         APP.connect("wifi", APP.settings["last_addr"])
+    elif APP.settings.get("auto_connect") and APP.settings.get("last_kind") == "dongle" and APP.settings.get("last_addr"):
+        # dongle: the last COM port; if it is gone (Windows gave it another number), the first Espressif USB port
+        ports = linkmod.list_ports()
+        last = APP.settings["last_addr"]
+        esps = [p["port"] for p in ports if p.get("esp")]
+        port = last if any(p["port"] == last for p in ports) else (esps[0] if esps else last)
+        APP.connect("dongle", port, remember=(port != last))
     elif APP.settings.get("auto_connect") and APP.settings.get("last_kind") == "usb" and APP.settings.get("last_addr"):
         # USB: reconnect too. Prefer the last COM port; if it is gone (Windows renumbers a Teensy moved to another
         # USB socket), take the first Teensy found. If none is plugged in yet, the link keeps retrying the last port.
