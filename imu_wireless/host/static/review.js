@@ -667,6 +667,7 @@ function updateSpine() {
     return;
   }
   const i = idxAt(D.imu.t, cur), B = cs.B || [1, 0, 0, 0];
+  if (spine) spine.setAxesFrame(D.cal.q0, cs.B);
   const segAt = (n, k) => (n && D.imu.pods[n] && D.cal.q0[n] ? segment(D.imu.pods[n].q[k], D.cal.q0[n], B) : null);
   const seg = (n) => segAt(n, i);
   const segQ = Object.fromEntries(SENSOR_SEGS.map((s) => [s, seg(cs.map[s])]));
@@ -820,6 +821,8 @@ seg("rvView", "side", (v) => spine && spine.setView(v));
 const TRAIL_S = 3;                               // seconds of path shown behind the cursor
 $("rvTrails").checked = !!LS.get("trails", false);
 $("rvTrails").onchange = () => { LS.set("trails", $("rvTrails").checked); updateSpine(); };
+$("rvAxes").checked = !!LS.get("axes", true);
+$("rvAxes").onchange = () => { LS.set("axes", $("rvAxes").checked); if (spine) spine.setAxes($("rvAxes").checked); };
 $("rvGateAnyway").onclick = () => { anyway = true; derive(); buildTracks(); };
 $("rvSearch").oninput = renderList;
 $("rvShowCal").onchange = renderList;
@@ -837,7 +840,7 @@ document.addEventListener("keydown", (e) => {
 new ResizeObserver(() => D && drawAll()).observe($("rvPlots"));
 
 // ---------------- start ----------------
-spineReady = createSpine($("rvThree")).then((s) => { spine = s; $("rvLoad3d").classList.add("hidden"); if (D) updateSpine(); })
+spineReady = createSpine($("rvThree")).then((s) => { spine = s; s.setAxes($("rvAxes").checked); $("rvLoad3d").classList.add("hidden"); if (D) updateSpine(); })
   .catch((e) => { $("rvLoad3d").textContent = "3D view failed: " + e.message; });
 try { TASKS = await (await fetch("/static/tasks.json", { cache: "no-store" })).json(); } catch { TASKS = []; }
 await loadList();

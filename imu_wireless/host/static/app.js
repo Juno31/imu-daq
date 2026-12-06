@@ -1889,11 +1889,13 @@
     const view = opt("spineView", "iso");
     for (const b of $("spView").querySelectorAll("button")) b.classList.toggle("on", b.dataset.v === view);
     $("spRibs").checked = opt("showRibs", true); $("spTrail").checked = opt("showTrail", false);
+    $("spAxes").checked = opt("showAxes", true);
   }
   syncTools();
   for (const b of $("spView").querySelectorAll("button")) b.onclick = () => { put("spineView", b.dataset.v); syncTools(); send({ view: b.dataset.v }); };
   $("spRibs").onchange = () => { put("showRibs", $("spRibs").checked); send({ ribs: $("spRibs").checked }); };
   $("spTrail").onchange = () => { put("showTrail", $("spTrail").checked); send({ trail: $("spTrail").checked }); };
+  $("spAxes").onchange = () => { put("showAxes", $("spAxes").checked); send({ axes: $("spAxes").checked }); };
   fr.addEventListener("load", () => send({ view: opt("spineView", "iso") }));
 
   // ---------------- keys ----------------
