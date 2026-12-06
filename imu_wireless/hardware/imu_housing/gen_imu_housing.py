@@ -1,17 +1,20 @@
-"""Housing for one Adafruit BNO085 (product 4754): base with four locating pillars + open frame lid that clips on.
+"""Housing for one Adafruit BNO085 (product 4754): walled base + cover lid, the same family as ../mux_housing.
 
-    python gen_imu_housing.py   -> stl/imu_base.stl (final), stl/imu_lid.stl (final), imu_housing.step
+    python gen_imu_housing.py   -> stl/imu_base.stl, stl/imu_lid.stl (print orientation), imu_housing.step
 
-- Base: the board drops over four pillars that pass through its four 2.5 mm corner holes (tight fit: it cannot slide
-  or turn) and rests on a square pad in each corner. No walls: a flat plate, the
-  STEMMA QT sockets free on both sides. Push the lid down the pillars until it presses on the board: the holes grip anywhere along them (press fit).
-- Lid: a rectangular frame only (centre open: chip and LED visible). Four plain round holes, a press fit on the
-  pillars (the chamfered pillar tips lead them in). Pull straight up to open.
-- Check the hole positions on your board with calipers before printing (HOLE_DX / HOLE_DY below), and print one
-  test pair: pillar fit in the board (PILLAR_D) and lid clip (CLIP_D) depend on the printer.
-- Snap socket in the centre of the base plate (flat bottom) clips onto a gel ECG electrode's stud (SNAP_* below; measure the stud).
-Print PETG (flexes better than PLA for the snap), 0.12-0.2 mm layers. Base: flat bottom on the bed (the socket
-opens downward; its ceiling bridges), lid flat side down. No supports.
+- Base: the board drops over four short pillars that pass through its four 2.5 mm corner holes (tight fit: it cannot
+  slide or turn) and rests on a square pad in each corner. The pillars only locate the board: they stop just below
+  the board's top face and do not reach the lid.
+- Walls round the board, with an opening over each edge: the two STEMMA QT sockets (short edges) and the pad rows
+  (long edges: RST / INT wires). The corners stay closed; the lid grips there.
+- Lid: a flat cover with four corner posts that slide into the pocket corners (press fit on the walls, as the mux
+  housing) and press the board down onto the pads. Pull straight up to open.
+- The bottom 3 mm keeps the outline of the previous housing (OX x OY), so it still drops into the pockets of the
+  six-face jig (housing_jig.py); above that the body steps out at 45 degrees (prints without supports).
+- Snap hole in the centre of the base (flat bottom) presses onto a gel ECG electrode's stud.
+- Check the hole positions on your board with calipers before printing (HOLE_DX / HOLE_DY below). Pillar fit in the
+  board (PILLAR_D) and lid fit (LID_FIT) depend on the printer.
+Print PETG, 0.12-0.2 mm layers. Base: flat bottom on the bed. Lid: top face on the bed (posts up). No supports.
 """
 import pathlib
 
@@ -20,26 +23,28 @@ import cadquery as cq
 OUT = pathlib.Path(__file__).resolve().parent
 
 # ---------------- board (Adafruit 4754, mm) ----------------
-BRD_X, BRD_Y, PCB = 25.4, 22.86, 1.6
+BRD_X, BRD_Y, PCB, BRD_R = 25.4, 22.86, 1.6, 2.54
 HOLE_D = 2.5                       # mounting holes
 HOLE_DX, HOLE_DY = 20.32, 17.78    # hole centre spacing (0.1" in from each edge)
-SOCKET_W, SOCKET_H = 8.5, 3.2      # STEMMA QT JST-SH socket at the middle of each short (y) edge, height above PCB
-TOP_CLEAR = 0.0                    # lid pushed down onto the board (clamps it); arches clear the 3.2 mm sockets
+SOCKET_W, SOCKET_H = 8.5, 3.2      # STEMMA QT JST-SH socket at the middle of each short edge (+-X), height above PCB
+PADROW_HALF = 7.0                  # opening over the pad row on each long edge (+-Y), half length
 
 # ---------------- housing ----------------
-FIT = 0.10                         # gap board <-> walls (each side)
-WALL, FLOOR = 0.3, 4.4              # WALL = plate margin around the board (no walls)
-UNDER = 1.0                        # free space under the PCB (bottom parts / solder) = shoulder height
-PILLAR_D = 2.40                    # through the 2.5 mm holes: tight, board cannot move (try 2.35-2.45)
-PAD = 4.4                          # square corner pads the board rests on (as in the reference)
+FLOOR = 4.4                        # holds the ECG snap hole
+UNDER = 1.0                        # free space under the PCB (bottom parts / solder) = pad height
+PILLAR_D = 2.40                    # through the 2.5 mm holes: tight, board cannot move (final value of the old housing)
+PILLAR_SHORT = 0.2                 # pillar top stays this far below the board's top face (the lid post sits on the board)
+PAD = 4.4                          # square corner pads the board rests on
+FIT = 0.25                         # pocket gap round the board, each side (the pillars locate it, not the walls)
+WALL = 1.5
+TOP_CLEAR = 0.4                    # space above the sockets under the lid
 LID_T = 1.2
-RELIEF = 1.2                       # lid underside clears the SMD parts by this; it touches the board only on a boss round each hole
-BOSS_D = 4.0                       # boss under each lid hole (sits on the hole's plated ring)
-LID_H = LID_T + RELIEF             # total lid frame height
-FRAME = 4.4                        # lid border width (covers the holes; centre opening = board minus 2 x ~4.6)
-CLIP_D = 2.70                      # lid hole: printed and fits the 2.40 pillars (final; 2.45-2.55 were too tight)
-TIP = 2.5                          # pillar sticks out above the lid by this, chamfered as a lead-in
-R_OUT = 1.2
+LID_FIT = 0.05                     # lid posts <-> pocket walls, each side (press fit; value of the mux housing)
+POST = 3.2                         # lid corner post size (value of the mux housing)
+SOCK_GAP = 1.0                     # opening wider than the socket body
+R_OUT = 1.2                        # corner radius of the bottom outline
+JIG_MARGIN = 0.4                   # bottom outline = board + this per side: unchanged, it is what the jig pockets fit
+JIG_DEPTH = 3.0                    # jig pocket depth (housing_jig.POCKET): the bottom outline is kept at least this high
 # ---------------- snap socket for a gel ECG electrode (centre of the base, underneath) ----------------
 SNAP = True
 SNAP_HOLE = 4.1                    # plain hole for the stud head: 4.1 = test "c", printed and fits (final)
@@ -53,27 +58,41 @@ SNAP_OD = 7.8                      # groove outside diameter
 SNAP_FLEX = 3.0                    # groove / slit depth from the bottom
 SNAP_SLITS, SNAP_SLIT_W = 4, 0.6   # slits up the boss so the mouth can open
 
-IN_X, IN_Y = BRD_X + 2 * FIT, BRD_Y + 2 * FIT
-OX, OY = IN_X + 2 * WALL, IN_Y + 2 * WALL
+OX, OY = BRD_X + 2 * JIG_MARGIN, BRD_Y + 2 * JIG_MARGIN      # bottom outline (the jig's datum), as the previous housing
+PKX, PKY = BRD_X + 2 * FIT, BRD_Y + 2 * FIT                # pocket
+TX, TY = PKX + 2 * WALL, PKY + 2 * WALL                    # outside of the walls
+STEP = (TX - OX) / 2                                       # the body steps out by this, at 45 degrees
+STEP_Z = FLOOR - STEP                                      # ... starting here
+assert STEP_Z >= JIG_DEPTH, "the 45 degree step starts inside the jig pocket: reduce WALL or FIT"
 Z_PCB = FLOOR + UNDER              # board underside
-Z_LID = Z_PCB + PCB + TOP_CLEAR    # lid underside = top of the walls
+Z_TOP = Z_PCB + PCB                # board top
+Z_WALL = Z_TOP + SOCKET_H + TOP_CLEAR   # top of the walls = lid underside
+TOTAL_H = Z_WALL + LID_T
 HOLES = [(sx * HOLE_DX / 2, sy * HOLE_DY / 2) for sx in (-1, 1) for sy in (-1, 1)]
 
 
+def rrect(x, y, r, h, z=0.0):
+    return cq.Workplane("XY").workplane(offset=z).rect(x, y).extrude(h).edges("|Z").fillet(r)
+
+
 def base(tag=None):
-    b = cq.Workplane("XY").box(OX, OY, FLOOR, centered=(True, True, False)).edges("|Z").fillet(R_OUT)   # flat plate, no walls
+    upper = rrect(TX, TY, R_OUT + STEP, Z_WALL - STEP_Z, z=STEP_Z).faces("<Z").edges().chamfer(STEP - 0.001)   # 45 degree step
+    b = rrect(OX, OY, R_OUT, STEP_Z + 0.01).union(upper)
+    outer = b
+    b = b.cut(rrect(PKX, PKY, BRD_R + FIT, Z_WALL, z=FLOOR))                                  # pocket, down to the floor
     for x, y in HOLES:
-        cx, cy = x + (1 if x > 0 else -1) * 0.6, y + (1 if y > 0 else -1) * 0.6        # pad pushed into the corner
-        pad = cq.Workplane("XY").workplane(offset=FLOOR - 0.01).center(cx, cy).rect(PAD, PAD).extrude(UNDER + 0.01)
-        pad = pad.intersect(cq.Workplane("XY").box(OX, OY, 50, centered=(True, True, False)).edges("|Z").fillet(R_OUT))
-        b = b.union(pad)                                  # trimmed to the plate outline: no overhang at the corners
-        top = Z_LID + LID_H + TIP
-        pin = cq.Workplane("XY").workplane(offset=Z_PCB).center(x, y).circle(PILLAR_D / 2).extrude(top - Z_PCB)
-        pin = pin.faces(">Z").edges().chamfer(0.35)               # one diameter all the way; lead-in for the lid
-        b = b.union(pin)
-    if SNAP:                                             # plain blind hole from the flat bottom: press fit on the electrode stud
-        cut = cq.Workplane("XY").circle(SNAP_HOLE / 2).extrude(FLOOR)   # plain straight hole through the plate: no chamfer, no roof
-        b = b.cut(cut)
+        sx, sy = (1 if x > 0 else -1), (1 if y > 0 else -1)
+        pad = cq.Workplane("XY").workplane(offset=FLOOR - 0.01).center(x + sx * 0.6, y + sy * 0.6).rect(PAD, PAD).extrude(UNDER + 0.01)
+        b = b.union(pad.intersect(outer))                                                    # corner pad, merged into the walls
+        pin = cq.Workplane("XY").workplane(offset=Z_PCB - 0.01).center(x, y).circle(PILLAR_D / 2).extrude(PCB - PILLAR_SHORT + 0.01)
+        b = b.union(pin.faces(">Z").edges().chamfer(0.3))                                    # short pillar: locates the board only
+    h = Z_WALL - Z_TOP + 0.01                                                                # openings from the board top up
+    for sx in (-1, 1):
+        b = b.cut(cq.Workplane("XY").workplane(offset=Z_TOP).center(sx * TX / 2, 0).rect(2 * WALL + 2, SOCKET_W + SOCK_GAP).extrude(h))
+    for sy in (-1, 1):
+        b = b.cut(cq.Workplane("XY").workplane(offset=Z_TOP).center(0, sy * TY / 2).rect(2 * PADROW_HALF, 2 * WALL + 2).extrude(h))
+    if SNAP:                                             # plain straight hole through the plate: press fit on the electrode stud
+        b = b.cut(cq.Workplane("XY").circle(SNAP_HOLE / 2).extrude(FLOOR))
     if tag:                                              # test letter engraved in the bottom face, reads correctly from below
         t = cq.Workplane("XY").center(-7, -6).text(tag, 4.0, 0.4, halign="center", valign="center", kind="bold").mirror("YZ")
         b = b.cut(t)
@@ -81,28 +100,17 @@ def base(tag=None):
 
 
 def lid(tag=None):
-    l = cq.Workplane("XY").box(OX, OY, LID_H, centered=(True, True, False)).edges("|Z").fillet(R_OUT)
-    l = l.cut(cq.Workplane("XY").box(OX - 2 * (WALL + FIT + FRAME), OY - 2 * (WALL + FIT + FRAME), LID_H * 3).edges("|Z").fillet(1.0))
-    relief = cq.Workplane("XY").box(OX + 2, OY + 2, RELIEF, centered=(True, True, False))     # underside pocket over the parts
-    for x, y in HOLES:
-        sx, sy = (1 if x > 0 else -1), (1 if y > 0 else -1)          # full-height corner block from the hole outward (flush, nothing sticks out)
-        cx, cy = (x - sx * BOSS_D / 2 + sx * (OX / 2 + 1)) / 2, (y - sy * BOSS_D / 2 + sy * (OY / 2 + 1)) / 2
-        relief = relief.cut(cq.Workplane("XY").center(cx, cy)
-                            .rect(abs(OX / 2 + 1 - abs(x) + BOSS_D / 2), abs(OY / 2 + 1 - abs(y) + BOSS_D / 2)).extrude(RELIEF))
-    l = l.cut(relief)
-    rise = SOCKET_H + 0.3 - TOP_CLEAR                     # over each STEMMA QT socket the frame arches up (one piece)
+    """Cover plate (bottom at z=0) with corner posts hanging down into the pocket to the board top."""
+    post_h = SOCKET_H + TOP_CLEAR
+    l = rrect(TX, TY, R_OUT + STEP, LID_T)
+    inner = rrect(PKX - 2 * LID_FIT, PKY - 2 * LID_FIT, BRD_R + FIT - LID_FIT, post_h, z=-post_h)   # pocket shape, a little smaller
     for sx in (-1, 1):
-        cx, bw = sx * (OX / 2 - (WALL + FIT + FRAME) / 2), WALL + FIT + FRAME
-        l = l.cut(cq.Workplane("XY").center(cx, 0).rect(bw + 0.2, SOCKET_W + 1.0).extrude(LID_H))
-        arch = cq.Workplane("XY").center(cx, 0).rect(bw, SOCKET_W + 1.0 + 2 * 1.4).extrude(rise + LID_T)
-        arch = arch.cut(cq.Workplane("XY").center(cx, 0).rect(bw + 1, SOCKET_W + 1.0 + 2 * 1.4 + 1).extrude(RELIEF))
-        arch = arch.cut(cq.Workplane("XY").center(cx, 0).rect(bw + 1, SOCKET_W + 1.0).extrude(rise))
-        l = l.union(arch)
-    for x, y in HOLES:                                    # plain round holes: a light press fit on the pillars
-        l = l.cut(cq.Workplane("XY").center(x, y).circle(CLIP_D / 2).extrude(LID_H))
-    if tag:                                              # test letter engraved in the top of the -Y frame side
-        l = l.cut(cq.Workplane("XY").workplane(offset=LID_H - 0.4).center(0, -(OY / 2 - (WALL + FIT + FRAME) / 2))
-                  .text(tag, 3.0, 1, halign="center", valign="center", kind="bold"))
+        for sy in (-1, 1):
+            cx, cy = sx * (PKX / 2 - POST / 2), sy * (PKY / 2 - POST / 2)
+            corner = cq.Workplane("XY").workplane(offset=-post_h).center(cx, cy).rect(POST, POST).extrude(post_h)
+            l = l.union(corner.intersect(inner))
+    if tag:
+        l = l.cut(cq.Workplane("XY").workplane(offset=LID_T - 0.4).text(tag, 4.0, 1, halign="center", valign="center", kind="bold"))
     return l
 
 
@@ -111,9 +119,10 @@ if __name__ == "__main__":
     STL.mkdir(exist_ok=True)
     for old in STL.glob("imu_*.stl"):
         old.unlink()
-    cq.exporters.export(base(), str(STL / "imu_base.stl"), tolerance=0.02, angularTolerance=0.1)   # final (was test "c")
-    cq.exporters.export(lid(), str(STL / "imu_lid.stl"), tolerance=0.02, angularTolerance=0.1)     # final (2.7 mm holes)
     b, l = base(), lid()
-    asm = cq.Assembly().add(b, name="base").add(l.translate((0, 0, Z_LID)), name="lid")
+    cq.exporters.export(b, str(STL / "imu_base.stl"), tolerance=0.02, angularTolerance=0.1)
+    cq.exporters.export(l.rotate((0, 0, 0), (1, 0, 0), 180).translate((0, 0, LID_T)),          # print orientation: top down
+                        str(STL / "imu_lid.stl"), tolerance=0.02, angularTolerance=0.1)
+    asm = cq.Assembly().add(b, name="base").add(l.translate((0, 0, Z_WALL)), name="lid")
     asm.save(str(OUT / "imu_housing.step"))
-    print(f"outside {OX:.1f} x {OY:.1f} x {Z_LID + LID_H:.1f} mm (pillar tips +{TIP})")
+    print(f"outside {TX:.1f} x {TY:.1f} x {TOTAL_H:.1f} mm; bottom outline {OX:.1f} x {OY:.2f} up to z = {STEP_Z:.2f}; pocket {PKX:.2f} x {PKY:.2f}")
