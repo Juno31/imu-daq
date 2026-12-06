@@ -1,6 +1,9 @@
 // =====================================================================
 //  WiFi bridge for the wireless IMU logger - Seeed XIAO ESP32-S3.
-//  Passes the Teensy's packets (Serial2, 1 Mbaud) to the PC over TCP, and the PC's commands back.
+//  Passes the Teensy's packets (Serial2, 1 Mbaud) to the PC and the PC's commands back, over one of two links:
+//   - WiFi: TCP, the PC joins the same network (or the bridge's own network). As before.
+//   - ESP-NOW: to the USB dongle on the PC (XIAO ESP32-C3, esp32_espnow_dongle). The PC needs no WiFi for it.
+//  Both are on at the same time; nothing to switch. See ESP-NOW below.
 //
 //  WIRING (pin-level drawing: imu_wireless/hardware/wiring.html)
 //   XIAO D7 (RX, GPIO44) <- Teensy pin 8 (TX2) | XIAO D6 (TX, GPIO43) -> Teensy pin 7 (RX2)
@@ -17,6 +20,15 @@
 //   - Every second: a UDP broadcast on port 3334 ("IMUWIFI name=... ip=... port=3333 ..."), so the PC finds it,
 //     and mDNS name imu-wifi.local.
 //
+//  ESP-NOW (espnow_link.h = the protocol, espnow_radio.h = the radio; the same two files are in esp32_espnow_dongle)
+//   - Runs on the WiFi channel the bridge is on: AP_CHANNEL with its own network (the usual case with the dongle;
+//     leave wifi_config.h out), else the router's channel. The dongle looks through all channels for the bridge.
+//   - The bridge says hello; a dongle connects (a dongle set to "any" takes a bridge that has no dongle, a dongle
+//     paired to this bridge takes it over). Frames ('F', 'X') are sent once and numbered; everything else ('T' text,
+//     'D' SD chunks, 'B' status, and the PC's commands) is repeated until acknowledged, in order.
+//   - Where packets go: to the link that connected last (TCP client or dongle); when that one goes away, to the other.
+//   - Not encrypted and not authenticated, like the TCP port: any dongle in range can connect.
+//
 //  PACKETS (see teensy_imu_wifi.ino): A5 | type | len u16 | payload | Fletcher-16. The bridge reads the Teensy
 //  stream packet by packet, so it can add its own 'B' status packets in between without splitting one.
 //  PC -> Teensy packets are passed on unchanged ('C' command packets). 'Z' packets are for the bridge itself:
@@ -28,6 +40,7 @@
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include <ESPmDNS.h>
+#include "espnow_radio.h"
 
 #if __has_include("wifi_config.h")
 #include "wifi_config.h"
@@ -45,7 +58,7 @@
 #define AP_CHANNEL 6
 #endif
 
-#define BRIDGE_VERSION "1.1"
+#define BRIDGE_VERSION "1.2"
 const int      PIN_RX = 44;          // D7 <- Teensy TX2 (pin 8)
 const int      PIN_TX = 43;          // D6 -> Teensy RX2 (pin 7)
 const uint32_t LINK_BAUD = 1000000;  // = LINK_BAUD in teensy_imu_wifi.ino
@@ -61,11 +74,34 @@ char name[24];
 bool apMode = false;
 uint32_t badPkts = 0, goodPkts = 0, pktsToPc = 0, bytesToPc = 0, bytesToTeensy = 0, clients = 0, pcDrops = 0;
 
+// ---------------- ESP-NOW link to the USB dongle ----------------
+enl::Link radio;
+static uint8_t radioStreamMem[8192];                 // frames waiting for the radio: ~0.45 s at 100 Hz with acc + gyro
+static uint8_t radioRelMem[32768];                   // text / SD chunks waiting (an SD download keeps <= 16 KB unacknowledged)
+bool radioOk = false;
+char route = 'T';                                    // 'T' TCP client, 'R' dongle: the one that connected last
+bool tcpUp() { return client && client.connected(); }
+bool viaRadio() { return radio.linked && (route == 'R' || !tcpUp()); }
+
 // ---------------- Teensy -> PC: whole packets ----------------
 static uint8_t out[8192]; static size_t outN = 0;   // packets waiting to go to the PC in one TCP write
 struct Parser { uint8_t st = 0; uint16_t len = 0, got = 0; uint8_t pkt[6 + MAX_PAYLOAD]; uint16_t n = 0; } P;
 
 void queuePkt(const uint8_t* p, size_t n) {
+  if (viaRadio()) {                                  // frames: sent once; the rest: repeated until acknowledged
+    // An 'X' packet (acc + gyro) belongs to the 'F' frame that follows it: the two go in one radio packet, so the
+    // PC never gets a frame without its acc + gyro values (or the other way round).
+    static uint8_t pair[enl::MAX_DATA]; static size_t held = 0;
+    bool ok;
+    if (p[1] == 'X' && n <= sizeof pair / 2) { memcpy(pair, p, n); held = n; return; }
+    if (p[1] == 'F' || p[1] == 'X') {
+      if (held && held + n <= sizeof pair) { memcpy(pair + held, p, n); ok = radio.sendStream(pair, held + n); }
+      else ok = radio.sendStream(p, n);
+      held = 0;
+    } else ok = radio.sendReliable(p, n);
+    if (ok) pktsToPc++; else pcDrops++;
+    return;
+  }
   if (!client || !client.connected()) return;       // no PC: drop (the Teensy keeps the SD copy)
   if (outN + n > sizeof out) { pcDrops++; return; }
   memcpy(out + outN, p, n); outN += n; pktsToPc++;
@@ -143,12 +179,35 @@ void flushToPc() {
 }
 
 // ---------------- status text ----------------
+// now_*: the ESP-NOW side. now=1 dongle linked, via=tcp|now|none where the packets go, now_rssi = the dongle as heard
+// here, now_s / now_r stream / reliable packets sent, now_retx repeats, now_fail not acknowledged by the dongle's radio,
+// now_sdrop / now_rdrop packets not queued (radio slower than the data), now_rate tx rate code (espnow_radio.h).
 void statusText(char* b, size_t n) {
-  snprintf(b, n, "@bridge name=%s ver=%s mode=%s ssid=%s ip=%s rssi=%d ch=%d port=%u rx=%lu bad=%lu to_teensy=%lu drops=%lu up_s=%lu client=%d",
+  char pm[13] = "-"; if (radio.linked) enr::macText(radio.peer, pm);
+  snprintf(b, n, "@bridge name=%s ver=%s mode=%s ssid=%s ip=%s rssi=%d ch=%d port=%u rx=%lu bad=%lu to_teensy=%lu drops=%lu up_s=%lu client=%d"
+           " now=%d via=%s now_peer=%s now_rssi=%d now_rate=%u now_s=%lu now_r=%lu now_retx=%lu now_fail=%lu now_sdrop=%lu now_rdrop=%lu now_links=%lu",
            name, BRIDGE_VERSION, apMode ? "ap" : "sta", apMode ? name : WiFi.SSID().c_str(),
            (apMode ? WiFi.softAPIP() : WiFi.localIP()).toString().c_str(), apMode ? 0 : WiFi.RSSI(),
            WiFi.channel(), TCP_PORT, (unsigned long)goodPkts, (unsigned long)badPkts, (unsigned long)bytesToTeensy, (unsigned long)pcDrops, (unsigned long)(millis() / 1000),
-           client && client.connected() ? 1 : 0);
+           tcpUp() ? 1 : 0,
+           !radioOk ? -1 : radio.linked ? 1 : 0, viaRadio() ? "now" : tcpUp() ? "tcp" : "none", pm, radio.linked ? enr::rssiPeer : 0, enr::rateNow,
+           (unsigned long)radio.st.txStream, (unsigned long)radio.st.txRel, (unsigned long)radio.st.retx, (unsigned long)radio.st.txFail,
+           (unsigned long)radio.st.sDrop, (unsigned long)radio.st.rDrop, (unsigned long)radio.st.links);
+}
+
+// the dongle's commands arrive as bytes of the reliable stream: same parser as the TCP side
+void radioBytes(const uint8_t* p, int n) { if (viaRadio()) for (int i = 0; i < n; i++) feedPc(p[i]); }
+void radioLink(bool up) {
+  if (up) { route = 'R'; clients++; char b[460]; statusText(b, sizeof b); sendPkt('B', b); }
+  Serial.printf("dongle %s\n", up ? "connected" : "gone");
+}
+void startRadio() {
+  radio.dongle = false;
+  strncpy(radio.name, name, sizeof radio.name - 1);
+  radio.onReliable = radioBytes; radio.onLink = radioLink;
+  radio.begin(radioStreamMem, sizeof radioStreamMem, radioRelMem, sizeof radioRelMem, esp_random());
+  radioOk = enr::begin(&radio, apMode ? WIFI_IF_AP : WIFI_IF_STA);
+  Serial.printf("ESP-NOW: %s, channel %d\n", radioOk ? "on" : "FAILED to start", WiFi.channel());
 }
 
 void startWifi() {
@@ -186,6 +245,7 @@ void setup() {
   Serial.printf("%s bridge %s\n", name, BRIDGE_VERSION);
   startWifi();
   WiFi.setSleep(false);                             // no power save: steady latency for the live view
+  startRadio();
   server.begin(); server.setNoDelay(true);
   if (MDNS.begin("imu-wifi")) MDNS.addService("imuwifi", "tcp", TCP_PORT);
   udp.begin(BEACON_PORT);
@@ -196,10 +256,12 @@ void loop() {
   if (server.hasClient()) {
     WiFiClient c = server.accept();
     if (client) client.stop();
-    client = c; client.setNoDelay(true); outN = 0; clients++;
+    client = c; client.setNoDelay(true); outN = 0; clients++; route = 'T';
     Serial.printf("PC connected from %s\n", client.remoteIP().toString().c_str());
-    char b[300]; statusText(b, sizeof b); sendPkt('B', b);
+    char b[460]; statusText(b, sizeof b); sendPkt('B', b);
   }
+  radio.helloTag = WiFi.channel();                  // told to the dongle in every hello
+  enr::poll(millis());                              // ESP-NOW: packets in, acknowledgements, one packet out
   // Teensy -> PC
   static uint8_t rx[2048];
   int n = teensy.available();
@@ -214,7 +276,7 @@ void loop() {
   static uint32_t lastS = 0;
   if (millis() - lastS >= 1000) {
     lastS = millis();
-    char b[300]; statusText(b, sizeof b);
+    char b[460]; statusText(b, sizeof b);
     sendPkt('B', b);
     IPAddress bc = apMode ? IPAddress(192, 168, 4, 255) : WiFi.broadcastIP();
     udp.beginPacket(bc, BEACON_PORT); udp.printf("IMUWIFI %s", b + 8); udp.endPacket();   // drop "@bridge "
@@ -222,12 +284,13 @@ void loop() {
     if (++k % 2 == 0 && Serial) Serial.println(b);   // USB (Arduino Serial Monitor): the same status every 2 s
   }
   if (restartPending && (int32_t)(millis() - restartAt) >= 0) {
-    flushToPc(); delay(50);
+    flushToPc();
+    for (int k = 0; k < 50; k++) { enr::poll(millis()); delay(1); }   // the answer also goes out over the radio
     if (client) client.stop();
     Serial.println("restarting (asked by the PC)");
     ESP.restart();
   }
-  bool pc = client && client.connected();
+  bool pc = tcpUp() || radio.linked;
   digitalWrite(LED, pc ? LOW : ((millis() / 500) & 1) ? LOW : HIGH);   // on = PC connected, blinking = waiting
-  if (!n) delay(1);
+  if (!n && !radio.streamQueued() && !radio.reliableQueued()) delay(1);
 }

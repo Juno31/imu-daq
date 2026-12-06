@@ -47,8 +47,13 @@ def qaxis(ax, deg):
 
 
 class Sim:
-    def __init__(self, drop=0.0, port=3333, faults=(), jig=False):
+    def __init__(self, drop=0.0, port=3333, faults=(), jig=False, dongle=False):
         self.drop, self.port, self.jig = drop, port, jig
+        # dongle=True: behave like the USB dongle (esp32_espnow_dongle) in front of the board: "@dongle" / "@seen"
+        # status packets, 'Y' commands, and radio_down = no radio link (nothing passes either way). The GUI connects
+        # with kind "dongle", address "tcp:127.0.0.1:<port>".
+        self.dongle, self.radio_down = dongle, False
+        self.pair, self.rate, self.radio_lost, self.radio_rx, self.radio_links = "any", 0, 0, 0, 1
         self.extras = False
         self.extras_t0 = 0.0
         self.xs_hold = None                                # newest accelerometer / gyroscope samples (held between them)
@@ -106,6 +111,8 @@ class Sim:
             return
         if "tx" in self.faults and ptype != "B":       # the Teensy -> XIAO wire is broken: only the bridge talks
             return
+        if self.dongle and self.radio_down and not (ptype == "B" and payload.startswith((b"@dongle", b"@seen"))):
+            return                                     # no radio link: only the dongle itself talks to the PC
         if ptype != "B":
             self.good_pkts += 1
         try:
@@ -369,9 +376,9 @@ class Sim:
             xp = struct.pack("<IBBB", self.frame, len(NAMES), xnew, xnew)
             xp += struct.pack(f"<{6 * len(NAMES)}h", *[max(-32768, min(32767, round(v * (256 if k < 3 else 512))))
                                                        for a, g in xs for k, v in enumerate(a + g)])
-            if not (self.drop and random.random() < self.drop):
+            if not self._lost():
                 self.send("X", xp)
-        if not (self.drop and random.random() < self.drop):
+        if not self._lost():
             self.send("F", p)
         if self.recording:
             line = f"F,{self.frame},{t_us}" + "".join(f",{self.ok[i]},1,{a[0]:.5f},{a[1]:.5f},{a[2]:.5f},{a[3]:.5f}" for i, a in enumerate(q))
@@ -384,6 +391,30 @@ class Sim:
             self.rec_frames += 1
         self.frame += 1
 
+    def _lost(self):
+        lost = bool(self.drop) and random.random() < self.drop
+        if not self.radio_down:
+            self.radio_lost += lost
+            self.radio_rx += not lost
+        return lost
+
+    def dongle_status(self):
+        up = int(time.perf_counter() - self.t0)
+        self.send("B", (f"@dongle name=IMU-DONGLE-SIM ver=1.0 mac=AABBCC000001 link={0 if self.radio_down else 1} "
+                        f"peer={'-' if self.radio_down else 'IMU-WIFI-SIM'} peer_mac={'-' if self.radio_down else 'AABBCC0000B1'} ch=6 "
+                        f"rssi={0 if self.radio_down else -52} rate={self.rate} pair={self.pair} rx_s={self.radio_rx} "
+                        f"lost={self.radio_lost} late=0 rx_r={self.good_pkts} dup=0 tx_r={self.link_rx} retx=0 fail=0 usb_drop=0 "
+                        f"rx_over=0 links={self.radio_links} up_s={up}").encode())
+        self.send("B", f"@seen name=IMU-WIFI-SIM mac=AABBCC0000B1 rssi=-52 ch=6 linked={0 if self.radio_down else 1} age_ms=40".encode())
+        self.send("B", b"@seen name=IMU-WIFI-0002 mac=AABBCC0000B2 rssi=-71 ch=6 linked=0 age_ms=90")
+
+    def set_radio(self, up):
+        """Test hook: the radio link between the dongle and the board goes down / comes back."""
+        with self.lock:
+            self.radio_down = not up
+            self.radio_links += 1 if up else 0
+            self.dongle_status()
+
     def stat(self):
         rec = 1 if self.recording else 0
         hz = ",".join(f"{n}:{(55.0 if self.stall[i] else 111.1) + random.uniform(-0.4, 0.4):.1f}" if self.ok[i] else f"{n}:0.0"
@@ -393,8 +424,13 @@ class Sim:
         self.say(f"@stat frame={self.frame} rec={rec} recframes={self.rec_frames} sd=ok file={self.trial or self.last_trial or '-'} "
                  f"ovr=0 dump={1 if self.dump else 0} free_mb=29000 hz={hz} ok={''.join(map(str, self.ok))} "
                  f"i2c_err={errA},{errB} missed=0 link_drop=0 link_bad=0 link_rx={self.link_rx} maxloop=900 up_s={int(time.perf_counter() - self.t0)}")
-        self.send("B", f"@bridge name=IMU-WIFI-SIM ver=1.0 mode=sim ssid=localhost ip=127.0.0.1 rssi=-48 ch=6 port={self.port} "
-                       f"rx={self.good_pkts} bad=0 to_teensy={self.link_rx * 7} drops=0 up_s={int(time.perf_counter() - self.t0)} client=1".encode())
+        self.send("B", (f"@bridge name=IMU-WIFI-SIM ver=1.0 mode=sim ssid=localhost ip=127.0.0.1 rssi=-48 ch=6 port={self.port} "
+                       f"rx={self.good_pkts} bad=0 to_teensy={self.link_rx * 7} drops=0 up_s={int(time.perf_counter() - self.t0)} client=1"
+                       + (f" now=1 via=now now_peer=AABBCC000001 now_rssi=-50 now_rate={self.rate} now_s={self.radio_rx + self.radio_lost} "
+                          f"now_r={self.good_pkts} now_retx=0 now_fail=0 now_sdrop=0 now_rdrop=0 now_links={self.radio_links}"
+                          if self.dongle else "")).encode())
+        if self.dongle:
+            self.dongle_status()
 
     # ---------------- commands ----------------
     def cmd(self, c):
@@ -514,7 +550,17 @@ class Sim:
                     with self.lock:
                         self.reboot("user", bridge=True)
                     break
-                if buf[j + 1] == ord("C") and "rx" not in self.faults:
+                if buf[j + 1] == ord("Y") and self.dongle:                    # for the dongle itself
+                    y = bytes(buf[j + 4: j + 4 + n]).decode(errors="replace")
+                    with self.lock:
+                        if y.startswith("pair "):
+                            self.pair = y[5:]
+                        elif y.startswith("rate "):
+                            self.rate = int(y[5:])
+                        self.dongle_status()
+                elif self.dongle and self.radio_down:
+                    pass                                            # no radio link: the command is lost
+                elif buf[j + 1] == ord("C") and "rx" not in self.faults:
                     self.link_rx += 1
                     with self.lock:
                         for ch in buf[j + 4: j + 4 + n].decode(errors="replace"):
@@ -571,8 +617,8 @@ class Sim:
             time.sleep(0.002)
 
 
-def start_background(drop=0.0, port=3333, faults=(), jig=False):
-    s = Sim(drop, port, faults, jig)
+def start_background(drop=0.0, port=3333, faults=(), jig=False, dongle=False):
+    s = Sim(drop, port, faults, jig, dongle)
     threading.Thread(target=s.run, daemon=True, name="sim").start()
     time.sleep(0.2)
     return s
@@ -584,5 +630,6 @@ if __name__ == "__main__":
     ap.add_argument("--port", type=int, default=3333)
     ap.add_argument("--fault", default="", help="comma list, see the top of this file")
     ap.add_argument("--jig", action="store_true", help="IMUs in a jig; with extras on it rests on its 6 faces in turn")
+    ap.add_argument("--dongle", action="store_true", help="look like the USB dongle (connect with kind dongle, tcp:127.0.0.1:port)")
     a = ap.parse_args()
-    Sim(a.drop, a.port, [f for f in a.fault.split(",") if f], a.jig).run()
+    Sim(a.drop, a.port, [f for f in a.fault.split(",") if f], a.jig, a.dongle).run()

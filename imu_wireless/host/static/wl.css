@@ -123,3 +123,9 @@ body:not([data-route="record"]) .shell > .layout { grid-column: 1; }
 .tbpop .good { color: var(--ok); } .tbpop .warn { color: var(--warn); } .tbpop .bad { color: var(--bad); }
 .tbpop h4 { margin: 10px 0 4px; font-size: 12px; color: var(--text-2); }
 @media (max-width: 1100px) { .tbsum > .chip { max-width: 150px; overflow: hidden; text-overflow: ellipsis; } }
+/* Connect: USB dongle (bridges it hears) and link test. Fixed heights: the card does not move when they fill. */
+.dg-seen { min-height: 46px; margin-top: 6px; }
+.frow .lt-secs { flex: 0 0 auto; width: auto; }
+.lt-out { min-height: 4.2em; white-space: normal; overflow-wrap: anywhere; }
+.frow label.nw { display: inline-flex; flex-direction: row; margin: 0; align-items: center; gap: 5px; white-space: nowrap; flex: 0 0 auto; }
+.frow label.nw input { flex: 0 0 auto; }

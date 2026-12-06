@@ -139,7 +139,7 @@
   <!-- ================= 1 · Connect & check ================= -->
   <section class="view" data-view="connect">
     <div class="viewhead"><span class="stepn">1</span><h1>Connect &amp; check</h1>
-      <span class="hint">find the WiFi bridge, connect, and check every wire, mux and IMU</span></div>
+      <span class="hint">find the bridge (WiFi or USB dongle), connect, and check every wire, mux and IMU</span></div>
     <div class="slot" data-slot="tiles"></div>
     <div class="cxrow">
       <section class="card stepcard">
@@ -156,6 +156,28 @@
           <select id="usbPort"></select>
           <button class="btn" id="connUsb">Connect USB</button>
         </div>
+        <h3>USB dongle (ESP-NOW) <span class="hint" id="dgState">not connected</span></h3>
+        <div class="frow">
+          <select id="dgPort" title="COM port of the XIAO ESP32-C3 dongle (firmware esp32_espnow_dongle). The PC's own WiFi is not used."></select>
+          <button class="btn" id="connDongle">Connect dongle</button>
+        </div>
+        <div id="dgSeen" class="blist dg-seen"><div class="empty">Bridges the dongle hears show here.</div></div>
+        <div class="frow">
+          <label class="hint" for="dgRate">Radio rate</label>
+          <select id="dgRate" disabled title="Transmit rate of both ends. 1 Mbps reaches furthest; a faster rate keeps each packet shorter on the air (more room for frames and a quicker SD fetch) but reaches less far. Compare them with the link test.">
+            <option value="0">1 Mbps (default, longest range)</option><option value="1">2 Mbps</option><option value="2">5.5 Mbps</option>
+            <option value="3">11 Mbps</option><option value="4">6 Mbps (OFDM)</option><option value="5">12 Mbps (OFDM)</option><option value="6">24 Mbps (OFDM)</option>
+          </select>
+          <button class="btn small" id="dgAny" disabled title="Forget the pairing: connect to the first bridge heard that has no dongle">Any bridge</button>
+        </div>
+        <h3>Link test <span class="hint" id="ltState"></span></h3>
+        <div class="frow">
+          <input id="ltLabel" class="mono" placeholder="label, e.g. worn_2m" spellcheck="false" maxlength="40">
+          <select id="ltSecs" class="lt-secs"><option value="15">15 s</option><option value="30" selected>30 s</option><option value="60">60 s</option><option value="120">120 s</option></select>
+          <label class="hint nw" title="Stream accelerometer + gyroscope during the test, as in a recording (the heavier stream)"><input type="checkbox" id="ltExtras" checked> acc + gyro</label>
+          <button class="btn" id="btnLinkTest" title="Measure this link: frames lost, delay, command round trip, radio counters. Works on any link (dongle, WiFi, USB), so they can be compared. Saved in data/link_tests.">Test link</button>
+        </div>
+        <p class="cap mono lt-out" id="ltOut">No test yet. Results are saved in data/link_tests.</p>
         <div class="frow end"><button class="btn ghost" id="disconnect">Disconnect</button></div>
         <p class="cap">Recording options and GoPro cameras: <a href="#" id="linkSettings">Settings</a> (key <kbd>S</kbd>).</p>
       </section>
