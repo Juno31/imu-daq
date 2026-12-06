@@ -122,6 +122,30 @@ class Dongle(Base):
         with open(os.path.join(folder, f"sd_{r['sd_file']}"), "rb") as f:
             self.assertEqual(f.read(), bytes(self.sim.files[r["sd_file"]]))
 
+    def test_frames_and_text_out_of_order(self):                         # D8
+        self.assertTrue(wait_for(lambda: self.app.radio_up))
+        self.sim.out_of_order = True
+        self.sim.frame = 50000                              # the board has been streaming for a while
+        r = self.start()
+        time.sleep(1.5)
+        s = self.app.stop()["summary"]
+        self.assertEqual(s["missing"], 0, s)
+        self.assertEqual(s["frames"], s["board_frames"], s)
+        with open(os.path.join(self.app.data_dir, r["rel"], "imu.csv"), encoding="utf-8") as f:
+            rows = [ln.split(",") for ln in f.read().splitlines()[1:]]
+        nums = [int(x[0]) for x in rows]
+        self.assertEqual(nums, list(range(s["board_frames"])))  # starts at 0, no old frame, the last 3 are in
+
+    def test_first_frames_lost_are_counted(self):                        # D9
+        self.assertTrue(wait_for(lambda: self.app.radio_up))
+        self.sim.head_lost = 7
+        self.start()
+        time.sleep(1.0)
+        s = self.app.stop()["summary"]
+        self.assertEqual(s["missing"], 7, s)
+        self.assertEqual(s["gaps"][0], [0, 7], s)
+        self.assertEqual(s["frames"] + 7, s["board_frames"], s)
+
     def test_radio_down(self):                                           # D3
         self.assertTrue(wait_for(lambda: self.app.radio_up))
         self.sim.set_radio(False)

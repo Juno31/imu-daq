@@ -53,6 +53,10 @@ class Sim:
         # status packets, 'Y' commands, and radio_down = no radio link (nothing passes either way). The GUI connects
         # with kind "dongle", address "tcp:127.0.0.1:<port>".
         self.dongle, self.radio_down = dongle, False
+        # out_of_order=True: what the radio hop can do to the order of frames and text (seen on the lab PC): one frame
+        # with the old numbering arrives after "@rec start", and the last 3 frames arrive after "@rec stop"
+        self.out_of_order, self.tail_left = False, 0
+        self.head_lost = 0                                 # the first n frames of a recording do not reach the PC
         self.pair, self.rate, self.radio_lost, self.radio_rx, self.radio_links = "any", 0, 0, 0, 1
         self.extras = False
         self.extras_t0 = 0.0
@@ -345,6 +349,7 @@ class Sim:
         t_us = int((time.perf_counter() - self.t0) * 1e6) & 0xFFFFFFFF
         if self.start_pending:
             self.start_pending = False
+            old_frame = self.frame
             self.frame, self.recording, self.rec_frames = 0, True, 0
             for n in range(1, 1000):
                 nm = f"TRIAL{n:03d}.CSV"
@@ -353,6 +358,10 @@ class Sim:
             self.trial = nm
             self.files[nm] = bytearray((self.header() + "\n").encode())
             self.say(f"@rec start file={nm} sd=ok")
+            if self.out_of_order:
+                self.send("F", struct.pack("<IIBBB", old_frame, t_us, 0x3F, 0x3F, len(NAMES))
+                          + struct.pack(f"<{4 * len(NAMES)}h", *([16384, 0, 0, 0] * len(NAMES)))
+                          + struct.pack(f"<{len(NAMES)}i", *([1000] * len(NAMES))))
         q = self.quats(t_us / 1e6)
         ages = [random.randint(300, 7000) for _ in NAMES]
         okb = sum(b << i for i, b in enumerate(self.ok))
@@ -378,7 +387,7 @@ class Sim:
                                                        for a, g in xs for k, v in enumerate(a + g)])
             if not self._lost():
                 self.send("X", xp)
-        if not self._lost():
+        if not self._lost() and not (self.recording and self.rec_frames < self.head_lost):
             self.send("F", p)
         if self.recording:
             line = f"F,{self.frame},{t_us}" + "".join(f",{self.ok[i]},1,{a[0]:.5f},{a[1]:.5f},{a[2]:.5f},{a[3]:.5f}" for i, a in enumerate(q))
@@ -389,6 +398,10 @@ class Sim:
             line += "\n"
             self.files[self.trial] += line.encode()
             self.rec_frames += 1
+            if self.tail_left:
+                self.tail_left -= 1
+                if not self.tail_left:
+                    self.recording, self.trial = False, None
         self.frame += 1
 
     def _lost(self):
@@ -477,11 +490,14 @@ class Sim:
             if not self.recording:
                 self.say("@rec idle")
             else:
-                self.recording = False
+                tail = 3 if self.out_of_order else 0
                 self.last_trial = self.trial
-                self.say(f"# SD: {self.trial} closed: {self.rec_frames} frames, 0 buffer overruns")
-                self.say(f"@rec stop file={self.trial} frames={self.rec_frames} missed=0")
-                self.trial = None
+                self.say(f"# SD: {self.trial} closed: {self.rec_frames + tail} frames, 0 buffer overruns")
+                self.say(f"@rec stop file={self.trial} frames={self.rec_frames + tail} missed=0")
+                if tail:
+                    self.tail_left = tail
+                else:
+                    self.recording, self.trial = False, None
         elif c == "D":
             if not self.last_trial:
                 self.say("@dump none reason=no-file")

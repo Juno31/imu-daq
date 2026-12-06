@@ -443,7 +443,14 @@ class App:
                             self.rec.begin(kv.get("file"))
                             self.state = "recording"
                         elif sub == "stop" and self.rec and not self.rec.closed:
-                            self.rec.started = False      # frames after this one are not part of the recording
+                            # Frames after the board's last one are not part of the recording. The board says how
+                            # many it made: over the dongle the answer can overtake the last frames (frames and text
+                            # travel separately on the radio), so those are still taken when they arrive.
+                            n = str(kv.get("frames", ""))
+                            if n.isdigit() and int(n) > 0:
+                                self.rec.end_frame = int(n) - 1
+                            else:
+                                self.rec.started = False
                     return
                 if head == "dump":
                     self._dump_text(kv)
@@ -553,6 +560,25 @@ class App:
             self.log("warn", f"reset {'all devices' if what == 'all' else what + ' on both buses'}: {line}")
         return {"ok": self.link.send(line), "sent": line}
 
+    def _rec_takes(self, r, num, pc):
+        """Is frame number num part of recording r? 'S' restarts the board's frame numbers at 0. Over TCP and USB
+        everything arrives in the board's order, but over the dongle frames and text travel separately on the radio:
+        frames numbered before the start can arrive after "@rec start" (lab PC, 2026-12-06: the first row was frame
+        264 of the old numbering, and frames 0-263 of the recording were then dropped as old), and the last frames
+        can arrive after "@rec stop".
+        - a frame of this recording cannot have a number further on than the time since 'S' was sent allows
+          (0.5 s margin; checked until the first frame is in);
+        - after "@rec stop frames=N", frames up to N - 1 are still taken."""
+        end = getattr(r, "end_frame", None)
+        if end is not None and num > end:
+            return False
+        if r.last_frame is None:
+            sent = getattr(r, "s_sent", None)
+            frame_s = int(self.info.get("frame_us") or 10000) / 1e6
+            if sent is not None and num * frame_s > (pc - sent) + 0.5:
+                return False
+        return True
+
     def _on_frame(self, f):
         pc = time.time()
         with self.lock:
@@ -583,8 +609,9 @@ class App:
             if x:                                        # extras on: per IMU ax ay az gx gy gz after the quaternions
                 for k in range(n):
                     row += [round(v, 3) for v in x["acc"][k]] + [round(v, 4) for v in x["gyr"][k]]
-            if self.rec is not None and not self.rec.closed and self.rec.started:
-                self.rec.frame(f, t, pc, x)
+            r = self.rec
+            if r is not None and not r.closed and r.started and self._rec_takes(r, f["frame"], pc):
+                r.frame(f, t, pc, x)
 
     # ---------------- recording ----------------
     def start(self, body):
@@ -686,6 +713,7 @@ class App:
             self.rec = rec
             self.state = "starting"
         rec.radio0 = dict(self.dongle) if self.link.kind == "dongle" else None
+        rec.s_sent = time.time()
         self.link.send("S")
         if not self.rec_evt.wait(4.0):
             with self.lock:
@@ -816,6 +844,16 @@ class App:
                 extra.update(board_frames=int(kv.get("frames", 0) or 0), board_missed=int(kv.get("missed", 0) or 0))
                 if kv.get("file") not in (None, "-"):
                     rec.sd_file = kv.get("file")
+                # the board's last frames may still be on their way (dongle): wait for them a moment, then count
+                # what did not come as missing, so it is filled from the SD copy like any other gap
+                t_end = time.time() + 0.5
+                while time.time() < t_end and (rec.last_frame if rec.last_frame is not None else -1) < extra["board_frames"] - 1:
+                    time.sleep(0.01)
+                with self.lock:
+                    nxt = (rec.last_frame if rec.last_frame is not None else -1) + 1
+                    if extra["board_frames"] > nxt:
+                        rec.missing += extra["board_frames"] - nxt
+                        rec.gaps.append([nxt, extra["board_frames"] - nxt])
             else:
                 extra["stop_note"] = "the board did not confirm the stop"
                 self.stop_pending = True
