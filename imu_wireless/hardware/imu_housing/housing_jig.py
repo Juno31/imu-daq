@@ -51,8 +51,8 @@ BZ = BODY_Z
 
 
 def housing_top():
-    """Highest point of a housing above its bottom (top of the lid)."""
-    return H.TOTAL_H
+    """Highest point of a housing above its bottom (lid arches)."""
+    return max(H.Z_LID + H.SOCKET_H + 0.3 - H.TOP_CLEAR + H.LID_T, H.Z_LID + H.LID_H + H.TIP)
 
 
 def pocket_centres():
