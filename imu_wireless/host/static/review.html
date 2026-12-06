@@ -72,7 +72,7 @@
         <!-- spine replay -->
         <section class="card rv-spine">
           <div class="fileshead"><h2>Spine model</h2><span class="hint" id="rvCalSrc"></span><div class="spacer"></div>
-            <label class="rv-check" title="Global frame, fixed at calibration: X = left (forward-bend axis), Y = posterior, Z = up (gravity). The axes stay put when the participant turns."><input type="checkbox" id="rvAxes"> Global axes</label>
+            <label class="rv-check" title="Global frame, fixed at calibration: X, Y, Z = the sensors' own axes in the still hold, each snapped to the nearest of left-right, vertical (gravity) and anterior-posterior. Before a calibration: X left, Y up, Z anterior. The axes stay put when the participant turns."><input type="checkbox" id="rvAxes"> Global axes</label>
             <label class="rv-check" title="Path of every IMU over the 3 s before the cursor, one colour per IMU (legend in the view)"><input type="checkbox" id="rvTrails"> IMU trails</label>
             <div class="seg" id="rvView"><button data-v="side" class="on">Side</button><button data-v="front">Front</button><button data-v="back">Back</button><button data-v="iso">3/4</button></div>
           </div>

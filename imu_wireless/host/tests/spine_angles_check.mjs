@@ -1,7 +1,7 @@
 // Synthetic validation of the Review page's spine angles (static/spinemath.js). Run: node tests/spine_angles_check.mjs
 // Builds jig-aligned sensor quaternions from known body-frame rotations, scrambles them with per-IMU heading / tilt
 // offsets (what the jig alignment removes), and checks the angles come back. Prints one line per check, exits 1 on a fail.
-import { qmul, qconj, spineAngles, alignQ } from "../static/spinemath.js";
+import { qmul, qconj, spineAngles, alignQ, sensorAxes, axisMeaning } from "../static/spinemath.js";
 
 const R = (ax, deg) => { const h = (deg * Math.PI) / 360, s = Math.sin(h); return [Math.cos(h), ax === "x" ? s : 0, ax === "y" ? s : 0, ax === "z" ? s : 0]; };
 const chain = (...qs) => qs.reduce((a, b) => qmul(a, b), [1, 0, 0, 0]);
@@ -75,6 +75,19 @@ console.log(`${err > 1 ? "PASS" : "FAIL"}  V4 jig offsets left out -> wrong by u
 const calNA = { q0: pose([1, 0, 0, 0], {}), B, align: null };
 const rNA = spineAngles(SPEC, pose(R("x", 30), { ut: R("x", 7), ul: R("x", 4) }), calNA, null);
 check("V5 no jig alignment: Δ kyphosis 7, Δ lordosis -4, absolute=false", { kyphosis: rNA.kyphosis, lordosis: rNA.lordosis, absolute: +rNA.absolute }, { kyphosis: 7, lordosis: -4, absolute: 0 });
+
+// V6-V8 global axis letters = the sensors' own axes in the still hold, snapped to anatomical directions (sensorAxes)
+const names = (f) => (f ? f.axes.map(axisMeaning).join(" ") : "none");
+const same = (name, got, want) => { const ok = got === want; console.log(`${ok ? "PASS" : "FAIL"}  ${name}: ${got}`); if (!ok) fails++; };
+// sensor X left, Y up, Z anterior on the body: columns of the sensor-to-body rotation = (1,0,0), (0,0,1), (0,-1,0) = Rx(+90)
+const q0LUA = Object.fromEntries(ORDER.map((n) => [n, chain(B, R("x", INCL[n]), R("x", 90))]));
+same("V6 pods mounted X left / Y up / Z anterior, tilted -25..20 deg", names(sensorAxes(q0LUA, B)), "left up anterior");
+// recorded calibration data/261204/S887 (2026-12-06, pods in the jig): X right, Y up, Z posterior, each within 8 deg
+const fS = sensorAxes({ T1: [0.4879743, 0.4772893, 0.5338394, 0.4990906], S2: [0.4879106, 0.4773979, 0.5337941, 0.4990976] }, [0.7698993, 0, 0, -0.6381654]);
+same("V7 recorded calibration S887", names(fS), "right up posterior");
+same("V7 its axes are within 8 deg of the snapped ones", String(fS && Math.max(...fS.off_deg) < 8), "true");
+same("V8 no forward-bend axis -> no frame", names(sensorAxes(q0LUA, null)), "none");
+same("V8 pods 45 deg between two anatomical axes -> no frame", names(sensorAxes({ a: chain(B, R("z", 45)) }, B)), "none");
 
 console.log(fails ? `${fails} check(s) failed` : "all checks passed");
 process.exit(fails ? 1 : 0);

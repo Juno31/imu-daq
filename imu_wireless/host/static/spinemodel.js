@@ -5,7 +5,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
 
-import { qmul, qconj, qpow } from "/static/spinemath.js";
+import { qmul, qconj, qpow, sensorAxes, axisMeaning, DEFAULT_AXES } from "/static/spinemath.js";
 export { qmul, qconj, qnorm, qpow, eulerXYZ, segment } from "/static/spinemath.js";
 
 const ORDER = ["pelvis", "L5", "L4", "L3", "L2", "L1", "T12", "T11", "T10", "T9", "T8", "T7", "T6", "T5", "T4", "T3", "T2", "T1"];
@@ -14,14 +14,13 @@ const toOs = (q) => new THREE.Quaternion(-q[2], q[3], -q[1], q[0]);   // body fr
 const MODEL_HEIGHT_CM = 180;
 
 // Global reference frame of the spine view. The model is posed with R_i = B^-1 (q_i q0_i^-1) B (spine.js header), so
-// the frame it moves in is the body frame fixed at calibration: X = the forward-bend axis, horizontal, pointing
-// to the participant's left; Z = up (the game rotation vector's vertical, i.e. gravity); Y = Z x X = posterior.
-// It stays where the participant stood during calibration: it does not follow the body when the participant turns.
-export const GLOBAL_AXES = [
-  { name: "X", meaning: "left", body: [1, 0, 0], color: 0xe5484d },
-  { name: "Y", meaning: "posterior", body: [0, 1, 0], color: 0x30a46c },
-  { name: "Z", meaning: "up", body: [0, 0, 1], color: 0x3b82f6 },
-];
+// the frame it moves in is fixed at calibration: left = the forward-bend axis (horizontal), up = the game rotation
+// vector's vertical (gravity), posterior = up x left. It stays where the participant stood during calibration: it
+// does not follow the body when the participant turns.
+// The letters shown are the sensors' own X / Y / Z in the still hold, snapped to those anatomical directions
+// (spinemath.js sensorAxes), so "X" in the view is the direction a sensor's X axis pointed when calibrated. Before a
+// calibration: DEFAULT_AXES (X left, Y up, Z anterior). Only the displayed letters change; the angle math does not.
+export const GLOBAL_AXES = [{ name: "X", color: 0xe5484d }, { name: "Y", color: 0x30a46c }, { name: "Z", color: 0x3b82f6 }];
 // a body-frame vector in the scene's (OpenSim) frame; the same mapping toOs applies to rotations
 export const vecToOs = (v) => new THREE.Vector3(-v[1], v[2], -v[0]);
 function axisLabel(name, meaning, color) {
@@ -46,18 +45,36 @@ function axisLabel(name, meaning, color) {
 export function makeAxes() {
   const HALF_H = 1.75, ASPECT = 1.4;                    // inset frustum: wider than tall, so the labels fit beside the arrows
   const scene = new THREE.Scene(), cam = new THREE.OrthographicCamera(-HALF_H * ASPECT, HALF_H * ASPECT, HALF_H, -HALF_H, 0.1, 20);
-  const up = new THREE.Vector3(0, 1, 0), vp = new THREE.Vector4();
-  for (const a of GLOBAL_AXES) {
-    const d = vecToOs(a.body), m = new THREE.MeshBasicMaterial({ color: a.color }), arrow = new THREE.Group();
-    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.8, 12), m); shaft.position.y = 0.4;
-    const head = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.24, 16), m); head.position.y = 0.9;
-    arrow.add(shaft, head); arrow.quaternion.setFromUnitVectors(up, d);
-    const label = axisLabel(a.name, a.meaning, a.color); label.position.copy(d).multiplyScalar(1.32);
-    scene.add(arrow, label);
+  const up = new THREE.Vector3(0, 1, 0), vp = new THREE.Vector4(), triad = new THREE.Group();
+  scene.add(triad, new THREE.Mesh(new THREE.SphereGeometry(0.06, 12, 8), new THREE.MeshBasicMaterial({ color: 0x8a93a3 })));
+  let sig = "", lastQ0, lastB;
+  function build(dirs) {                               // dirs: body-frame direction of X, Y, Z
+    if (sig === dirs.join()) return false;
+    sig = dirs.join();
+    for (const o of [...triad.children]) {
+      triad.remove(o);
+      o.traverse((c) => { if (c.geometry) c.geometry.dispose(); if (c.material) { if (c.material.map) c.material.map.dispose(); c.material.dispose(); } });
+    }
+    GLOBAL_AXES.forEach((a, i) => {
+      const d = vecToOs(dirs[i]), m = new THREE.MeshBasicMaterial({ color: a.color }), arrow = new THREE.Group();
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.8, 12), m); shaft.position.y = 0.4;
+      const head = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.24, 16), m); head.position.y = 0.9;
+      arrow.add(shaft, head); arrow.quaternion.setFromUnitVectors(up, d);
+      const label = axisLabel(a.name, axisMeaning(dirs[i]), a.color); label.position.copy(d).multiplyScalar(1.32);
+      triad.add(arrow, label);
+    });
+    return true;
   }
-  scene.add(new THREE.Mesh(new THREE.SphereGeometry(0.06, 12, 8), new THREE.MeshBasicMaterial({ color: 0x8a93a3 })));
+  build(DEFAULT_AXES);
   const axes = {
     visible: true,
+    // name the axes after the sensors' still-hold axes of this calibration; true when the triad changed
+    setFrame(q0, B) {
+      if (q0 === lastQ0 && B === lastB) return false;
+      lastQ0 = q0; lastB = B;
+      const f = sensorAxes(q0, B);
+      return build(f ? f.axes : DEFAULT_AXES);
+    },
     render(renderer, camera) {
       if (!axes.visible) return;
       cam.quaternion.copy(camera.quaternion); cam.position.set(0, 0, 8).applyQuaternion(cam.quaternion); cam.updateMatrixWorld();
@@ -253,6 +270,7 @@ export async function createSpine(host) {
     setHeight(cm) { scale = cm >= 100 && cm <= 230 ? cm / MODEL_HEIGHT_CM : 1; root.scale.setScalar(scale); setView(view); },
     setRibs(on) { for (const r of ribs) r.visible = on; dirty = true; },
     setAxes(on) { axes.visible = !!on; dirty = true; },
+    setAxesFrame(q0, B) { if (axes.setFrame(q0, B)) dirty = true; },
     // {segment: q}; null = neutral standing pose. history: earlier poses (oldest first) drawn as each sensor's
     // path trail, ending at this pose; null / empty = no trails
     pose(segQ, share = 0.7, history = null) {

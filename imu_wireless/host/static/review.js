@@ -667,6 +667,7 @@ function updateSpine() {
     return;
   }
   const i = idxAt(D.imu.t, cur), B = cs.B || [1, 0, 0, 0];
+  if (spine) spine.setAxesFrame(D.cal.q0, cs.B);
   const segAt = (n, k) => (n && D.imu.pods[n] && D.cal.q0[n] ? segment(D.imu.pods[n].q[k], D.cal.q0[n], B) : null);
   const seg = (n) => segAt(n, i);
   const segQ = Object.fromEntries(SENSOR_SEGS.map((s) => [s, seg(cs.map[s])]));

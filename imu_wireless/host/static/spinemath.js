@@ -71,3 +71,37 @@ export function spineAngles(spec, qa, cal, map) {
   };
   return { joints, kyphosis: curve(spec.kyphosis, 1), lordosis: curve(spec.lordosis, -1), absolute };
 }
+
+// Global axis letters = the sensors' own X / Y / Z axes in the still hold, each snapped to the nearest anatomical
+// direction of the body frame (X left, Y posterior, Z up), so the displayed frame stays gravity-vertical and is one
+// frame for every sensor. q0: {name: still-hold quaternion}, B: body frame. Returns {axes: [dirX, dirY, dirZ] (signed
+// unit vectors in the body frame), off_deg: [angle between each mean sensor axis and its snapped direction]}, or
+// null when there is no calibration or the sensor axes are not within 40 deg of three different anatomical axes.
+export const DEFAULT_AXES = [[1, 0, 0], [0, 0, 1], [0, -1, 0]];      // before calibration: X left, Y up, Z anterior
+export function sensorAxes(q0, B) {
+  if (!q0 || !B) return null;
+  const sum = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  let n = 0;
+  for (const q of Object.values(q0)) {
+    if (!q || !isFinite(q[0])) continue;
+    const [w, x, y, z] = qnorm(qmul(qconj(B), q));                 // sensor frame -> body frame
+    const cols = [[1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y)],
+      [2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x)],
+      [2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)]];
+    cols.forEach((c, i) => c.forEach((v, k) => { sum[i][k] += v; }));
+    n++;
+  }
+  if (!n) return null;
+  const axes = [], off = [], used = new Set();
+  for (const c of sum) {
+    const len = Math.hypot(...c); if (len < 1e-9) return null;
+    const u = c.map((v) => v / len), k = [0, 1, 2].reduce((a, b) => (Math.abs(u[b]) > Math.abs(u[a]) ? b : a));
+    if (used.has(k) || Math.abs(u[k]) < Math.cos((40 * Math.PI) / 180)) return null;
+    used.add(k);
+    axes.push([0, 1, 2].map((j) => (j === k ? Math.sign(u[k]) : 0)));
+    off.push((Math.acos(Math.min(1, Math.abs(u[k]))) * 180) / Math.PI);
+  }
+  return { axes, off_deg: off };
+}
+// anatomical name of a signed body-frame axis direction
+export const axisMeaning = (d) => (d[0] ? (d[0] > 0 ? "left" : "right") : d[1] ? (d[1] > 0 ? "posterior" : "anterior") : d[2] > 0 ? "up" : "down");

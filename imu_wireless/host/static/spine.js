@@ -450,6 +450,7 @@ function updateModel() {
   three.nodes.forEach((nd, i) => nd.node.quaternion.copy(toOs(J[i])));
   for (const r of three.ribs) r.visible = $("showRibs").checked;
   three.axes.visible = $("showAxes").checked;
+  three.axes.setFrame(cal.q0, cal.B);
   const t = three, trailsOn = $("showTrail").checked && !!qUp;
   if (trailsOn) t.trails.push(); else t.trails.clear();
   t.legend(trailsOn);
