@@ -332,28 +332,6 @@
         are not needed. Only the EMG offset (3d) is recorded here.</p>
       <div class="row"><button class="btn small" type="button" data-open-imu-settings><i class="ic ic-settings" aria-hidden="true"></i>Settings · IMU recording</button></div>
     </section>
-    <div class="formgrid imu-only">
-      <section class="card stepcard wide protocol" id="calProtocol">
-        <h2>Protocol <span class="hint">&nbsp;which steps need the same facing direction</span></h2>
-        <table class="proto">
-          <thead><tr><th>Step</th><th>Same facing direction?</th><th>Why / what to keep</th></tr></thead>
-          <tbody>
-            <tr><td>3a · Jig alignment</td><td class="no">No</td><td>Heading differences between the IMUs. <b>No IMU reset or restart</b> afterwards, or capture it again.</td></tr>
-            <tr><td>3b · Still hold</td><td class="yes">Yes</td><td>Defines neutral and "forward" for this participant.</td></tr>
-            <tr><td>3c · Forward bend</td><td class="yes">Yes</td><td>Fixes the forward / back axis in the room.</td></tr>
-            <tr><td>3d · EMG offset</td><td class="no">No</td><td>Relaxed and still, in the calibration posture.</td></tr>
-            <tr><td>4 · Every task</td><td class="yes">Yes</td><td>Start from the marked spot, facing the same way, neutral posture.</td></tr>
-          </tbody>
-        </table>
-        <ol class="proto-list">
-          <li><b>Mark the spot and direction</b> on the floor (tape footprints or a wall target) before 3b.</li>
-          <li><b>Start every recording standing still for 2–3 s</b> there: it lets the analysis correct heading drift per trial.</li>
-          <li><b>Redo 3b + 3c</b> after an IMU reset or restart, when the participant was repositioned, or every 15–20 min.</li>
-          <li>Tasks that turn or walk are fine: they <b>start</b> from the marked direction. Room angles then mean "relative to the start";
-            angles between segments stay correct throughout.</li>
-        </ol>
-      </section>
-    </div>
     <section class="calgroup imu-only" aria-label="IMU calibration">
       <div class="calgroup-head"><h2>IMU</h2><span class="hint">a · jig alignment, b · still hold, c · forward bend, with the live IMU signals</span></div>
       <div class="calcards">

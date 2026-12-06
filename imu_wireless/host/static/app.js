@@ -249,7 +249,7 @@
     $("piIdHint").textContent = `data/${dateId(w.date)}/${w.subject}/`;
     renderParticipants();
     markFlow("session", !!(j.session_info && j.participant));
-    JIG = j.jig_alignment || null;
+    JIG = j.jig_alignment || null; setJigOff();
     if (j.jig_alignment) renderJig(j.jig_alignment); else { $("jigRes").innerHTML = ""; jigPill(null); }
     if (typeof loadSpineCal === "function") loadSpineCal();         // that participant's spine calibration
     markFlow("cal-jig", !!j.jig_alignment);
@@ -1155,10 +1155,15 @@
   function zeroAll() { for (const n of names) if (live[n] && live[n].q) zero[n] = live[n].q.slice(); toast("IMU display zeroed (recorded data unchanged)"); }
   $("btnZero").onclick = zeroAll;
   $("btnUnzero").onclick = () => { for (const k of Object.keys(zero)) delete zero[k]; toast("IMU display reset"); };
-  const disp = (n, q) => (zero[n] ? qmul(qconj(zero[n]), q) : q);
+  // What the cards show (3D board, roll / pitch / yaw): the orientation in the jig-aligned frame once the participant
+  // has a jig alignment (3a), q_aligned = conj(offset) * q, so boards that are parallel are drawn parallel (the game
+  // rotation vector's heading zero differs per IMU). Display only: the recorded quaternions stay raw. "Zero" overrides it.
+  let jigOff = null, jigOffRef = "";              // {imu: offset}, set by setJigOff()
+  const disp = (n, q) => (zero[n] ? qmul(qconj(zero[n]), q) : jigOff && jigOff[n] ? qmul(qconj(jigOff[n]), q) : q);
   function renderPods() {
     const E = S.expected_hz || 100, diag = (S.conn && S.conn.pod_diag) || {};
-    $("sumImu").textContent = S.pods.length ? `${S.pods.filter((p) => p.ok).length}/${S.pods.length} OK · ${S.rate_hz.toFixed(0)} Hz` : "";
+    $("sumImu").textContent = S.pods.length ? `${S.pods.filter((p) => p.ok).length}/${S.pods.length} OK · ${S.rate_hz.toFixed(0)} Hz` +
+      (Object.keys(zero).length ? " · display zeroed" : jigOff ? ` · jig-aligned (ref ${jigOffRef})` : " · headings not aligned (no jig alignment)") : "";
     for (const p of S.pods) {
       const L = live[p.name]; if (!L) continue;
       const good = p.ok && (p.hz == null || p.hz > 0.9 * E);
@@ -1563,6 +1568,7 @@
     const w = who();
     if (await tryApi("/api/info", { ...w, kind: "jig_alignment", data: out })) {
       JIG = out;                                    // the next still hold uses this alignment
+      setJigOff();                                  // and the IMU cards show the boards in the aligned frame from now on
       toast(`Jig alignment saved (${ns.length} IMUs) · data/${dateId(w.date)}/${w.subject}/jig_alignment.json`, !out.ok);
       markFlow("cal-jig", true);
     }
@@ -1601,6 +1607,16 @@
   let JIG = null, CAL_STALE = [], calRev = null;
   window.addEventListener("hashchange", () => { if (location.hash === "#cal") loadCalSources(); });
   const alignQ = (al, n, q) => (al && al[n] ? qmul(qconj(al[n]), q) : q);
+  // Offsets for the IMU cards: the participant's jig alignment; the calibration's copy of the same alignment when it
+  // has one (a heading re-zero after an IMU restart updates that copy).
+  function setJigOff() {
+    const imus = (JIG && JIG.imus) || {}, c = CAL || {}, off = {};
+    for (const [n, r] of Object.entries(imus)) if (r && r.q_world_offset && r.q_world_offset.length === 4) off[n] = r.q_world_offset;
+    if (c.q0 && c.align && JIG && c.align_when === JIG.when) Object.assign(off, c.align);
+    const had = !!jigOff, changed = JSON.stringify(off) !== JSON.stringify(jigOff || {});
+    jigOff = Object.keys(off).length ? off : null; jigOffRef = (JIG && JIG.reference) || "";
+    if (changed || had !== !!jigOff) for (const n of names) if (live[n]) { live[n].t.length = 0; live[n].a.length = 0; live[n].acc.length = 0; live[n].gyr.length = 0; }   // angle traces: one frame only
+  }
   async function loadSpineCal() {
     const w = who();
     const j = await api("/api/spine_cal/select", { date: w.date, subject: w.subject }).catch(() => null);
@@ -1629,6 +1645,7 @@
     return out;
   }
   function renderCal() {
+    setJigOff();
     const c = CAL || {}, stale = CAL_STALE.length > 0;
     const still = !!(c.q0 && Object.keys(c.q0).length) && !stale, bend = still && !!c.B;
     const src = c.source || {}, short = (rel) => (rel || "").split("/").pop().replace(/^.*?_(\w+_trial\d+)$/, "$1");
