@@ -1183,17 +1183,34 @@
     let m = PLOT === "acc" ? 12 : 30;
     for (let i = i0; i < src.length; i++) if (src[i]) for (const v of src[i]) m = Math.max(m, Math.abs(v));
     m = PLOT === "ang" ? Math.min(180, Math.ceil(m / 30) * 30) : Math.ceil(m);
-    const step = Math.max(1, Math.floor((L.t.length - i0) / w * 1.5));
-    ["--roll", "--pitch", "--yaw"].forEach((col, j) => {
-      g.strokeStyle = css(col); g.lineWidth = 1.5 * k; g.beginPath();
-      let prev = null, pen = false;
-      for (let i = i0; i < L.t.length; i += step) {
+    // More samples than pixels (30 s = 3000 samples): draw each pixel column's lowest and highest value. The columns are
+    // fixed in time (not counted from the left edge), so a peak that is drawn once keeps its height while it scrolls;
+    // taking every n-th sample from the left edge picked other samples at every redraw and the past trace kept changing.
+    const col = WIN / w;                                      // seconds per pixel column
+    ["--roll", "--pitch", "--yaw"].forEach((cname, j) => {
+      g.strokeStyle = css(cname); g.lineWidth = 1.5 * k; g.beginPath();
+      const Y = (v) => h / 2 - v / m * (h / 2 - 2);
+      let prev = null, pen = false, b = null, lo = 0, hi = 0, loFirst = true, last = 0;
+      const flush = () => {
+        if (b == null) return;
+        const x = ((b + 0.5) * col - t0) / WIN * w;
+        const a = loFirst ? lo : hi, z = loFirst ? hi : lo;
+        if (pen) g.lineTo(x, Y(a)); else g.moveTo(x, Y(a));
+        if (z !== a) g.lineTo(x, Y(z));
+        if (last !== z) g.lineTo(x, Y(last));
+        pen = true; b = null;
+      };
+      for (let i = i0; i < L.t.length; i++) {
         const v = src[i] && src[i][j];
-        if (v == null) { pen = false; continue; }
-        const x = (L.t[i] - t0) / WIN * w, y = h / 2 - v / m * (h / 2 - 2);
-        if (pen && !(PLOT === "ang" && Math.abs(v - prev) > 180)) g.lineTo(x, y); else g.moveTo(x, y);
-        pen = true; prev = v;
+        if (v == null) { flush(); pen = false; prev = null; continue; }
+        if (PLOT === "ang" && prev != null && Math.abs(v - prev) > 180) { flush(); pen = false; }   // ±180° wrap: no line across
+        const bi = Math.floor(L.t[i] / col);
+        if (bi !== b) { flush(); b = bi; lo = hi = v; loFirst = true; }
+        else if (v < lo) { lo = v; loFirst = false; }
+        else if (v > hi) { hi = v; loFirst = true; }
+        last = v; prev = v;
       }
+      flush();
       g.stroke();
     });
     g.textAlign = "left";
