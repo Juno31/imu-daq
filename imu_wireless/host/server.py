@@ -1002,9 +1002,32 @@ class App:
             msg = (f"saved {rec.rel}: no IMU, {summ['duration_s']:.1f} s" +
                    (f", {(self.last_summary['emg_samples'] or {}).get('emg', 0)} EMG samples" if "emg_samples" in self.last_summary else ""))
         self.log("ok" if not summ["missing"] else "warn", msg)
+        self._spine_export(rec.dir)                    # spine_kinematics.csv: relative orientations + joint angles
         if summ["missing"] and rec.sd_file and self.settings["auto_fill"] and self.board_reachable():
             threading.Thread(target=self._auto_fill, args=(rec.rel,), daemon=True).start()
         return {"ok": True, "summary": self.last_summary}
+
+    def _spine_export(self, folder, wait=False, quiet=False):
+        """Write spine_kinematics.csv / .json into a trial folder (spine_export.py), off the caller's thread. Runs when
+        a recording stops, again when its gaps were filled from the SD copy or a heading re-zero changed its
+        spine_cal.json. Never raises: a failure is a line in the log."""
+        def run():
+            try:
+                import spine_export
+                r = spine_export.export(folder)
+                rel = os.path.relpath(folder, self.data_dir).replace(os.sep, "/")
+                if r.get("ok"):
+                    if not quiet:
+                        self.log("ok", f"saved {rel}/{r['file']}: {r['frames']} frames from {r['source']}"
+                                 + ("" if r["angles"] else " (sensor-to-sensor orientations only: no still hold / forward bend)"))
+                elif r.get("skipped") != "calibration recording" and not quiet:
+                    self.log("info", f"no spine_kinematics.csv for {rel}: {r.get('skipped')}")
+            except Exception as e:  # noqa: BLE001
+                self.log("warn", f"spine_kinematics.csv not written for {os.path.basename(folder)}: {e}")
+        if wait:
+            run()
+        else:
+            threading.Thread(target=run, daemon=True).start()
 
     def _auto_fill(self, rel):
         time.sleep(0.5)
@@ -1131,6 +1154,7 @@ class App:
         secs = time.time() - d["t0"]
         try:
             res = recorder.fill_from_sd(d["folder"])
+            self._spine_export(d["folder"])            # again, now with the frames from the SD copy
             self.log("ok", f"SD copy {d['file']} ({d['got'] / 1e6:.2f} MB, {secs:.1f} s, {d['got'] / 1000.0 / max(secs, 1e-3):.0f} kB/s): "
                      f"{res['from_sd']} frames filled, {res['still_missing']} still missing")
         except Exception as e:  # noqa: BLE001
@@ -1557,6 +1581,8 @@ class App:
             sc["align_when_imu"] = dict(sc.get("align_when_imu") or {}, **{n: cal["align_when_imu"][n] for n in after + during})
             recorder.write_json(p, sc)
             fixed.append(os.path.relpath(root, self.data_dir).replace(os.sep, "/"))
+            if not live:                               # the trial recording now gets its file when it stops
+                self._spine_export(root, quiet=True)
         return sorted(fixed)
 
     @staticmethod
@@ -1737,7 +1763,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._video(q.get("rel", ""), q.get("f", ""))
             if path == "/api/review":
                 import review_data
-                return self._json(review_data.load(APP._folder(q.get("rel")), APP.data_dir))
+                import spine_export
+                folder = APP._folder(q.get("rel"))
+                if not os.path.isfile(os.path.join(folder, spine_export.CSV_NAME)) and not (APP.rec and not APP.rec.closed and APP.rec.dir == folder):
+                    APP._spine_export(folder, quiet=True)      # a recording from before this file existed
+                return self._json(review_data.load(folder, APP.data_dir))
             if path == "/api/recording":
                 return self._json(recorder.load_recording(APP._folder(q.get("rel"))))
             if path == "/api/stream":

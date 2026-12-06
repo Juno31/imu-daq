@@ -15,6 +15,9 @@
   sd_TRIALnnn.CSV the Teensy's SD copy, when fetched; imu_filled.csv = imu.csv with its gaps filled from it
   session_record.json (session + participant; older folders: session_info.json, participant.json),
   jig_alignment.json, spine_cal.json                                         copied in at the start
+  spine_kinematics.csv / .json  written when the recording stops (host/spine_export.py): per frame the sensor-to-sensor
+                  orientations of adjacent IMUs, the joint rotations / angles and kyphosis / lordosis of the Review
+                  page; the .json names every column (unit, sign, frame). Rewritten when the gaps are filled
   video/          with GoPros on (host/gopro.py): video.json (cameras, shutter times on the PC clock, files copied or
                   still on the SD card), <name>_camN[_chNN].mp4, sync_tap.json / sync.json (video <-> IMU offset);
                   the shutter steps are also gopro_* rows in events.csv with the board time t_us
