@@ -258,6 +258,8 @@ export async function createSpine(host) {
   }
   new ResizeObserver(resize).observe(host); resize(); setView(view);
   controls.addEventListener("change", () => { dirty = true; });
+  // the browser's graphics process restarted: three.js rebuilds its state, the scene has to be drawn again
+  renderer.domElement.addEventListener("webglcontextrestored", () => { dirty = true; });
 
   (function loop() {                         // render only when something changed
     controls.update();

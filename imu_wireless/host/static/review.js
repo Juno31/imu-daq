@@ -587,6 +587,11 @@ function showChapter(x, i) {
   x.idx = i; x.err = "";
   const f = x.cam.files[i];
   x.h264 = !!f.h264;                               // the H.264 copy when there is one (video/h264/)
+  if (!f.h264 && f.codec === "hevc") {             // never hand the browser a HEVC file: wait for the H.264 copy
+    x.err = "codec"; x.vid.removeAttribute("src"); x.vid.load();
+    makeH264(x);
+    return;
+  }
   x.vid.src = f.h264 || f.url;
   x.vid.onloadedmetadata = () => {
     x.dur[i] = x.vid.duration;
@@ -606,14 +611,14 @@ function noCodec(x, why) {                         // e.g. HEVC (H.265) in a bro
   }
   makeH264(x);
 }
-// The browser cannot decode the camera's file (HEVC): the server makes H.264 copies of the camera's chapters
+// The camera's file is HEVC (or the browser cannot decode it): the server makes H.264 copies of the camera's chapters
 // (video/h264/, ffmpeg), the tile shows the progress and plays the copies when they are ready.
 async function makeH264(x) {
   if (x.conv) return;
   x.conv = true;
   const rel = D.meta.rel, names = x.cam.files.map((f) => f.file);
   const gone = () => !D || D.meta.rel !== rel || !VCS.includes(x);      // another recording was opened meanwhile
-  x.msg.textContent = "This browser cannot decode the camera's HEVC video. Making an H.264 copy for the player…";
+  x.msg.textContent = "The camera's video is HEVC. Making an H.264 copy for the player…";
   try {
     for (;;) {
       const r = await (await fetch("/api/video/h264", { method: "POST", headers: { "Content-Type": "application/json" },
@@ -632,8 +637,8 @@ async function makeH264(x) {
       }
       const pct = Math.round(st.reduce((a, s) => a + (s.state === "done" ? 100 : s.pct || 0), 0) / st.length);
       x.msg.textContent = st.some((s) => s.state === "installing")
-        ? "This browser cannot decode the camera's HEVC video. Installing the converter (ffmpeg), once…"
-        : `This browser cannot decode the camera's HEVC video. Making an H.264 copy for the player… ${pct} %`;
+        ? "The camera's video is HEVC. Installing the converter (ffmpeg), once…"
+        : `The camera's video is HEVC. Making an H.264 copy for the player… ${pct} %`;
       await new Promise((ok) => setTimeout(ok, 700));
     }
   } catch (e) {
