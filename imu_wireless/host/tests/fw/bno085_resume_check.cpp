@@ -1,4 +1,4 @@
-// Firmware 2.4, bno085.cpp on the PC (g++) against a simulated I2C bus: one PCA9546A and one BNO085 on channel 0.
+// Firmware 2.4 / 2.6, bno085.cpp on the PC (g++) against a simulated I2C bus: one PCA9546A and one BNO085 on channel 0.
 // Run by host/tests/test_fw_bno085_resume.py. What is checked: an IMU lost while running is reset only when it has to
 // be, and the firmware reports truthfully whether its heading survived.
 //
@@ -155,19 +155,27 @@ int main() {
     for (int i = 0; i < 40000; i++) { fakeNowUs += 100; if (sim.hostResets == hr) sim.enabled = false; w.imu.step(micros()); }
     check(sim.hostResets == hr + 1 && w.imu.ok() && has("ok:kept=0,reset=host "), "S7 silent and deaf to Set Feature: reset by the board, as before"); }
 
-  { World w; w.epoch0(); int hr = sim.hostResets;                                  // S8 hung, no RST wire
-    sim.hung = true; run(w.imu, 6000000);
-    check(has("lost:i2c ") && has("noimu ") && !w.imu.ok(), "S8 hung IMU: lost, then 'noimu'");
+  { World w; int e = w.epoch0(); int hr = sim.hostResets;                          // S8 no answer for 10 s (mux fine), no RST wire
+    sim.hung = true; run(w.imu, 10000000);
+    check(has("lost:i2c ") && has("noimu ") && !w.imu.ok() && w.imu.holding(), "S8 IMU silent on the bus for 10 s: lost, 'noimu', still not reset");
+    sim.hung = false; run(w.imu, 1000000);
+    check(w.imu.ok() && sim.hostResets == hr && sim.epoch == e && has("ok:kept=1,reset=none "), "S8 answers again after 10 s: no reset, heading kept (2.6)"); }
+
+  { World w; w.epoch0(); int hr = sim.hostResets;                                  // S8b no answer for longer than holdUs
+    sim.hung = true; run(w.imu, 35000000);
+    check(!w.imu.ok() && !w.imu.holding(), "S8b silent on the bus for 35 s: given up looking without a reset");
     sim.hung = false; run(w.imu, 3000000);
-    check(w.imu.ok() && sim.hostResets == hr + 1 && has("ok:kept=0,reset=host "), "S8 answers again after more than 3 tries: reset by the board"); }
+    check(w.imu.ok() && sim.hostResets == hr + 1 && has("ok:kept=0,reset=host "), "S8b answers again after that: reset by the board"); }
 
   { World w(true); int e = w.epoch0();                                             // S9 RST wired: a glitch must not pulse it
     busDown = true; run(w.imu, 30000); busDown = false; run(w.imu, 500000);
     check(rstPulses == 0 && sim.epoch == e && has("ok:kept=1,reset=none "), "S9 RST wired, 30 ms glitch: no RST pulse, heading kept"); }
 
-  { World w(true); int e = w.epoch0();                                             // S10 RST wired, hung: the pulse frees it
-    sim.hung = true; run(w.imu, 8000000);
-    check(rstPulses >= 1 && w.imu.ok() && sim.epoch > e && has("ok:kept=0,reset=host "), "S10 RST wired, hung IMU: pulsed after the tries without a reset, runs again"); }
+  { World w(true); int e = w.epoch0();                                             // S10 RST wired, hung: pulsed only after holdUs
+    sim.hung = true; run(w.imu, 25000000);
+    check(rstPulses == 0 && sim.epoch == e, "S10 RST wired, no answer for 25 s: no RST pulse yet (2.6)");
+    run(w.imu, 10000000);
+    check(rstPulses >= 1 && w.imu.ok() && sim.epoch > e && has("ok:kept=0,reset=host "), "S10 after 30 s: pulsed, runs again"); }
 
   { World w; int e = w.epoch0(); int hr = sim.hostResets;                          // S11 firmware 2.3 behaviour
     Bno085::resumeFirst = false;
@@ -187,6 +195,42 @@ int main() {
     for (int k = 0; k < 20; k++) { busDown = true; run(w.imu, 15000); busDown = false; run(w.imu, 40000); }
     run(w.imu, 1500000);
     check(w.imu.ok() && sim.epoch == e, "S14 20 glitches of 15 ms, 40 ms apart: never reset"); }
+
+  { World w; int e = w.epoch0(); int hr = sim.hostResets;                          // S15 the contact comes and goes after Set Feature
+    sim.enabled = false; run(w.imu, 450000);                                       // silent -> Set Feature sent again
+    for (int k = 0; k < 10; k++) { busDown = true; run(w.imu, 60000); busDown = false; run(w.imu, 20000); }
+    run(w.imu, 1500000);
+    check(w.imu.ok() && sim.hostResets == hr && sim.epoch == e, "S15 I2C errors while it is being set up again: still no reset"); }
+
+  { World w; int e = w.epoch0(); int hr = sim.hostResets;                          // S16 the Teensy restarts, the IMU ran on
+    Bno085 again("T1", &w.bus, 0); w.bus.mux.begin();
+    again.begin(micros(), 1000); run(again, 1000000);
+    check(again.ok() && sim.hostResets == hr && sim.epoch == e, "S16 Teensy restart, IMU still running: taken over without a reset");
+    check(again.bootKept && again.headingKept && has("ok:kept=1,reset=none "), "S16 reported as kept (boot)");
+    check(again.q[1] == e / 16384.0f, "S16 same heading (same epoch)"); }
+
+  { World w; int e = w.epoch0(); int hr = sim.hostResets;                          // S17 Teensy and IMU both restarted
+    sim.powerDip();
+    Bno085 again("T1", &w.bus, 0); w.bus.mux.begin();
+    again.begin(micros(), 1000); run(again, 1500000);
+    check(again.ok() && sim.hostResets == hr + 1 && sim.epoch == e + 2 && !again.bootKept && !again.cameBack, "S17 Teensy restart, IMU restarted too: started the usual way, plain 'ok'"); }
+
+  { World w; w.epoch0(); int hr = sim.hostResets;                                  // S18 Teensy restart, IMU answers but is silent
+    sim.enabled = false; sim.q.clear();
+    Bno085 again("T1", &w.bus, 0); w.bus.mux.begin();
+    again.begin(micros(), 1000); run(again, 1500000);
+    check(again.ok() && sim.hostResets == hr + 1 && !again.bootKept, "S18 Teensy restart, IMU silent: reset and set up as before"); }
+
+  { World w; int e = w.epoch0(); int hr = sim.hostResets;                          // S19 after a bus power cycle: no look, straight reset
+    Bno085 again("T1", &w.bus, 0); w.bus.mux.begin();
+    again.begin(micros(), 1000, false); run(again, 1000000);
+    check(again.ok() && sim.hostResets == hr + 1 && sim.epoch == e + 1 && !again.bootKept, "S19 begin(look=false): reset as before"); }
+
+  { World w; int e = w.epoch0(); int hr = sim.hostResets;                          // S20 mux unreachable for 60 s
+    busDown = true; run(w.imu, 60000000);
+    check(w.imu.holding(), "S20 bus gone for 60 s: the IMU is still waiting un-reset");
+    busDown = false; run(w.imu, 1000000);
+    check(w.imu.ok() && sim.hostResets == hr && sim.epoch == e && has("ok:kept=1,reset=none "), "S20 bus back: heading kept"); }
 
   printf(fails ? "%d FAILED\n" : "all passed\n", fails);
   return fails ? 1 : 0;

@@ -23,6 +23,18 @@
 // rvAcc, mag, magAcc); the game rotation vector stays the quaternion of the frames. This is for comparing the two
 // indoors: steel and electronics bend the field, and then the rotation vector's heading is wrong by a different
 // amount at every sensor.
+// RESET ONLY AS THE LAST STEP (firmware 2.6). Nothing here resets an IMU whose heading may still be good until the
+// gentler steps have had time:
+//   - it does not answer at its address (its mux does): it is looked for every 0.2 s for holdUs (30 s) before the reset.
+//     An open SDA / SCL contact looks exactly like this and the chip keeps running behind it; a chip that lost its
+//     supply instead announces its restart itself when it is back, so waiting costs nothing in that case either.
+//   - its mux does not answer: the bus is the problem, the IMU is never reset for that, however long it lasts.
+//   - it answers but sends no reports: Set Feature is sent up to 3 times (0.3 s apart) before the reset.
+//   - I2C errors while it is being looked for: looked for again (until holdUs after the loss), no reset.
+// AT POWER-UP OF THE TEENSY (begin) every IMU is first looked for the same way: a BNO085 that kept its supply while
+// the Teensy restarted (watchdog, "#T", upload, a dip that only the Teensy felt) is still sending its reports and is
+// taken over as it is - same heading ("kept=1 ... boot=1"). One that shows its reset message or sends nothing within
+// 0.3 s is reset and set up as before.
 // Reading follows the SHTP rules: a 4-byte header read gives the packet length, then (after a short pause, because
 // a BNO08x answers a read that comes right after another with zeros) the packet is read with its own header again.
 #pragma once
@@ -77,6 +89,10 @@ public:
   uint32_t downMs = 0;                  // how long it was not running
   uint32_t lostI2c = 0, lostSilent = 0, lostSelf = 0, keptCount = 0;
   static bool resumeFirst;              // look for a lost IMU without resetting it first (2.4; 0 = always reset, as 2.3)
+  static uint32_t holdUs;               // an IMU that does not answer (its mux does) is reset only after this long (2.6)
+  bool bootKept = false;                // the "ok" now reported: taken over still running after a Teensy restart
+  // its heading may still be the old one: lost (or just powered up) and not reset since. Bus-level resets wait for it.
+  bool holding() const { return (resume || resuming) && rstNow == RST_NONE; }
   // start-up diagnostics of the last attempt (printed by 's')
   const char* failedIn = "-";           // BOOT (no start-up messages) / WAIT (no report after Set Feature) / ...
   uint16_t bootPkts = 0;                // packets read while booting
@@ -93,12 +109,13 @@ public:
   static uint32_t magUs;                // rotation vector + magnetic field report interval, us; 0 = off ("#V")
   static void (*onState)(Bno085&);      // called when reason changes (the .ino prints "@pod ...")
 
-  void begin(uint32_t now, uint32_t firstDelayUs);
+  // look = first see whether it is still running from before (Teensy restart); false after its bus was power-cycled
+  void begin(uint32_t now, uint32_t firstDelayUs, bool look = true);
   // start again from the beginning. keepResume: an IMU waiting to be looked for without a reset stays that way
   // (bus recovery / mux reset: the bus was the problem, the IMU may never have stopped)
   void restart(uint32_t now, bool keepResume = false) {
-    if (keepResume && resuming && !cfgSent) resume = true;     // interrupted while looking: look again
-    if (!keepResume) resume = false;
+    if (keepResume && resuming) resume = true;                 // interrupted while looking: look again
+    if (!keepResume) { resume = false; adopt = false; }
     resuming = false;
     if (!resume) setReason("starting", false);
     phase = RETRY; pending = 0; nextUs = now;
@@ -106,7 +123,7 @@ public:
   // hard reset through the RST wire (falls back to the soft reset when there is none); then started as usual
   void restartHard(uint32_t now) { restart(now); pulseFirst = rstPin >= 0; }
   // stop using this IMU (its bus is being power-cycled); start it again with begin() / restart()
-  void halt(const char* why) { resume = false; resuming = false; setReason(why, false); phase = RETRY; pending = 0; nextUs = micros() + 3600000000UL; }
+  void halt(const char* why) { resume = false; resuming = false; adopt = false; setReason(why, false); phase = RETRY; pending = 0; nextUs = micros() + 3600000000UL; }
   bool hasRst() const { return rstPin >= 0; }
   void rstLevel(bool high) { if (rstPin >= 0) digitalWrite(rstPin, high ? HIGH : LOW); }
   void reconfigure() { cfgStep = 0; cfgPending = phase == RUN; }   // send the Set Feature commands again (extras / magnetometer changed)
@@ -130,7 +147,9 @@ private:
   bool resume = false;                  // lost while running: the next START looks for it without a reset
   bool resuming = false;                // ... and that attempt is under way (until it runs, or is reset after all)
   bool cfgSent = false;                 // Set Feature was sent since it was lost: the heading is no longer proven kept
-  uint8_t resumeTries = 0;              // tries without a reset since it was lost (RESUME_TRIES, then reset as before)
+  bool absent = false;                  // looked for without a reset and it did not answer (its mux did), since absentSinceUs
+  uint32_t absentSinceUs = 0;
+  bool adopt = false;                   // the look at power-up: is it still running from before the Teensy restarted?
   uint8_t rstNow = RST_NONE;            // resets since it was lost (becomes resetBy when it runs again)
   bool down = false;                    // it ran and was lost (downSinceUs)
   uint32_t downSinceUs = 0;
