@@ -354,7 +354,8 @@ def _emg(folder, subject_dir=None):
         r = ((ref or {}).get("sensors") or {}).get(nm) or {}
         ref_mv, ref_kind = r.get("mvc_mV"), "MVC"
         if not ref_mv and r.get("rvc"):
-            key = sorted(r["rvc"])[0]
+            # several RVC tests (erector spinae + multifidus, obliques): the one this sensor was most active in
+            key = max(sorted(r["rvc"]), key=lambda k: r["rvc"][k].get("mean_mV") or 0)
             ref_mv, ref_kind = r["rvc"][key].get("mean_mV"), f"RVC {key}"
         chans.append({"name": nm, "muscle": "", "side": "", "min": _round(xb[:, :, j].min(axis=1), 4),
                       "max": _round(xb[:, :, j].max(axis=1), 4), "rms": _round(rms[:, j], 5),
