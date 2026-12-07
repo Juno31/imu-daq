@@ -218,7 +218,7 @@ void sendExtras(uint32_t fr, uint8_t accBits, uint8_t gyrBits) {
 }
 
 void sendMag(uint32_t fr, uint8_t rvBits, uint8_t magBits) {
-  uint8_t b[7 + NIMU * 15]; int n = 0;
+  uint8_t b[7 + NIMU * 17]; int n = 0;                  // per IMU: 8 quaternion + 2 estimate + 6 field + 1 status
   memcpy(b, &fr, 4); n = 4;
   b[n++] = NIMU; b[n++] = rvBits; b[n++] = magBits;
   for (int i = 0; i < NIMU; i++) {

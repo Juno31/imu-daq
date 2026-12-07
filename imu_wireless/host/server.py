@@ -123,11 +123,6 @@ class App:
         self.settings = {"auto_fill": s.get("auto_fill", True), "last_kind": s.get("last_kind"),
                          "last_addr": s.get("last_addr"), "auto_connect": s.get("auto_connect", True),
                          "record_extras": s.get("record_extras", True), "auto_rezero": s.get("auto_rezero", True),
-                         # Settings > IMU recording > Magnetometer comparison: 0 = off, else the rate (10 / 50 / 100 Hz)
-                         # at which the rotation vector (with magnetometer) and the magnetic field are streamed and
-                         # recorded NEXT TO the game rotation vector (2026-12-07, user: "try recording orientation with
-                         # the magnetometer"). The orientation used everywhere stays the game rotation vector.
-                         "mag_hz": s.get("mag_hz", 0) if s.get("mag_hz", 0) in MAG_RATES else 0,
                          # Settings > IMU recording > Record IMU. Off: trials record EMG / video only; the board is
                          # not connected, checked, calibrated or recorded (2026-12-06, user: "occasions when IMU
                          # recording is unnecessary", the same kind of switch as Record EMG)
@@ -137,7 +132,12 @@ class App:
                          "beep": bool(s.get("beep", True)),
                          # IMUs the operator left out of this setup (Connection check): not shown as a fault, not in
                          # the live views, not recorded, not part of the calibration checks. Board names (T1, ...).
-                         "excluded_imus": sorted({str(n) for n in (s.get("excluded_imus") or [])})}
+                         "excluded_imus": sorted({str(n) for n in (s.get("excluded_imus") or [])}),
+                         # Settings > IMU recording > Magnetometer comparison: 0 = off, else the rate (10 / 50 / 100 Hz)
+                         # at which the rotation vector (with magnetometer) and the magnetic field are streamed and
+                         # recorded NEXT TO the game rotation vector (2026-12-07, user: "try recording orientation with
+                         # the magnetometer"). The orientation used everywhere stays the game rotation vector.
+                         "mag_hz": s.get("mag_hz", 0) if s.get("mag_hz", 0) in MAG_RATES else 0}
         # after an IMU restart, re-zero its heading by itself once the participant stands still in the still-hold
         # posture (live stream, _auto_rezero_loop); state for the GUI
         self.rezero_live = {"state": "off"}
@@ -1611,7 +1611,8 @@ class App:
                 "last_summary": self.last_summary, "data_dir": self.data_dir, "settings": self.settings,
                 "spine_cal_rev": self.spine_cal_rev, "spine_cal_stale": self.cal_stale(), "spine_cal_who": self.cal_who,
                 "rezero": self.rezero_live,
-                "extras": self.extras_on,
+                "extras": self.extras_on, "gopro": self.gopro.snapshot(), "emg": self.emg.snapshot(),
+                "mvc": self.mvc.snapshot(),
                 # magnetometer comparison: supported (firmware 2.5 reports mag_us), the board's rate now, per IMU the
                 # newest statuses / field strength / heading difference to the game rotation vector, rotation vector rates
                 "mag": {"supported": self.mag_us is not None, "hz": round(1e6 / self.mag_us, 1) if self.mag_us else 0,
@@ -1619,8 +1620,6 @@ class App:
                         "imus": (self.last_m["imus"] if self.mag_us and self.last_m and time.time() - self.last_m["t"] < 2 else None),
                         "rv_hz": (dict(p.split(":") for p in self.stat.get("mhz", "").split(",") if ":" in p)
                                   if self.mag_us else None)},
-                "gopro": self.gopro.snapshot(), "emg": self.emg.snapshot(),
-                "mvc": self.mvc.snapshot(),
                 "accel": ({"acc": self.last_x["acc"], "gyr": self.last_x["gyr"]}
                           if self.extras_on and self.last_x and time.time() - self.last_x["t"] < 1 else None),
                 "conn": {"pod_diag": self.pod_diag, "scan_t": self.scan_t, "now": time.time(),
@@ -2366,10 +2365,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/sensors/exclude":         # Connection check: leave a sensor out / take it in again
                 return self._json(APP.set_excluded(b))
             if path == "/api/settings":
-                if "record_imu" in b:                  # Settings drawer: Record IMU (off: EMG / video only)
-                    APP.set_record_imu(b["record_imu"])
                 if "mag_hz" in b:                      # Settings drawer: Magnetometer comparison (off / 10 / 50 / 100 Hz)
                     APP.set_mag_hz(b["mag_hz"])
+                if "record_imu" in b:                  # Settings drawer: Record IMU (off: EMG / video only)
+                    APP.set_record_imu(b["record_imu"])
                 for k in ("auto_fill", "auto_connect", "record_extras", "auto_rezero", "beep"):
                     if k in b:
                         APP.settings[k] = bool(b[k])

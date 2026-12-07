@@ -448,12 +448,6 @@
   $("optAuto").onchange = () => tryApi("/api/settings", { auto_connect: $("optAuto").checked });
   $("optExtras").onchange = () => tryApi("/api/settings", { record_extras: $("optExtras").checked });
   $("optRezero").onchange = () => tryApi("/api/settings", { auto_rezero: $("optRezero").checked });
-  // Magnetometer comparison: rotation vector (with magnetometer) + magnetic field next to the game rotation vector
-  $("optMag").onchange = async () => {
-    const hz = +$("optMag").value;
-    const j = await tryApi("/api/settings", { mag_hz: hz });
-    if (j) toast(hz ? `Magnetometer comparison on (${hz} Hz): trials also get mag.csv` : "Magnetometer comparison off");
-  };
 
   // ---------------- start / stop beep ----------------
   // The server asks for a tone when a recording starts and when Stop arrives (stream message "b", server.py _beep);
@@ -502,6 +496,12 @@
     if (navigator.locks) await navigator.locks.request("imuwl-beep", run); else run();
   }
   $("optBeep").onchange = () => tryApi("/api/settings", { beep: $("optBeep").checked });
+  // Magnetometer comparison: rotation vector (with magnetometer) + magnetic field next to the game rotation vector
+  $("optMag").onchange = async () => {
+    const hz = +$("optMag").value;
+    const j = await tryApi("/api/settings", { mag_hz: hz });
+    if (j) toast(hz ? `Magnetometer comparison on (${hz} Hz): trials also get mag.csv` : "Magnetometer comparison off");
+  };
   $("btnBeepTest").onclick = () => { audioOn(); if (!playTone("start")) { setTimeout(() => { playTone("start"); playTone("stop", 0.6); }, 150); } else playTone("stop", 0.6); };
   // ---------------- hardware reset (firmware 2.1: #L #M #P #T, bridge 'Z') ----------------
   async function hwReset(what, target, label) {
