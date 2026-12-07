@@ -1917,7 +1917,8 @@
   }
   const rzList = (r) => Object.entries(r.imus).filter(([, v]) => v.role === "re-zeroed")
     .map(([n, v]) => `${n} ${v.heading_deg >= 0 ? "+" : "−"}${Math.abs(v.heading_deg).toFixed(1)}°`).join(", ");
-  let hbKey = "", hbClosed = null;                  // what the bar is about; the one the user closed
+  const HB = HeadingBar.create();                   // what the x closed (headingbar.js): one click closes the bar
+  let hbCond = null;                                // what the bar shows now: {group, imus, waiting} or null
   const HB_DONE_S = 8;                              // how long "Heading restored" stays
   const nf = (v, d) => (typeof v === "number" ? v.toFixed(d) : "?");
   function renderHeading() {
@@ -1957,11 +1958,12 @@
       text = rzList(last) + (last.ok ? "." : `, from a posture ${nf(last.tilt_mismatch_deg, 0)}° away from the still hold (${last.tilt_mismatch_imu || ""}).`);
     }
     const set = (id, t) => { const e = $(id); if (e.textContent !== t) e.textContent = t; };
-    // Closed with its x: stays away for this condition (same IMUs, same kind); another restart brings it back. While
-    // the 3 s stand runs and when the heading was just restored it shows anyway, so a Start press is never blind.
-    hbKey = cls ? (title === "Heading restored" ? "" : `${cls === "ok" ? "" : title}`) : "";
-    if (!hbKey) hbClosed = null;
-    const closed = !!hbKey && hbClosed === hbKey && rz.state !== "waiting";
+    // Closed with its x (one click, rules in headingbar.js): stays away for these IMUs and the ones that restart with
+    // them; a later restart brings it back. Closed before the 3 s stand, it still shows while the stand runs.
+    hbCond = !cls ? null : title === "Heading restored" ? { group: "done:" + last.when, imus: [], waiting: false }
+      : st.length ? { group: "restart", imus: st, waiting: rz.state === "waiting" }
+        : { group: "jig:" + jl.stage, imus: jl.imus, waiting: false };
+    const closed = !HB.visible(hbCond, Date.now() / 1000);
     el.className = "hbar " + (cls && !closed ? cls : "hidden") + (prog && why === "hold" ? " hold" : "");
     if (!cls || closed) return;
     set("hbTitle", title); set("hbText", text); set("hbKeep", keep);
@@ -1999,11 +2001,11 @@
     const m = $("recRezeroMsg");
     if (m.textContent !== txt) { m.textContent = txt; m.title = txt; }
     m.classList.toggle("warn", st.length > 0 || CAL_JIGLOST.length > 0);
-    m.classList.toggle("link", !!hbClosed && (st.length > 0 || CAL_JIGLOST.length > 0));
+    m.classList.toggle("link", HB.isClosed() && (st.length > 0 || CAL_JIGLOST.length > 0));
   }
   $("hbNow").onclick = rezeroNow;
-  $("hbClose").onclick = () => { hbClosed = hbKey || "done"; $("headingBar").classList.add("hidden"); renderRecRezero(); };
-  $("recRezeroMsg").onclick = () => { if (hbClosed) { hbClosed = null; renderHeading(); renderRecRezero(); } };
+  $("hbClose").onclick = () => { HB.close(hbCond, Date.now() / 1000); renderHeading(); renderRecRezero(); };
+  $("recRezeroMsg").onclick = () => { if (HB.isClosed()) { HB.reopen(); renderHeading(); renderRecRezero(); } };
   function showRezero(r) {
     const out = $("rezeroRes"), lvl = (v) => (v < 3 ? "good" : "warn"), lvlT = (v) => (v < 15 ? "good" : "warn");
     const rows = Object.entries(r.imus).map(([n, v]) => `<tr><td><b>${esc(n)}</b></td>` +
