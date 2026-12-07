@@ -5,7 +5,8 @@ Synthetic, yaw-scrambled restarts. Criteria set before the code:
      gives back the pre-restart aligned orientation within 0.01 deg, for any later posture.
   Z2 jig offsets with a 2 deg tilt error: still within 0.01 deg.
   Z3 posture differs from the still hold by a 5 deg twist at the restarted sensor: heading off by 5 deg (degree for
-     degree, the documented caveat); by a 5 deg forward tilt: heading still right, tilt mismatch ~5 deg and ok=False.
+     degree, the documented caveat); by a 20 deg forward tilt (gate 15 deg since 2026-12-07, was 3): heading still
+     right, tilt mismatch ~20 deg and ok=False.
   Z4 0.5 deg noise on every IMU: heading error < 1.5 deg.
   Z5 refused when none of the restarted IMUs is in the stand, or when the calibration has no jig alignment.
   Z6 server: re-zero from a saved recording clears the restart flag only for the re-zeroed IMU, and rewrites the
@@ -112,11 +113,11 @@ class TestRezeroMaths(unittest.TestCase):
         res, err = self.run_case({"T7": 50.0}, extra={"T7": ax("z", 5)})
         self.assertAlmostEqual(err, 5.0, delta=0.1)
         print(f"Z3 5 deg twist at T7: error {err:.2f} deg (expected 5), tilt mismatch {res['tilt_mismatch_deg']} deg")
-        res, err = self.run_case({"T7": 50.0}, extra={"T7": ax("x", 5)})
+        res, err = self.run_case({"T7": 50.0}, extra={"T7": ax("x", 20)})
         self.assertLess(err, 0.5)
-        self.assertAlmostEqual(res["tilt_mismatch_deg"], 5.0, delta=0.1)
+        self.assertAlmostEqual(res["tilt_mismatch_deg"], 20.0, delta=0.1)
         self.assertFalse(res["ok"])
-        print(f"Z3 5 deg forward tilt at T7: error {err:.2f} deg, tilt mismatch {res['tilt_mismatch_deg']} deg, ok={res['ok']}")
+        print(f"Z3 20 deg forward tilt at T7: error {err:.2f} deg, tilt mismatch {res['tilt_mismatch_deg']} deg, ok={res['ok']}")
 
     def test_z4_noise(self):
         errs = [self.run_case({"T1": 120.0}, noise=0.5)[1] for _ in range(20)]
@@ -189,10 +190,10 @@ class TestRezeroAll(unittest.TestCase):
         print(f"R3 5 deg twist at T7: T1-T7 {rel[('T1', 'T7')]:.2f}, T7-T12 {rel[('T7', 'T12')]:.2f}, T12-L3 {rel[('T12', 'L3')]:.2e} deg; tilt reported {res['tilt_mismatch_deg']}")
 
     def test_r4_tilt(self):
-        res, _, _ = self.solve({"L3": ax("x", 5)})
-        self.assertAlmostEqual(res["tilt_mismatch_deg"], 5.0, delta=0.05)
+        res, _, _ = self.solve({"L3": ax("x", 20)})
+        self.assertAlmostEqual(res["tilt_mismatch_deg"], 20.0, delta=0.05)
         self.assertFalse(res["ok"])
-        print(f"R4 5 deg tilt at L3: reported {res['tilt_mismatch_deg']} deg, ok {res['ok']}")
+        print(f"R4 20 deg tilt at L3: reported {res['tilt_mismatch_deg']} deg, ok {res['ok']}")
 
 
 def write_trial(folder, rows_q, t_start):
@@ -264,7 +265,7 @@ class TestAutoRezero(unittest.TestCase):
       A1 restarted IMU, participant still in the still-hold posture (facing another way) -> applied in one check,
          error < 0.01 deg, restart flag cleared
       A2 participant moving (a 6 deg sway) -> not applied ("moving")
-      A3 still, but 5 deg forward tilt at the restarted sensor -> not applied ("posture differs")
+      A3 still, but 20 deg forward tilt at the restarted sensor -> not applied (why "posture", names the IMU)
       A4 recording running -> paused; setting off -> off; every IMU restarted -> done, mode all (R5)
       A5 inside the 2 s after the restart -> not applied
     """
@@ -328,9 +329,9 @@ class TestAutoRezero(unittest.TestCase):
         print("A2", st["msg"])
 
     def test_a3_posture(self):
-        self.feed(lambda i: self.S.true(95, {"T12": ax("x", 5)}), {"T12": 120.0})
+        self.feed(lambda i: self.S.true(95, {"T12": ax("x", 20)}), {"T12": 120.0})
         st = self.app._auto_rezero_step()
-        self.assertEqual(st["state"], "waiting"); self.assertIn("posture differs", st["msg"])
+        self.assertEqual(st["state"], "waiting"); self.assertEqual(st["why"], "posture"); self.assertIn("T12 is tilted 20", st["msg"])
         print("A3", st["msg"])
 
     def test_a4_gates(self):
@@ -363,7 +364,7 @@ class TestRezeroNow(TestAutoRezero):
          old offset and gets align_after_restart {pc_s = restart time, align = new}; a trial started after the restart
          gets the new offset in align; a trial that ended before the restart is untouched
       M2 moving -> error "moving", calibration unchanged
-      M3 5 deg posture difference -> applied with ok False (warning), unlike the automatic check
+      M3 20 deg posture difference -> applied with ok False (warning), unlike the automatic check
       M4 no IMU restarted -> error; Review maps pc_s onto its IMU time axis within one frame (10 ms)
     """
 
@@ -425,7 +426,7 @@ class TestRezeroNow(TestAutoRezero):
         print("M2 moving -> refused")
 
     def test_m3_posture_warn(self):
-        self.feed(lambda i: self.S.true(95, {"T12": ax("x", 5)}), {"T12": 120.0})
+        self.feed(lambda i: self.S.true(95, {"T12": ax("x", 20)}), {"T12": 120.0})
         st = self.app._auto_rezero_step(manual=True)
         self.assertEqual(st["state"], "done")
         self.assertFalse(st["last"]["ok"])
@@ -436,3 +437,158 @@ class TestRezeroNow(TestAutoRezero):
         with self.assertRaisesRegex(RuntimeError, "no IMU restarted"):
             self.app._auto_rezero_step(manual=True)
         print("M4 nothing restarted -> refused")
+
+
+class TestHeadingCheck(TestAutoRezero):
+    """One path after an IMU restart (2026-12-07): stand still, the heading is restored by itself. Criteria set
+    before the code:
+      H1 gate: a stand tilted 10 deg about two axes (flexion, then side bend) at the restarted IMU and 9.6 deg at a
+         reference IMU (S015's real stand) -> applied automatically, heading error < 0.5 deg. Maths: tilt alone costs
+         0 deg about one axis; about two axes < 0.5 deg at 10 deg, < 1.1 deg at 15 deg, any heading error.
+      H2 a 20 deg tilt (sitting, bending) -> not applied; the state names the IMU and the angle (why "posture")
+      H3 progress: still for 1.5 s after moving -> waiting, why "hold", still_s 1.0 .. 2.0 of need_s 3; moving -> 0
+      H4 a restarted IMU with a 175 deg heading error and a jig offset tilted 2 deg, same posture: tilt mismatch
+         reported < 0.1 deg (it read 4 deg before, from the heading error alone)
+      H5 a new still hold while T12 is flagged: T12's heading is re-zeroed from that recording first (error
+         < 0.01 deg), an IMU re-zeroed earlier keeps its offset, nothing is left flagged, jig_lost is empty
+      H6 an IMU that restarted between the jig alignment and the first still hold: listed as jig_lost (stage
+         "before_still" before the still hold, "in_cal" after), never as re-zeroable, and no stand clears it
+      H7 a tone (kind "rezero") is asked of the GUI when the automatic check restored a heading
+    """
+
+    def test_h1_gate(self):
+        for t in (3, 5, 10, 15, 20):
+            for psi in (5, 60, 120, 179):
+                q = sc.qmul(sc.zq(np.radians(psi)), sc.qmul(ax("x", t / np.sqrt(2)), ax("y", t / np.sqrt(2))))
+                e = abs(sc.wrap_deg(np.degrees(sc.yaw_tilt(q)[0]) - psi))
+                self.assertLess(e, {3: 0.05, 5: 0.12, 10: 0.5, 15: 1.1, 20: 1.9}[t])
+                one = abs(sc.wrap_deg(np.degrees(sc.yaw_tilt(sc.qmul(sc.zq(np.radians(psi)), ax("x", t)))[0]) - psi))
+                self.assertLess(one, 1e-6)
+        restart = {"T12": 120.0}
+        pose = {"T12": sc.qmul(ax("x", 7.07), ax("y", 7.07)), "T1": ax("x", 9.6)}
+        self.feed(lambda i: self.S.true(95, pose), restart)
+        st = self.app._auto_rezero_step()
+        self.assertEqual(st["state"], "done", st)
+        al = self.app.spine_cal["align"]
+        later = self.S.true(-20)
+        got = {n: sc.qmul(sc.qconj(np.asarray(al[n], float)), q) for n, q in self.S.raw(later, restart).items()}
+        want = self.S.aligned(self.S.raw(later))
+        err = max(ang(want[n], got[n]) for n in NAMES)
+        self.assertLess(err, 0.5)
+        print(f"H1 stand 10 deg off (two axes) at T12, 9.6 deg at T1: applied, heading error {err:.2f} deg, "
+              f"tilt reported {st['last']['tilt_mismatch_deg']} deg at {st['last']['tilt_mismatch_imu']}")
+
+    def test_h2_posture_named(self):
+        self.feed(lambda i: self.S.true(95, {"S2": ax("x", 21.7)}), {"T12": 120.0})
+        st = self.app._auto_rezero_step()
+        self.assertEqual((st["state"], st["why"], st["posture_imu"]), ("waiting", "posture", "S2"))
+        self.assertAlmostEqual(st["posture_deg"], 21.7, delta=0.1)
+        self.assertEqual(self.app.cal_stale(), ["T12"])
+        print("H2", st["msg"])
+
+    def test_h3_progress(self):
+        hz, n = 100, 400
+        self.feed(lambda i: self.S.true(95 + (8 * np.sin(i / 10) if i < n - 150 else 0)), {"T12": 120.0})
+        st = self.app._auto_rezero_step()
+        self.assertEqual((st["state"], st["why"]), ("waiting", "hold"), st)
+        self.assertTrue(1.0 <= st["still_s"] <= 2.0, st)
+        self.assertEqual(st["need_s"], 3.0)
+        self.assertEqual(self.app.cal_stale(), ["T12"])
+        print(f"H3 still for 1.5 s: {st['still_s']} s of {st['need_s']} s ({st['msg']})")
+        self.feed(lambda i: self.S.true(95 + 8 * np.sin(i / 10)), {"T12": 120.0})
+        st = self.app._auto_rezero_step()
+        self.assertEqual((st["why"], st["still_s"]), ("moving", 0.0), st)
+
+    def test_h4_tilt_not_inflated(self):
+        S = Scene(jig_tilt_deg=2.0)
+        q0 = S.aligned(S.raw(S.true(30)))
+        stand = S.aligned(S.raw(S.true(30), {"T12": 175.0}))
+        res = sc.rezero_headings(stand, q0, S.off, ["T12"])
+        self.assertLess(res["imus"]["T12"]["tilt_mismatch_deg"], 0.1)
+        self.assertLess(res["tilt_mismatch_deg"], 0.1)
+        self.assertTrue(res["ok"])
+        print(f"H4 175 deg heading error, 2 deg jig tilt, same posture: tilt reported {res['imus']['T12']['tilt_mismatch_deg']} deg")
+
+    def _jig(self, t):
+        d = recorder.subject_dir(self.app.data_dir, "261204", "P02")
+        os.makedirs(d, exist_ok=True)
+        recorder.write_json(os.path.join(d, "jig_alignment.json"),
+                            {"when": sc.iso_utc(t), "imus": {n: {"q_world_offset": [float(v) for v in self.S.off[n]]} for n in NAMES}})
+        return d
+
+    def _still(self, d, name, poses, restart, t0):
+        f = os.path.join(d, name)
+        write_trial(f, [self.S.raw(poses, restart)] * 500, t0)
+        recorder.write_json(os.path.join(f, "summary.json"), {})
+        recorder.write_json(os.path.join(f, "session.json"), {})
+        os.utime(os.path.join(f, "summary.json"), (t0 + 5, t0 + 5))    # the still hold's time = end of that recording
+        return os.path.relpath(f, self.app.data_dir).replace(os.sep, "/")
+
+    def test_h5_still_hold_redo(self):
+        app, S = self.app, self.S
+        now = time.time()
+        d = self._jig(now - 900)
+        app.imu_started.update({n: now - 2000 for n in NAMES})
+        out = app.cal_from_recording("still", self._still(d, "P02_calstill_trial01", S.true(30), {}, now - 700))
+        self.assertEqual((out["result"]["jig_lost"], app.cal_stale(), app.cal_jig_lost()["imus"]), ([], [], []))
+        # L5 restarts and is re-zeroed from the live stream; then T12 restarts; then the still hold is redone
+        restart = {"L5": -70.0}
+        self.feed(lambda i: S.true(50), restart, t_restart_ago=300.0)
+        self.assertEqual(app._auto_rezero_step()["state"], "done")
+        l5 = list(app.spine_cal["align"]["L5"])
+        restart["T12"] = 120.0
+        app.imu_started["T12"] = now - 100
+        self.assertEqual(app.cal_stale(), ["T12"])
+        out = app.cal_from_recording("still", self._still(d, "P02_calstill_trial02", S.true(-10), restart, now - 20))
+        r = out["result"]
+        self.assertEqual((sorted(r["rezeroed"]), r["heading_kept"], r["jig_lost"]), (["T12"], ["L5"], []))
+        self.assertEqual((app.cal_stale(), app.cal_jig_lost()["imus"]), ([], []))
+        al = app.spine_cal["align"]
+        self.assertEqual(al["L5"], l5)
+        later = S.true(-20, {"T12": ax("x", 30)})
+        got = {n: sc.qmul(sc.qconj(np.asarray(al[n], float)), q) for n, q in S.raw(later, restart).items()}
+        want = S.aligned(S.raw(later))
+        err = max(ang(want[n], got[n]) for n in NAMES)
+        self.assertLess(err, 0.01)
+        # the new still hold is the neutral posture in the SAME heading frame as before the restarts
+        q0_want = S.aligned(S.raw(S.true(-10)))
+        e0 = max(ang(q0_want[n], app.spine_cal["q0"][n]) for n in NAMES)
+        self.assertLess(e0, 0.01)
+        print(f"H5 still hold redone with T12 flagged: T12 re-zeroed {r['rezeroed']['T12']} deg, L5 kept, "
+              f"later error {err:.2e} deg, new q0 error {e0:.2e} deg")
+
+    def test_h6_jig_lost(self):
+        app, S = self.app, self.S
+        now = time.time()
+        d = self._jig(now - 900)
+        app.imu_started.update({n: now - 2000 for n in NAMES})
+        app.imu_started["T7"] = now - 800                       # restarted after the jig, before any still hold with it
+        self.assertEqual(app.cal_jig_lost(), {"imus": ["T7"], "stage": "before_still"})
+        restart = {"T7": 77.0}
+        out = app.cal_from_recording("still", self._still(d, "P02_calstill_trial01", S.true(30), restart, now - 700))
+        self.assertEqual(out["result"]["jig_lost"], ["T7"])
+        self.assertEqual(app.cal_jig_lost(), {"imus": ["T7"], "stage": "in_cal"})
+        self.assertEqual(app.cal_stale(), [])
+        self.feed(lambda i: S.true(30), restart, t_restart_ago=800.0)
+        self.assertEqual(app._auto_rezero_step()["state"], "idle")      # nothing a stand can restore
+        self.assertEqual(app.cal_jig_lost()["imus"], ["T7"])
+        # a second still hold does not clear it either
+        out = app.cal_from_recording("still", self._still(d, "P02_calstill_trial02", S.true(40), restart, now - 30))
+        self.assertEqual((out["result"]["jig_lost"], app.cal_jig_lost()["imus"]), (["T7"], ["T7"]))
+        # a new jig alignment (and still hold) does
+        self._jig(now - 10)
+        self.assertEqual(app.cal_jig_lost(), {"imus": [], "stage": "before_still"})
+        print("H6 restart between jig and still hold: jig_lost before and after the still hold; cleared by a new jig alignment")
+
+    def test_h7_tone(self):
+        self.feed(lambda i: self.S.true(95), {"T12": 120.0})
+        n0 = self.app.beep["n"]
+        st = self.app._auto_rezero_step()
+        self.assertEqual(st["state"], "done")
+        self.app._tone("rezero")                                # what the loop does after a "done" step
+        self.assertEqual((self.app.beep["n"], self.app.beep["kind"]), (n0 + 1, "rezero"))
+        self.app.settings["beep"] = False
+        self.app._tone("rezero")
+        self.assertEqual(self.app.beep["n"], n0 + 1)
+        self.assertEqual(self.app.beep_played({"n": n0 + 1})["logged"], False)
+        print("H7 tone asked once; none with the beep setting off")

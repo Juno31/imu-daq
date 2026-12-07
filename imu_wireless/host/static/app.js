@@ -454,7 +454,7 @@
   // one open page plays it and tells the server when the tone began (POST /api/beep -> events.csv beep_start /
   // beep_stop). Same tones as the MVC / RVC cues (mvc.js): high = start, low = stop. A browser only lets a page make
   // sound after a click or key press in it, so the audio is switched on with the first one.
-  const TONES = { start: [1320, 350], stop: [440, 350] };
+  const TONES = { start: [1320, 350], stop: [440, 350], rezero: [880, 120] };   // rezero: two short tones = heading restored
   let AC = null;
   function audioOn() {
     try {
@@ -490,6 +490,7 @@
       LS.set("beepDone", [b.boot, b.n]);
       const p = playTone(b.kind);
       if (!p) return;
+      if (b.kind === "rezero") { playTone(b.kind, 0.2); return; }   // belongs to no recording: nothing to log
       setTimeout(() => api("/api/beep", { n: b.n, kind: b.kind, hz: p.hz, ms: p.ms, latency_ms: p.latency_ms, age_ms: performance.now() - p.onset }).catch(() => {}),
         Math.max(0, p.onset - performance.now()) + 40);
     };
@@ -826,11 +827,10 @@
     // Only read the new calibration here. Re-selecting this page's participant on every revision made two open GUI pages
     // on different participants take turns forever (each select is a new revision), so the calibration flickered.
     if (S.spine_cal_rev != null && calRev !== S.spine_cal_rev) { calRev = S.spine_cal_rev; if (calRev > 1) readSpineCal(); }
-    const rz = S.rezero || {};
-    if (st.length && !off) bn.push(["warn", `${st.join(", ")} restarted after the spine calibration: its heading changed. ` +
-      (rz.state === "waiting" || rz.state === "paused" ? `Re-zeroing automatically: have the participant stand still in the still-hold posture (${rz.msg || "waiting"}).`
-        : "In step 3 (Calibration), re-zero the heading with a 5 s still stand before recording (sensors stay on).")]);
-    renderAutoRezero(rz);
+    const jl = ((S.spine_cal_jig_lost || {}).imus || []).join();
+    if (jl !== CAL_JIGLOST.join()) { CAL_JIGLOST = jl ? jl.split(",") : []; renderCal(); }
+    renderAutoRezero(S.rezero || {});
+    renderHeading();
     renderRecRezero();
     const html = bn.map(([c, t, x]) => `<div class="banner ${c}">${esc(t)}${x ? `<button class="btn small" data-b="${esc(x)}">${esc(x)}</button>` : ""}</div>`).join("");
     if ($("banners").dataset.h !== html) {
@@ -1682,10 +1682,12 @@
       markFlow("cal-jig", true);
     }
   }
+  let JIG_O = null;
   function jigPill(o) {
-    const p = $("jigPill");
-    p.textContent = !o ? "NOT DONE" : o.ok ? "OK " + new Date(o.when).toTimeString().slice(0, 5) : "CHECK";
-    p.className = "pill " + (!o ? "" : o.ok ? "ok" : "warn");
+    JIG_O = o || null;
+    const p = $("jigPill"), lost = !!o && CAL_JIGLOST.length > 0;
+    p.textContent = !o ? "NOT DONE" : lost ? `REDO · ${CAL_JIGLOST.join(", ")} RESTARTED` : o.ok ? "OK " + new Date(o.when).toTimeString().slice(0, 5) : "CHECK";
+    p.className = "pill " + (!o ? "" : lost ? "bad" : o.ok ? "ok" : "warn");
   }
   function renderJig(o) {
     jigPill(o);
@@ -1713,7 +1715,7 @@
   }
   // The calibration belongs to the participant (data/<date>/<subject>/spine_cal.json): tell the server whose it is.
   // Jig alignment (3a) puts every IMU into the reference IMU's world frame: q_aligned = conj(offset) * q.
-  let JIG = null, CAL_STALE = [], calRev = null;
+  let JIG = null, CAL_STALE = [], CAL_JIGLOST = [], calRev = null;
   window.addEventListener("hashchange", () => { if (location.hash === "#cal") loadCalSources(); });
   const alignQ = (al, n, q) => (al && al[n] ? qmul(qconj(al[n]), q) : q);
   // Offsets for the IMU cards: the participant's jig alignment; the calibration's copy of the same alignment when it
@@ -1755,7 +1757,9 @@
   }
   function renderCal() {
     setJigOff();
-    const c = CAL || {}, stale = CAL_STALE.length > 0;
+    // A restart after the still hold is repaired by a 3 s still stand (bar at the top): nothing here has to be redone,
+    // so the pills stay OK. Only an IMU that restarted before the still hold loses the jig alignment (REDO).
+    const c = CAL || {}, stale = CAL_JIGLOST.length > 0 && !!(c.q0 && (S && S.spine_cal_jig_lost || {}).stage === "in_cal");
     const still = !!(c.q0 && Object.keys(c.q0).length) && !stale, bend = still && !!c.B;
     const src = c.source || {}, short = (rel) => (rel || "").split("/").pop().replace(/^.*?_(\w+_trial\d+)$/, "$1");
     $("calPill").textContent = stale ? "REDO" : still ? "OK " + (src.still ? short(src.still) : c.when ? new Date(c.when).toTimeString().slice(0, 5) : "") : "NOT DONE";
@@ -1764,12 +1768,7 @@
     $("bendPill").className = "pill " + (stale ? "bad" : bend ? "ok" : still ? "warn" : "");
     $("btnBendRec").disabled = !still || !$("calSrcBend").value;
     renderCalRec();
-    $("calStale").classList.toggle("hidden", !stale);
-    if (stale) $("calStaleMsg").innerHTML = `<b>${esc(CAL_STALE.join(", "))} restarted after this calibration</b>: its heading changed, so ` +
-      `the spine view is wrong. Keep the sensors on and have the participant <b>stand still in the still-hold posture</b>: the heading ` +
-      `is re-zeroed by itself after 3 s (or press the button for a 5 s recording; the still hold, forward bend and mounting are kept). ` +
-      (c.align ? "" : "This calibration has no jig alignment, so re-zeroing is not possible: ") +
-      `Or capture the jig alignment again (3a) and redo the still hold and forward bend.`;
+    jigPill(JIG_O);
     const rz = Object.entries(c.align_when_imu || {}).map(([n, t]) => `${n} ${new Date(t).toLocaleTimeString()}`).join(", ");
     $("calAlign").textContent = !c.q0 ? "" : c.align ? `Headings aligned with the jig alignment of ${c.align_when ? new Date(c.align_when).toLocaleTimeString() : "?"}` +
       (rz ? `; re-zeroed after a restart: ${rz}.` : ".")
@@ -1777,8 +1776,9 @@
     $("calAlign").className = "cap " + (c.q0 && !c.align ? "warn" : "");
     markFlow("cal-still", still); markFlow("cal-bend", bend);
     const h = $("spineHint");
-    h.textContent = stale ? "recalibrate: IMU restarted" : bend ? "calibrated" : still ? "forward bend missing" : "not calibrated";
-    h.className = "hint " + (bend ? "" : "warn");
+    h.textContent = stale ? "jig alignment lost: IMU restarted" : CAL_STALE.length ? "IMU restarted: stand still 3 s"
+      : bend ? "calibrated" : still ? "forward bend missing" : "not calibrated";
+    h.className = "hint " + (bend && !CAL_STALE.length ? "" : "warn");
   }
   // 3b / 3c from saved recordings (the default): the participant's Static and flexion trials
   async function loadCalSources() {
@@ -1808,7 +1808,9 @@
     if (fr.contentWindow && fr.dataset.on === "1") fr.contentWindow.postMessage({ type: "spinecal", cal: CAL }, location.origin);
     const r = j.result;
     out.innerHTML = kind === "still"
-      ? `<span class="good">Neutral from ${esc(rel.split("/").pop())} (${Object.keys(r.q0).length} IMUs, stillest 3 s at ${r.window_s[0]}–${r.window_s[1]} s, moved ${r.moved_deg}°).</span>`
+      ? `<span class="good">Neutral from ${esc(rel.split("/").pop())} (${Object.keys(r.q0).length} IMUs, stillest 3 s at ${r.window_s[0]}–${r.window_s[1]} s, moved ${r.moved_deg}°).</span>` +
+        (Object.keys(r.rezeroed || {}).length ? ` <span class="good">Heading restored from this still hold: ${Object.entries(r.rezeroed).map(([n, v]) => `${esc(n)} ${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(1)}°`).join(", ")}.</span>` : "") +
+        ((r.jig_lost || []).length ? ` <span class="warn">${esc(r.jig_lost.join(", "))} restarted between the jig alignment and this still hold: its heading is not aligned. Redo the jig alignment (a), then this still hold.</span>` : "")
       : `<span class="${r.twist_deg > 25 ? "warn" : "good"}">Body axes from ${esc(rel.split("/").pop())} · peak bend ${r.peak_deg.toFixed(0)}°` +
         (r.twist_deg > 25 ? ` · ${r.twist_deg.toFixed(0)}° of twist in the bend: use a straighter trial if angles look mixed` : "") + "</span>";
     if (kind === "still") $("bendRes").innerHTML = "";
@@ -1817,10 +1819,7 @@
   // Static task any more). The still hold stops by itself after the chosen time; the bend stops on the second press.
   // Each new recording is used as soon as it stops; earlier ones (also old Static / flexion trials) can be picked.
   const CALREC = { still: { btn: "btnCal", task: "calstill", name: "Calibration · still hold", sel: "calSrcStill", label: "Record still hold", key: "C" },
-    bend: { btn: "btnBend", task: "calbend", name: "Calibration · forward bend", sel: "calSrcBend", label: "Record forward bend", key: "B" },
-    // after an IMU restart: a short still stand resets only the restarted IMUs' headings (spinecal.rezero_headings)
-    rezero: { btn: "btnRezero", task: "calrezero", name: "Calibration · heading re-zero", sel: null, label: "Re-zero heading (5 s still stand)", key: "" } };
-  const REZERO_SECS = 5;
+    bend: { btn: "btnBend", task: "calbend", name: "Calibration · forward bend", sel: "calSrcBend", label: "Record forward bend", key: "B" } };
   const calRecKind = () => S && S.rec ? Object.keys(CALREC).find((k) => S.rec.name.includes(`_${CALREC[k].task}_trial`)) : null;
   let calStopping = false;
   async function calRecord(kind) {
@@ -1834,7 +1833,6 @@
       if (!rel) return;
       toast(`Saved ${j.summary.name || rel.split("/").pop()}: ${j.summary.frames} frames`);
       loadFiles();
-      if (kind === "rezero") { await rezeroFromRec(rel); return; }
       await loadCalSources();
       const sel = $(c.sel);
       if (![...sel.options].some((o) => o.value === rel)) sel.insertAdjacentHTML("afterbegin", `<option value="${esc(rel)}">${esc(rel.split("/").pop())}</option>`);
@@ -1842,83 +1840,108 @@
       return;
     }
     if (imuOff()) { toast("IMU recording is off (Settings · IMU recording): the IMU calibration is skipped", true); return; }
-    if (kind === "bend" && !(CAL && CAL.q0 && !CAL_STALE.length)) { toast("Do the still hold first", true); return; }
+    if (kind === "bend" && CAL && CAL.q0 && CAL_STALE.length) { toast(`${CAL_STALE.join(", ")} restarted: have the participant stand still for 3 s first (bar at the top)`, true); return; }
+    if (kind === "bend" && !(CAL && CAL.q0)) { toast("Do the still hold first", true); return; }
     if (S && S.rec) { toast(`Stop the running recording (${S.rec.name}) first`, true); return; }
     if (!(S && S.link && S.link.connected) || S.state !== "idle") { toast("No board connected (step 1)", true); return; }
     const w = who();
     const tr = await api(`/api/next_trial?date=${encodeURIComponent(w.date)}&subject=${encodeURIComponent(w.subject)}&task=${c.task}`).catch(() => ({ trial: 1 }));
     const j = await tryApi("/api/start", { ...w, task: c.task, task_name: c.name, trial: tr.trial, video: false });
     if (j) toast(kind === "still" ? `Recording ${j.name}: stand still for ${calSecs} s`
-      : kind === "rezero" ? `Recording ${j.name}: stand still in the still-hold posture for ${REZERO_SECS} s`
       : `Recording ${j.name}: bend forward slowly and come back up, then Stop (B)`);
   }
-  async function rezeroFromRec(rel) {
-    const out = $("rezeroRes");
-    out.innerHTML = '<span class="hint">Computing…</span>';
-    const j = await api("/api/spine_cal/from_recording", { kind: "rezero", rel }).catch((e) => ({ failed: e.message }));
-    if (j.failed) { toast(j.failed, true); out.innerHTML = `<span class="warn">${esc(rel.split("/").pop())} was saved but not used: ${esc(j.failed)}</span>`; return; }
-    CAL = j.cal; CAL_STALE = j.stale || []; renderCal();
-    if (fr.contentWindow && fr.dataset.on === "1") fr.contentWindow.postMessage({ type: "spinecal", cal: CAL }, location.origin);
-    showRezero(j.result);
-  }
-  // automatic re-zero (server: _auto_rezero_loop): live status in the restart note, the result once it is done
+  // ---------------- heading check: one path after an IMU restart ----------------
+  // Server: _auto_rezero_loop. The bar at the top (#headingBar, every page, drawn over the page so nothing moves) says
+  // which IMU restarted and what to do: stand still, upright. It fills while everyone is still and the heading is
+  // restored after 3 s, with a tone. One button for the cases the automatic check leaves alone (posture outside the
+  // gate, a trial recording, the automatic check switched off). The details table stays in Calibration (showRezero).
   let rezeroSeen = null;
   function renderAutoRezero(rz) {
-    const el = $("rezeroLive");
-    const txt = rz.state === "waiting" || rz.state === "paused" ? `Automatic re-zero: ${rz.msg || "waiting"}.`
-      : rz.state === "unavailable" ? `Automatic re-zero not possible: ${rz.msg}.` : rz.state === "off" ? "Automatic re-zero is off." : "";
-    if (el.textContent !== txt) el.textContent = txt;
     const last = rz.last;
-    if (rz.state === "done" && last && last.when !== rezeroSeen) {
-      const first = rezeroSeen === null && !CAL_STALE.length;    // page just opened: show, no toast
-      rezeroSeen = last.when;
-      showRezero(last);
-      if (!first) toast(`Heading re-zeroed automatically: ${Object.entries(last.imus).filter(([, v]) => v.role === "re-zeroed").map(([n, v]) => `${n} ${v.heading_deg >= 0 ? "+" : ""}${v.heading_deg.toFixed(1)}°`).join(", ")}`);
-    }
+    if (last && last.when !== rezeroSeen) { rezeroSeen = last.when; showRezero(last); }
   }
-  // "Re-zero heading now" (Calibration and Task recording): the server uses the last 3 s of the live stream, also while
-  // a trial records (that trial gets the new offset from the restart on: align_after_restart)
+  const rzList = (r) => Object.entries(r.imus).filter(([, v]) => v.role === "re-zeroed")
+    .map(([n, v]) => `${n} ${v.heading_deg >= 0 ? "+" : "−"}${Math.abs(v.heading_deg).toFixed(1)}°`).join(", ");
+  const HB_DONE_S = 8;                              // how long "Heading restored" stays
+  const nf = (v, d) => (typeof v === "number" ? v.toFixed(d) : "?");
+  function renderHeading() {
+    const el = $("headingBar"), st = CAL_STALE, rz = S.rezero || {}, jl = S.spine_cal_jig_lost || { imus: [] };
+    const now = (S.conn && S.conn.now) || Date.now() / 1000, last = rz.last, why = rz.why || "";
+    const KEEP = "Jig alignment, still hold and forward bend are kept.";
+    let cls = "", title = "", text = "", keep = "", prog = null, btn = "";
+    if (imuOff() || !(CAL && CAL.q0) && !jl.imus.length) cls = "";
+    else if (st.length) {
+      cls = "warn"; title = `${st.join(", ")} restarted`; keep = KEEP;
+      if (rz.state === "waiting") {
+        prog = [Math.min(rz.still_s || 0, rz.need_s || 3), rz.need_s || 3];
+        text = why === "hold" ? "Standing still: hold it."
+          : why === "moving" ? `Participant stands still, upright, for ${prog[1]} s. Now moving ${nf(rz.moved_deg, 1) + "°"}.`
+          : why === "posture" ? `${rz.posture_imu} is ${nf(rz.posture_deg, 0)}° away from the still-hold posture (limit 15°): stand upright.`
+          : why === "spread" ? `The other IMUs disagree by ${nf(rz.spread_deg, 1)}° in heading (limit 3°): stand without twisting.`
+          : why === "starting" ? "The IMU is starting…" : "No live data from the board.";
+        if (why === "posture" || why === "spread") btn = "Use this posture";
+      } else if (rz.state === "paused") {
+        text = rz.recording ? "This trial keeps recording. After Stop: stand still for 3 s, and this trial is corrected from the restart on."
+          : "Waiting for the board.";
+        if (rz.recording) btn = "Re-zero now";
+      } else if (rz.state === "unavailable") {
+        cls = "bad"; keep = "";
+        text = "This calibration has no jig alignment, so the heading cannot be restored: do the jig alignment, still hold and forward bend.";
+      } else if (rz.state === "off") { text = "Participant stands still, upright, for 3 s. Then press Re-zero now."; btn = "Re-zero now"; }
+      else text = rz.state === "error" ? String(rz.msg || "") : "Participant stands still, upright, for 3 s.";
+    } else if (jl.imus.length) {
+      cls = "bad";
+      title = `${jl.imus.join(", ")} restarted ${jl.stage === "in_cal" ? "between the jig alignment and the still hold" : "after the jig alignment"}`;
+      text = jl.stage === "in_cal" ? "No still stand can restore this heading. Put the IMUs in the jig: redo a · jig alignment, then b · still hold and c · forward bend."
+        : "Capture the jig alignment again (step 3 a) before the IMUs go on the participant.";
+    } else if (last && now - last.when < HB_DONE_S && now >= last.when - 2) {
+      cls = last.ok ? "ok" : "warn"; title = "Heading restored"; keep = KEEP;
+      text = rzList(last) + (last.ok ? "." : `, from a posture ${nf(last.tilt_mismatch_deg, 0)}° away from the still hold (${last.tilt_mismatch_imu || ""}).`);
+    }
+    const set = (id, t) => { const e = $(id); if (e.textContent !== t) e.textContent = t; };
+    el.className = "hbar " + (cls || "hidden") + (prog && why === "hold" ? " hold" : "");
+    if (!cls) return;
+    set("hbTitle", title); set("hbText", text); set("hbKeep", keep);
+    $("hbIcon").className = "ic hb-ic " + (cls === "ok" ? "ic-check" : "ic-target");
+    $("hbProg").classList.toggle("hidden", !prog);
+    if (prog) { $("hbBar").style.width = `${(100 * prog[0] / prog[1]).toFixed(0)}%`; set("hbLeft", `${prog[0].toFixed(1)} / ${prog[1].toFixed(0)} s`); }
+    const b = $("hbNow");
+    b.classList.toggle("hidden", !btn);
+    if (btn) { set("hbNow", btn); b.disabled = rezeroBusy; }
+  }
+  // The bar's button: the server uses the last 3 s of the live stream, also while a trial records (that trial gets the
+  // new offset from the restart on: align_after_restart), and applies a posture outside the gate with a warning.
   let rezeroBusy = false;
   async function rezeroNow() {
-    rezeroBusy = true; renderRecRezero();
+    rezeroBusy = true; renderHeading();
     const j = await api("/api/spine_cal/rezero_now", {}).catch((e) => ({ failed: e.message }));
     rezeroBusy = false;
-    if (j.failed) { toast("Not re-zeroed: " + j.failed, true); renderRecRezero(); return; }
-    rezeroSeen = j.when;
+    if (j.failed) { toast("Heading not restored: " + j.failed, true); renderHeading(); return; }
     CAL = j.cal; CAL_STALE = j.stale || []; renderCal();
     if (fr.contentWindow && fr.dataset.on === "1") fr.contentWindow.postMessage({ type: "spinecal", cal: CAL }, location.origin);
-    showRezero(j.result);
-    const r = j.result, imus = Object.entries(r.imus).filter(([, v]) => v.role === "re-zeroed")
-      .map(([n, v]) => `${n} ${v.heading_deg >= 0 ? "+" : ""}${v.heading_deg.toFixed(1)}°`).join(", ");
-    toast(r.ok ? `Heading re-zeroed: ${imus}` : `Heading re-zeroed (${imus}), but the posture differed from the still hold by ${r.tilt_mismatch_deg.toFixed(1)}°: stand as in the still hold and re-zero again`, !r.ok);
-    renderRecRezero();
+    renderHeading(); renderRecRezero();
   }
   function renderRecRezero() {
-    const c = CAL || {}, st = CAL_STALE, rz = (S && S.rezero) || {}, conn = !!(S && S.link && S.link.connected);
-    const recNow = !!(S && S.rec);
+    const c = CAL || {}, st = CAL_STALE;
     const txt = !c.q0 ? "Heading: no spine calibration for this participant yet (step 3)."
+      : CAL_JIGLOST.length ? `Heading: ${CAL_JIGLOST.join(", ")} lost the jig alignment (bar at the top).`
       : !st.length ? "Heading OK: no IMU restarted since the calibration."
-      : !c.align ? `${st.join(", ")} restarted: this calibration has no jig alignment, so the heading cannot be re-zeroed.`
-      : `${st.join(", ")} restarted: participant stands still in the still-hold posture for 3 s, then Re-zero` +
-        (recNow ? " (this trial keeps recording)." : rz.state === "waiting" ? ` · automatic: ${rz.msg}.` : ".");
+      : `Heading: ${st.join(", ")} restarted. Stand still for 3 s (bar at the top).`;
     const m = $("recRezeroMsg");
     if (m.textContent !== txt) { m.textContent = txt; m.title = txt; }
-    m.classList.toggle("warn", st.length > 0);
-    const dis = rezeroBusy || !conn || !st.length || !c.align;
-    for (const id of ["btnRezeroNow", "btnRezeroNowCal"]) $(id).disabled = dis;
+    m.classList.toggle("warn", st.length > 0 || CAL_JIGLOST.length > 0);
   }
-  $("btnRezeroNow").onclick = rezeroNow;
-  $("btnRezeroNowCal").onclick = rezeroNow;
+  $("hbNow").onclick = rezeroNow;
   function showRezero(r) {
-    const out = $("rezeroRes"), lvl = (v) => (v < 3 ? "good" : "warn");
+    const out = $("rezeroRes"), lvl = (v) => (v < 3 ? "good" : "warn"), lvlT = (v) => (v < 15 ? "good" : "warn");
     const rows = Object.entries(r.imus).map(([n, v]) => `<tr><td><b>${esc(n)}</b></td>` +
       (v.role === "re-zeroed" ? `<td class="mono">re-zeroed ${v.heading_deg >= 0 ? "+" : ""}${v.heading_deg.toFixed(1)}°</td>`
         : `<td class="mono ${lvl(Math.abs(v.heading_deg))}" title="IMUs that did not restart should agree with each other (under 3°)">kept · ${v.heading_deg.toFixed(1)}°</td>`) +
-      `<td class="mono ${lvl(v.tilt_mismatch_deg)}">${v.tilt_mismatch_deg.toFixed(1)}°</td></tr>`).join("");
+      `<td class="mono ${lvlT(v.tilt_mismatch_deg)}">${v.tilt_mismatch_deg.toFixed(1)}°</td></tr>`).join("");
     out.innerHTML = `<div class="restable"><table><thead><tr><th>IMU</th><th title="Heading change applied to a restarted IMU; for the others, how far their heading differs from their mean (under 3°)">heading</th>` +
-      `<th title="Posture difference from the still hold left after the heading reset (tilt): under 3° is good">tilt vs still hold</th></tr></thead><tbody>${rows}</tbody></table></div>` +
-      `<p class="cap ${r.ok ? "good" : "warn"}">${r.ok ? "Heading re-zeroed" : "Heading re-zeroed, but the posture differed from the still hold by up to " + r.tilt_mismatch_deg.toFixed(1) +
-        "° (≥ 3°): stand as in the still hold and re-zero again, or redo the full calibration"} · stillest 3 s moved ${r.moved_deg}° · ` +
+      `<th title="Posture difference from the still hold left after the heading reset (tilt): under 15° keeps the heading error from tilt under 1°">tilt vs still hold</th></tr></thead><tbody>${rows}</tbody></table></div>` +
+      `<p class="cap ${r.ok ? "good" : "warn"}">${r.ok ? "Heading restored" : "Heading restored, but the posture was outside the gate (tilt " + r.tilt_mismatch_deg.toFixed(1) +
+        "°, limit 15°; other IMUs' heading spread " + (r.reference_spread_deg ?? 0).toFixed(1) + "°, limit 3°). It was applied because Use this posture / Re-zero now was pressed: check the spine view"} · stillest 3 s moved ${r.moved_deg}° · ` +
       `${r.trials_fixed.length ? r.trials_fixed.length + " trial(s) recorded since the restart updated" : "no earlier trials to update"}. ` +
       (r.mode === "all" ? `Every IMU had restarted, so each heading was set from its own still hold (no IMU kept its heading as the reference): ` +
         `the participant is taken as facing the way they faced in the still hold, which does not change the joint angles or kyphosis / lordosis. ` : "") +
@@ -1934,14 +1957,12 @@
       const el = mine && S.rec ? S.rec.elapsed : 0;
       const html = !mine ? `<i class="ic ic-rec" aria-hidden="true"></i>${c.label}${c.key ? ` <kbd class="k">${c.key}</kbd>` : ""}`
         : k === "still" ? `<i class="ic ic-stop" aria-hidden="true"></i>Hold still · ${Math.max(0, calSecs - el).toFixed(0)} s`
-        : k === "rezero" ? `<i class="ic ic-stop" aria-hidden="true"></i>Stand still · ${Math.max(0, REZERO_SECS - el).toFixed(0)} s`
         : `<i class="ic ic-stop" aria-hidden="true"></i>Stop · ${el.toFixed(0)} s <kbd class="k">B</kbd>`;
       if (b.innerHTML !== html) b.innerHTML = html;
       b.classList.toggle("stop", mine);
-      b.disabled = !mine && (!free || (k === "bend" && !still) || (k === "rezero" && !(CAL_STALE.length && c0.align)));
+      b.disabled = !mine && (!free || (k === "bend" && !still));
     }
     if (run === "still" && S.rec.elapsed >= calSecs) calRecord("still");   // the still hold stops by itself
-    if (run === "rezero" && S.rec.elapsed >= REZERO_SECS) calRecord("rezero");
   }
   for (const b of $("calSecs").querySelectorAll("button")) {
     b.classList.toggle("on", +b.dataset.s === calSecs);
@@ -1949,7 +1970,6 @@
   }
   $("btnCal").onclick = () => calRecord("still");
   $("btnBend").onclick = () => calRecord("bend");
-  $("btnRezero").onclick = () => calRecord("rezero");
   $("btnCalRec").onclick = () => calFromRec("still");
   $("btnBendRec").onclick = () => calFromRec("bend");
   $("calSrcStill").onchange = () => { $("btnCalRec").disabled = !$("calSrcStill").value; };

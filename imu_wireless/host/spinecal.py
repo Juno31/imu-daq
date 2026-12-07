@@ -155,7 +155,17 @@ def bend_from_recording(folder, q0, align):
 # participant facing another way). What is left after removing the heading (tilt_mismatch_deg) shows how well the
 # posture matched the still hold. Assumption: the twist between the restarted IMU and the others is the same as in the
 # still hold; a difference goes into the heading degree for degree.
-REZERO_TILT_WARN_DEG = 3.0
+#
+# Posture gate (2026-12-07). The heading comes from the swing-twist split about the vertical, so a tilt difference from
+# the still hold about ONE horizontal axis (leaning forward, or sideways) leaves the heading exact, whatever its size.
+# Only a tilt about two axes one after the other reads as a twist: worst case 0.4 deg of heading at 10 deg of tilt,
+# 1.0 deg at 15 deg, 1.8 deg at 20 deg (tests/test_rezero.py H1). The gate was 3 deg, which real stands did not meet
+# (S015 2026-12-07: 9.6 deg), so the automatic re-zero never ran. 15 deg keeps the tilt part under 1 deg and still
+# rejects a participant who sits or bends (S015: 21.7 deg at S2). Lab threshold from that bound, no literature source.
+# The IMUs that did not restart should agree with each other in heading (reference_spread_deg): they show a twist
+# between segments that differs from the still hold, or gyro drift. Lab threshold 3 deg, no source.
+REZERO_TILT_WARN_DEG = 15.0
+REZERO_SPREAD_WARN_DEG = 3.0
 
 
 def yaw_tilt(q):
@@ -208,12 +218,15 @@ def rezero_headings(means, q0, align, restarted):
         if new[0] < 0:
             new = -new
         out[n] = [round(float(v), 7) for v in new]
-        imus[n] = {"role": "re-zeroed", "heading_deg": round(wrap_deg(np.degrees(psi)), 2), "tilt_mismatch_deg": round(yt[n][1], 2)}
-    worst = max(v["tilt_mismatch_deg"] for v in imus.values())
+        # tilt mismatch from G (heading removed in the IMU's own world frame): in D, a jig offset that is not purely
+        # about the vertical turns the heading error itself into a false tilt (up to twice the offset's tilt)
+        imus[n] = {"role": "re-zeroed", "heading_deg": round(wrap_deg(np.degrees(psi)), 2), "tilt_mismatch_deg": round(yaw_tilt(G)[1], 2)}
+    worst_imu = max(imus, key=lambda n: imus[n]["tilt_mismatch_deg"])
+    worst = imus[worst_imu]["tilt_mismatch_deg"]
     spread = max((abs(v["heading_deg"]) for v in imus.values() if v["role"] == "reference"), default=0.0)
     return {"align": out, "imus": imus, "mode": mode, "body_turn_deg": round(wrap_deg(np.degrees(phi)), 2) if mode == "partial" else None,
-            "tilt_mismatch_deg": round(worst, 2), "reference_spread_deg": round(spread, 2),
-            "ok": bool(worst < REZERO_TILT_WARN_DEG and spread < REZERO_TILT_WARN_DEG)}
+            "tilt_mismatch_deg": round(worst, 2), "tilt_mismatch_imu": worst_imu, "reference_spread_deg": round(spread, 2),
+            "ok": bool(worst < REZERO_TILT_WARN_DEG and spread < REZERO_SPREAD_WARN_DEG)}
 
 
 def rezero_from_recording(folder, cal, restarted):
