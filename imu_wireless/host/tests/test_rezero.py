@@ -451,8 +451,13 @@ class TestHeadingCheck(TestAutoRezero):
          reported < 0.1 deg (it read 4 deg before, from the heading error alone)
       H5 a new still hold while T12 is flagged: T12's heading is re-zeroed from that recording first (error
          < 0.01 deg), an IMU re-zeroed earlier keeps its offset, nothing is left flagged, jig_lost is empty
-      H6 an IMU that restarted between the jig alignment and the first still hold: listed as jig_lost (stage
-         "before_still" before the still hold, "in_cal" after), never as re-zeroable, and no stand clears it
+      H6 an IMU that restarted between the jig alignment and the first still hold (jig_lost, stage "before_still"):
+         the still hold takes its heading from the standing posture (yaw set to the other IMUs' yaw). With housings
+         that are not twisted the later orientation error is < 0.01 deg; the next still hold keeps it; a later
+         restart is re-zeroable.
+      H8 every IMU restarted (Teensy reboot) before the still hold: all six card yaws equal within 0.01 deg and the
+         relative orientations right within 0.01 deg; a housing twisted 6 deg about the vertical gives 6 deg (the
+         stated limit of the method); an IMU whose x axis is 70 deg from horizontal stays jig_lost ("in_cal")
       H7 a tone (kind "rezero") is asked of the GUI when the automatic check restored a heading
     """
 
@@ -557,8 +562,18 @@ class TestHeadingCheck(TestAutoRezero):
         print(f"H5 still hold redone with T12 flagged: T12 re-zeroed {r['rezeroed']['T12']} deg, L5 kept, "
               f"later error {err:.2e} deg, new q0 error {e0:.2e} deg")
 
-    def test_h6_jig_lost(self):
+    def yaws(self, restart, pose):
+        """Card yaw (deg) of every IMU with the calibration's offsets, for a true pose."""
+        al = self.app.spine_cal["align"]
+        return {n: np.degrees(sc.x_heading(sc.qmul(sc.qconj(np.asarray(al[n], float)), q))[0]) for n, q in self.S.raw(pose, restart).items()}
+
+    def flat_mounts(self):
+        """Housings as on the back: x across the body, standing upright, tilted about x by the spine's curvature."""
+        self.S.mount = {n: ax("x", 90) for n in NAMES}
+
+    def test_h6_jig_lost_standing(self):
         app, S = self.app, self.S
+        self.flat_mounts()
         now = time.time()
         d = self._jig(now - 900)
         app.imu_started.update({n: now - 2000 for n in NAMES})
@@ -566,19 +581,63 @@ class TestHeadingCheck(TestAutoRezero):
         self.assertEqual(app.cal_jig_lost(), {"imus": ["T7"], "stage": "before_still"})
         restart = {"T7": 77.0}
         out = app.cal_from_recording("still", self._still(d, "P02_calstill_trial01", S.true(30), restart, now - 700))
-        self.assertEqual(out["result"]["jig_lost"], ["T7"])
-        self.assertEqual(app.cal_jig_lost(), {"imus": ["T7"], "stage": "in_cal"})
-        self.assertEqual(app.cal_stale(), [])
-        self.feed(lambda i: S.true(30), restart, t_restart_ago=800.0)
-        self.assertEqual(app._auto_rezero_step()["state"], "idle")      # nothing a stand can restore
-        self.assertEqual(app.cal_jig_lost()["imus"], ["T7"])
-        # a second still hold does not clear it either
-        out = app.cal_from_recording("still", self._still(d, "P02_calstill_trial02", S.true(40), restart, now - 30))
-        self.assertEqual((out["result"]["jig_lost"], app.cal_jig_lost()["imus"]), (["T7"], ["T7"]))
-        # a new jig alignment (and still hold) does
-        self._jig(now - 10)
-        self.assertEqual(app.cal_jig_lost(), {"imus": [], "stage": "before_still"})
-        print("H6 restart between jig and still hold: jig_lost before and after the still hold; cleared by a new jig alignment")
+        r = out["result"]
+        self.assertEqual((r["jig_lost"], list(r["standing"])), ([], ["T7"]))
+        self.assertAlmostEqual(abs(r["standing"]["T7"]), 77.0, delta=0.05)
+        self.assertEqual((app.cal_jig_lost()["imus"], app.cal_stale(), app.spine_cal["heading_standing"]), ([], [], ["T7"]))
+        # with these mountings (no housing twist) the standing heading is the true one: any later pose is right
+        later = S.true(-20, {"T7": ax("x", 30)})
+        al = app.spine_cal["align"]
+        got = {n: sc.qmul(sc.qconj(np.asarray(al[n], float)), q) for n, q in S.raw(later, restart).items()}
+        want = S.aligned(S.raw(later))
+        err = max(ang(want[n], got[n]) for n in NAMES)
+        self.assertLess(err, 0.01)
+        # a later still hold keeps that heading; a later restart of T7 is repaired by a stand (not lost again)
+        out = app.cal_from_recording("still", self._still(d, "P02_calstill_trial02", S.true(40), restart, now - 300))
+        self.assertEqual((out["result"]["heading_kept"], out["result"]["jig_lost"], out["result"]["standing"]), (["T7"], [], {}))
+        app.imu_started["T7"] = time.time() + 10
+        self.assertEqual((app.cal_stale(), app.cal_jig_lost()["imus"]), (["T7"], []))
+        print(f"H6 T7 restarted between jig and still hold: heading from the standing posture, yaw offset {r['standing']['T7']} deg, "
+              f"later error {err:.2e} deg; kept by the next still hold; a later restart is re-zeroable")
+
+    def test_h8_standing_all_and_limits(self):
+        app, S = self.app, self.S
+        self.flat_mounts()
+        now = time.time()
+        d = self._jig(now - 900)
+        restart = {n: 40.0 * k - 100 for k, n in enumerate(NAMES)}          # Teensy reboot: every IMU, any heading
+        app.imu_started.update({n: now - 800 for n in NAMES})
+        out = app.cal_from_recording("still", self._still(d, "P02_calstill_trial01", S.true(30), restart, now - 700))
+        r = out["result"]
+        self.assertEqual((r["jig_lost"], sorted(r["standing"])), ([], sorted(NAMES)))
+        y = self.yaws(restart, S.true(30))
+        spread = max(abs(sc.wrap_deg(v - y["T1"])) for v in y.values())
+        self.assertLess(spread, 0.01)                             # the cards show the same yaw on all six
+        later = S.true(-20, {"T12": ax("x", 30), "L3": ax("y", 10)})
+        al = app.spine_cal["align"]
+        got = {n: sc.qmul(sc.qconj(np.asarray(al[n], float)), q) for n, q in S.raw(later, restart).items()}
+        want = S.aligned(S.raw(later))
+        rel = max(ang(sc.qmul(sc.qconj(want["T1"]), want[n]), sc.qmul(sc.qconj(got["T1"]), got[n])) for n in NAMES)
+        self.assertLess(rel, 0.01)                                # relative orientations (joint angles) as with the jig
+        # a housing twisted 6 deg about the vertical: 6 deg of heading error for that IMU (the stated limit)
+        S.mount["L5"] = sc.qmul(ax("z", 6), ax("x", 90))
+        self._jig(now - 600)
+        app.imu_started.update({n: now - 500 for n in NAMES})
+        app.cal_from_recording("still", self._still(d, "P02_calstill_trial02", S.true(30), restart, now - 400))
+        al = app.spine_cal["align"]
+        got = {n: sc.qmul(sc.qconj(np.asarray(al[n], float)), q) for n, q in S.raw(S.true(30), restart).items()}
+        want = S.aligned(S.raw(S.true(30)))
+        e5 = ang(sc.qmul(sc.qconj(want["T1"]), want["L5"]), sc.qmul(sc.qconj(got["T1"]), got["L5"]))
+        self.assertAlmostEqual(e5, 6.0, delta=0.3)
+        # x axis far from horizontal: no heading from the stand, stays lost
+        S.mount["S2"] = sc.qmul(ax("y", 70), ax("x", 90))
+        self._jig(now - 300)
+        app.imu_started.update({n: now - 250 for n in NAMES})
+        out = app.cal_from_recording("still", self._still(d, "P02_calstill_trial03", S.true(30), restart, now - 200))
+        self.assertEqual(out["result"]["jig_lost"], ["S2"])
+        self.assertEqual(app.cal_jig_lost(), {"imus": ["S2"], "stage": "in_cal"})
+        print(f"H8 every IMU restarted before the still hold: yaw spread after the standing offset {spread:.2e} deg, relative error "
+              f"{rel:.2e} deg; 6 deg housing twist -> {e5:.2f} deg; x axis 70 deg off horizontal -> stays lost")
 
     def test_h7_tone(self):
         self.feed(lambda i: self.S.true(95), {"T12": 120.0})

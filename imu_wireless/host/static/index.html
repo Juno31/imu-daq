@@ -362,7 +362,7 @@
         <h2><span class="subn">a</span> Jig alignment <span class="pill" id="jigPill">NOT DONE</span></h2>
         <p class="cap">All IMUs sit in the jig with the <b>same orientation</b>, jig still on a level table. The capture averages
           each IMU's quaternion and compares it with the reference IMU. With the game rotation vector the heading is set
-          when an IMU starts: an IMU that restarts <b>before the still hold</b> needs this capture again. After the still hold a restart is repaired by a 3 s still stand.</p>
+          when an IMU starts: an IMU that restarts <b>before the still hold</b> loses this alignment; the still hold then takes its heading from the standing posture (less exact). After the still hold a restart is repaired by a 3 s still stand.</p>
         <div class="calrow">
           <label class="inl">Reference<select id="jigRef"></select></label>
           <div class="seg" id="jigSecs" title="Capture duration">

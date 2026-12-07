@@ -1685,9 +1685,9 @@
   let JIG_O = null;
   function jigPill(o) {
     JIG_O = o || null;
-    const p = $("jigPill"), lost = !!o && CAL_JIGLOST.length > 0;
-    p.textContent = !o ? "NOT DONE" : lost ? `REDO · ${CAL_JIGLOST.join(", ")} RESTARTED` : o.ok ? "OK " + new Date(o.when).toTimeString().slice(0, 5) : "CHECK";
-    p.className = "pill " + (!o ? "" : lost ? "bad" : o.ok ? "ok" : "warn");
+    const p = $("jigPill"), lost = !!o && CAL_JIGLOST.length > 0, redo = lost && (S && S.spine_cal_jig_lost || {}).stage === "in_cal";
+    p.textContent = !o ? "NOT DONE" : lost ? `${redo ? "REDO · " : ""}${CAL_JIGLOST.join(", ")} RESTARTED` : o.ok ? "OK " + new Date(o.when).toTimeString().slice(0, 5) : "CHECK";
+    p.className = "pill " + (!o ? "" : redo ? "bad" : lost ? "warn" : o.ok ? "ok" : "warn");
   }
   function renderJig(o) {
     jigPill(o);
@@ -1771,7 +1771,7 @@
     jigPill(JIG_O);
     const rz = Object.entries(c.align_when_imu || {}).map(([n, t]) => `${n} ${new Date(t).toLocaleTimeString()}`).join(", ");
     $("calAlign").textContent = !c.q0 ? "" : c.align ? `Headings aligned with the jig alignment of ${c.align_when ? new Date(c.align_when).toLocaleTimeString() : "?"}` +
-      (rz ? `; re-zeroed after a restart: ${rz}.` : ".")
+      (rz ? `; set again after a restart: ${rz}.` : ".") + ((c.heading_standing || []).length ? ` From the standing posture (jig alignment lost): ${c.heading_standing.join(", ")}.` : "")
       : "No jig alignment was used: the IMUs' headings are not aligned (do 3a first, then the still hold).";
     $("calAlign").className = "cap " + (c.q0 && !c.align ? "warn" : "");
     markFlow("cal-still", still); markFlow("cal-bend", bend);
@@ -1810,7 +1810,8 @@
     out.innerHTML = kind === "still"
       ? `<span class="good">Neutral from ${esc(rel.split("/").pop())} (${Object.keys(r.q0).length} IMUs, stillest 3 s at ${r.window_s[0]}–${r.window_s[1]} s, moved ${r.moved_deg}°).</span>` +
         (Object.keys(r.rezeroed || {}).length ? ` <span class="good">Heading restored from this still hold: ${Object.entries(r.rezeroed).map(([n, v]) => `${esc(n)} ${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(1)}°`).join(", ")}.</span>` : "") +
-        ((r.jig_lost || []).length ? ` <span class="warn">${esc(r.jig_lost.join(", "))} restarted between the jig alignment and this still hold: its heading is not aligned. Redo the jig alignment (a), then this still hold.</span>` : "")
+        (Object.keys(r.standing || {}).length ? ` <span class="warn">Jig alignment lost for ${esc(Object.keys(r.standing).join(", "))} (restarted before this still hold): heading taken from the standing posture, yaw offset ${Object.entries(r.standing).map(([n, v]) => `${esc(n)} ${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(1)}°`).join(", ")}. A housing twisted on the back counts 1:1.</span>` : "") +
+        ((r.jig_lost || []).length ? ` <span class="warn">${esc(r.jig_lost.join(", "))} restarted before this still hold and its x axis is not horizontal: no heading. Redo the jig alignment (a), then this still hold.</span>` : "")
       : `<span class="${r.twist_deg > 25 ? "warn" : "good"}">Body axes from ${esc(rel.split("/").pop())} · peak bend ${r.peak_deg.toFixed(0)}°` +
         (r.twist_deg > 25 ? ` · ${r.twist_deg.toFixed(0)}° of twist in the bend: use a straighter trial if angles look mixed` : "") + "</span>";
     if (kind === "still") $("bendRes").innerHTML = "";
@@ -1890,10 +1891,10 @@
       } else if (rz.state === "off") { text = "Participant stands still, upright, for 3 s. Then press Re-zero now."; btn = "Re-zero now"; }
       else text = rz.state === "error" ? String(rz.msg || "") : "Participant stands still, upright, for 3 s.";
     } else if (jl.imus.length) {
-      cls = "bad";
-      title = `${jl.imus.join(", ")} restarted ${jl.stage === "in_cal" ? "between the jig alignment and the still hold" : "after the jig alignment"}`;
-      text = jl.stage === "in_cal" ? "No still stand can restore this heading. Put the IMUs in the jig: redo a · jig alignment, then b · still hold and c · forward bend."
-        : "Capture the jig alignment again (step 3 a) before the IMUs go on the participant.";
+      cls = jl.stage === "in_cal" ? "bad" : "warn";
+      title = `${jl.imus.join(", ")} restarted ${jl.stage === "in_cal" ? "before the still hold" : "after the jig alignment"}`;
+      text = jl.stage === "in_cal" ? "Its heading could not be taken from the standing posture (x axis not horizontal). Redo a · jig alignment, then b · still hold and c · forward bend."
+        : "Its jig alignment is lost. Record the still hold (3 b): it takes this heading from the standing posture, yaw set equal to the other IMUs. Less exact than the jig; to keep the jig's accuracy, capture the jig alignment again first.";
     } else if (last && now - last.when < HB_DONE_S && now >= last.when - 2) {
       cls = last.ok ? "ok" : "warn"; title = "Heading restored"; keep = KEEP;
       text = rzList(last) + (last.ok ? "." : `, from a posture ${nf(last.tilt_mismatch_deg, 0)}° away from the still hold (${last.tilt_mismatch_imu || ""}).`);
@@ -1924,7 +1925,7 @@
   function renderRecRezero() {
     const c = CAL || {}, st = CAL_STALE;
     const txt = !c.q0 ? "Heading: no spine calibration for this participant yet (step 3)."
-      : CAL_JIGLOST.length ? `Heading: ${CAL_JIGLOST.join(", ")} lost the jig alignment (bar at the top).`
+      : CAL_JIGLOST.length && (S && S.spine_cal_jig_lost || {}).stage === "in_cal" ? `Heading: ${CAL_JIGLOST.join(", ")} lost the jig alignment (bar at the top).`
       : !st.length ? "Heading OK: no IMU restarted since the calibration."
       : `Heading: ${st.join(", ")} restarted. Stand still for 3 s (bar at the top).`;
     const m = $("recRezeroMsg");

@@ -1631,6 +1631,13 @@ class App:
         if jig and t_jig and not (c.get("q0") and c.get("align") and c.get("align_when") == jig.get("when")):
             names = [n for n in (jig.get("imus") or {}) if n not in self.excluded and n in self.used]
             return {"imus": [n for n in names if self.imu_started.get(n, 0) > t_jig + 2], "stage": "before_still"}
+        if jig and t_jig and c.get("q0") and "jig_lost" not in c:
+            # a still hold taken by the GUI before 2026-12-07 (it did not check): IMUs that restarted between the jig
+            # alignment and that still hold. Recording the still hold again takes their heading from the standing posture.
+            t_old = self._ts(c.get("when"))
+            if t_old:
+                return {"imus": [n for n in c["q0"] if n not in self.excluded and t_jig + 2 < self.imu_started.get(n, 0) <= t_old + 2],
+                        "stage": "before_still"}
         return {"imus": [n for n in (c.get("jig_lost") or []) if n not in self.excluded], "stage": "in_cal"}
 
     def set_spine_cal(self, body):
@@ -1697,17 +1704,31 @@ class App:
             for n in keep + todo:
                 align[n] = cal["align"][n]
             res = spinecal.still_from_recording(folder, names, align)
+            # lost: jig alignment first, standing posture second (user, 2026-12-07). Their heading is taken from this
+            # still hold: yaw set equal to the other IMUs' (spinecal.standing_headings). What that cannot do stays lost.
+            standing = {}
+            if lost:
+                sh = spinecal.standing_headings(res["q0"], align, lost)
+                align, standing, lost = sh["align"], sh["imus"], sh["failed"]
+                res["q0"] = sh["q0"]
+                now_iso = spinecal.iso_utc(time.time())
+                cal["align_when_imu"] = dict((cal.get("align_when_imu") or {}) if same_jig else {}, **{n: now_iso for n in standing})
+            cal["heading_standing"] = sorted(set(cal.get("heading_standing") or [] if same_jig else []) - set(todo) | set(standing))
             meta = recorder.read_json(os.path.join(folder, "session.json")) or {}
             when = spinecal.iso_utc(os.path.getmtime(os.path.join(folder, "summary.json")))   # end of that recording
             cal.update(q0=res["q0"], B=None, align=align or None, align_when=(jig or {}).get("when"), jig_lost=lost,
                        when=when, source={"still": rel, "still_window_s": res["window_s"], "still_moved_deg": res["moved_deg"]},
                        map=cal.get("map") or {n: n for n in names})
             out = self.set_spine_cal(cal)
-            res.update(rezeroed=({n: rz["imus"][n]["heading_deg"] for n in todo} if rz else {}), heading_kept=keep, jig_lost=lost)
+            res.update(rezeroed=({n: rz["imus"][n]["heading_deg"] for n in todo} if rz else {}), heading_kept=keep, jig_lost=lost,
+                       standing={n: v["yaw_offset_deg"] for n, v in standing.items()})
+            if standing:
+                self.log("warn", "jig alignment lost for " + ", ".join(standing) + " (restarted before this still hold): heading taken "
+                                 "from the standing posture, yaw offset " + ", ".join(f"{n} {v['yaw_offset_deg']:+.1f} deg" for n, v in standing.items()))
             self.log("ok", f"still hold from {rel}: largest movement {res['moved_deg']:.1f} deg ({meta.get('task_name') or ''})")
             if lost:
-                self.log("warn", f"{', '.join(lost)} restarted between the jig alignment and this still hold: "
-                                 "the heading cannot be restored from a stand; capture the jig alignment again")
+                self.log("warn", f"{', '.join(lost)} restarted between the jig alignment and this still hold and its x axis is not "
+                                 "near horizontal, so the standing posture gives no heading: capture the jig alignment again")
         else:
             if not cal.get("q0"):
                 raise RuntimeError("do the still hold first")
