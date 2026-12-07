@@ -583,6 +583,11 @@
     <label class="switch"><input type="checkbox" id="optFill"><span></span> Fill missing frames from the SD copy after Stop</label>
     <label class="switch" title="Off (default): after an IMU restart the bar at the top waits for its Start button, then takes a 3 s still stand. On: the still stand starts by itself as soon as an IMU is flagged (not while a trial records)."><input type="checkbox" id="optRezero"><span></span> Start the 3 s still stand by itself after an IMU restart</label>
     <label class="switch"><input type="checkbox" id="optAuto"><span></span> Reconnect to the last board when the server starts</label>
+    <div class="row magrow">
+      <label class="inl" title="Also record each BNO085's rotation vector (its fusion WITH the magnetometer: heading against magnetic north, the same after every restart) and its magnetic field, next to the game rotation vector (no magnetometer). Nothing else changes: imu.csv, the spine model and every angle keep using the game rotation vector. Each trial gets mag.csv and mag_compare.json, and Review shows how far the two disagree about the relative heading of neighbouring IMUs. Needs Teensy firmware 2.5. Every extra report costs I2C time: start with 10 Hz and watch the Frames rate.">Magnetometer comparison
+        <select id="optMag"><option value="0">Off</option><option value="10">10 Hz</option><option value="50">50 Hz</option><option value="100">100 Hz</option></select></label>
+      <span class="hint" id="magState"></span>
+    </div>
     <div class="row beeprow">
       <label class="switch" title="This PC's speakers sound a high tone when a recording starts and a low tone when it is stopped: task trials, calibration and jig recordings. events.csv gets a beep_start / beep_stop row with the time each tone began."><input type="checkbox" id="optBeep"><span></span> Beep when a recording starts and stops</label>
       <button class="btn small ghost" id="btnBeepTest" title="Play both tones now: high = start, low = stop (check the speaker volume)">Test</button>
@@ -590,6 +595,7 @@
     <dl class="stats" id="imuStats">
       <div><dt>Frames</dt><dd id="imuRate">—</dd></div>
       <div><dt>Accel + gyro</dt><dd id="imuExtras">—</dd></div>
+      <div><dt>Magnetometer</dt><dd id="imuMag">—</dd></div>
       <div><dt>Firmware</dt><dd id="imuFw" class="ellip">—</dd></div>
       <div><dt>IMUs streaming</dt><dd id="imuOk">—</dd></div>
     </dl>
@@ -732,6 +738,7 @@
       <span class="metric yaw"><b>—</b><small>yaw</small></span>
       <span class="metric" title="Share of frames with a new IMU sample (100% = no dropped samples)"><b class="fresh">—</b><small>new data</small></span>
       <span class="metric" title="Times the IMU stopped sending and was set up again"><b class="stalls">0</b><small>stalls</small></span>
+      <span class="metric magm" hidden><b class="magv">—</b><small>magnetometer</small></span>
     </div>
     <div class="podbody">
       <canvas class="cube"></canvas>

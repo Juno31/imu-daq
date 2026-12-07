@@ -497,6 +497,12 @@
     if (navigator.locks) await navigator.locks.request("imuwl-beep", run); else run();
   }
   $("optBeep").onchange = () => tryApi("/api/settings", { beep: $("optBeep").checked });
+  // Magnetometer comparison: rotation vector (with magnetometer) + magnetic field next to the game rotation vector
+  $("optMag").onchange = async () => {
+    const hz = +$("optMag").value;
+    const j = await tryApi("/api/settings", { mag_hz: hz });
+    if (j) toast(hz ? `Magnetometer comparison on (${hz} Hz): trials also get mag.csv` : "Magnetometer comparison off");
+  };
   $("btnBeepTest").onclick = () => { audioOn(); if (!playTone("start")) { setTimeout(() => { playTone("start"); playTone("stop", 0.6); }, 150); } else playTone("stop", 0.6); };
   // ---------------- hardware reset (firmware 2.1: #L #M #P #T, bridge 'Z') ----------------
   async function hwReset(what, target, label) {
@@ -896,6 +902,22 @@
     $("imuExtras").title = !us && inf.fw ? "This firmware does not set the accelerometer / gyroscope interval: they run at the frame rate and "
       + "slow the quaternions to ~64 Hz with six IMUs. Upload teensy_imu_wifi 2.2." : "";
     set("imuFw", inf.fw ? `${inf.fw} ${inf.ver || ""}` : "—", "ellip");
+    {                                                // magnetometer comparison (server "mag"; missing = older server code)
+      const M = S.mag, sel = $("optMag"), want = M ? M.want_hz : 0;
+      if (document.activeElement !== sel) sel.value = String(want || 0);
+      sel.disabled = !M || lock || off || (conn && !M.supported && !want);
+      const accs = M && M.imus ? Object.values(M.imus).map((v) => v.mag_acc) : [];
+      const rv = M && M.rv_hz ? Object.values(M.rv_hz).map(Number).filter((v) => v > 0) : [];
+      if (!M) set("imuMag", "restart the server", "warn");
+      else if (!conn) set("imuMag", want ? `${want} Hz when connected` : "off");
+      else if (!M.supported) set("imuMag", want ? "needs firmware 2.5" : "off · firmware 2.5 needed", want ? "warn" : "");
+      else if (!M.hz) set("imuMag", want ? "switching on…" : "off", want ? "warn" : "");
+      else set("imuMag", `${rv.length ? Math.min(...rv).toFixed(0) : M.hz.toFixed(0)} Hz` + (accs.length ? ` · accuracy ${Math.min(...accs)}/3` : ""),
+        accs.length && Math.min(...accs) < 2 ? "warn" : "good");
+      $("imuMag").title = "Rotation vector rate reached (lowest IMU) and the lowest magnetometer calibration status the BNO085s report (0 unreliable, 1 low, 2 medium, 3 high). A low status improves when the sensor is turned about all three axes.";
+      $("magState").textContent = !M || !conn ? "" : !M.supported ? "Teensy firmware older than 2.5" : M.hz && S.rate_hz < 0.9 * E ? "frames below the frame rate: use a lower rate" : "";
+      $("magState").className = "hint" + ($("magState").textContent ? " warn" : "");
+    }
     const okN = S.pods.filter((p) => p.ok).length;
     set("imuOk", conn && S.pods.length ? `${okN} / ${S.pods.length}` : "—", !conn || !S.pods.length ? "" : okN === S.pods.length ? "good" : "bad");
     $("btnImuRestart").disabled = !conn || !!S.rec || off;
@@ -1283,6 +1305,19 @@
       ps.className = "pill podstate " + (good ? "ok" : p.ok ? "warn" : "bad");
       L.el.querySelector(".fresh").textContent = p.fresh_pct != null ? p.fresh_pct.toFixed(0) + "%" : "—";
       L.el.classList.toggle("dim", !p.ok);
+      // magnetometer comparison on: the BNO085's magnetometer status, field strength, and the turn about the vertical
+      // from this IMU's game rotation vector frame to its rotation vector (magnetic) frame
+      const mm = L.el.querySelector(".magm"), m = S.mag && S.mag.imus && S.mag.imus[p.name];
+      mm.hidden = !m;
+      if (m) {
+        const t = `${m.mag_acc}/3 · ${m.field_uT.toFixed(0)} µT` + (m.delta_deg != null ? ` · Δ ${m.delta_deg.toFixed(1)}°` : "");
+        const b = mm.querySelector(".magv"); if (b.textContent !== t) b.textContent = t;
+        mm.classList.toggle("warn", m.mag_acc < 2);
+        mm.title = `Magnetometer calibration status ${m.mag_acc} of 3 (0 unreliable, 1 low, 2 medium, 3 high) · rotation vector status ${m.rv_acc} of 3, ` +
+          `the BNO085's own heading accuracy estimate ${m.rv_err_deg.toFixed(1)}° · field strength ${m.field_uT.toFixed(1)} µT ` +
+          `(it changes where steel or electronics bend the field) · Δ = heading of the rotation vector (with magnetometer) minus the game rotation vector's; ` +
+          `its start value is arbitrary, and it stays constant while both agree.`;
+      }
     }
   }
   function onRows(rows) {

@@ -170,6 +170,7 @@ async function openRec(rel) {
   // a trial recorded with IMU recording off (meta.no_imu) has no IMU either: the same layout, with its video if any
   $("rvBody").classList.toggle("emgonly", emgOnly || !!D.meta.no_imu);
   renderInfo(); derive(); buildTracks(); renderList(); setupVideo();
+  loadMag(rel, my);
   update(true);                               // plots do not wait for the 3D model
   await spineReady;
   if (my !== loadSeq || !spine) return;
@@ -896,3 +897,60 @@ try { TASKS = await (await fetch("/static/tasks.json", { cache: "no-store" })).j
 await loadList();
 const want = new URLSearchParams(location.search).get("rel") || LS.get("last", "");
 if (want && SESS.some((s) => s.rel === want)) openRec(want);
+
+// ---------------- magnetometer comparison (mag_compare.json of a trial recorded with it on) ----------------
+const MAG_COL = ["--c1", "--c2", "--c3", "--c4", "--c5", "--c6"];
+async function loadMag(rel, my) {
+  const card = $("rvMagCard");
+  card.classList.add("hidden");
+  let j;
+  try { j = await (await fetch("/api/mag_compare?rel=" + encodeURIComponent(rel))).json(); } catch (e) { return; }
+  if (my !== loadSeq || !j || !j.has) return;
+  card.classList.remove("hidden");
+  if (!j.result) { $("rvMagHint").textContent = j.error || "no result yet"; $("rvMagPairs").innerHTML = $("rvMagImus").innerHTML = ""; $("rvMagNote").textContent = ""; drawMag(null); return; }
+  const R = j.result, f = (v, d = 1) => (v == null ? "—" : (+v).toFixed(d));
+  const imus = Object.entries(R.imus);
+  $("rvMagHint").textContent = `${imus.length} IMUs · ${imus.length ? f(imus[0][1].rate_hz, 0) : "?"} Hz · ${R.source.join(" + ")}`;
+  $("rvMagPairs").innerHTML = `<tr><th>Pair</th><th title="Largest minus smallest disagreement during the trial">Disagreement range</th>` +
+    `<th title="Root mean square about the first second">RMS</th><th title="Last second minus first second">End − start</th>` +
+    `<th title="Change of the sensor-to-sensor orientation, first vs last second, game rotation vector">Return, game</th>` +
+    `<th title="The same with the rotation vector (with magnetometer)">Return, magnetometer</th><th title="Both IMUs within ${R.still_deg}° of still in the first and the last second">Still at both ends</th></tr>` +
+    R.pairs.map((p) => `<tr><td>${p.pair}</td><td>${f(p.range_deg)}°</td><td>${f(p.rms_deg)}°</td><td>${f(p.end_minus_start_deg)}°</td>` +
+      `<td>${f(p.return.game_deg)}°</td><td>${f(p.return.rv_deg)}°</td><td>${p.return.still_start && p.return.still_end ? "yes" : "no"}</td></tr>`).join("");
+  const low = (a) => (+a["0"] || 0) + (+a["1"] || 0);
+  $("rvMagImus").innerHTML = `<tr><th>IMU</th><th title="Change of this IMU's own heading difference (magnetometer minus game) during the trial">Heading difference range</th>` +
+    `<th>End − start</th><th title="Mean and range of the magnetic field strength at the sensor">Field µT</th>` +
+    `<th title="Samples with magnetometer calibration status 0 or 1 (unreliable / low)">Low accuracy</th>` +
+    `<th title="The BNO085's own heading accuracy estimate, median">Own estimate</th><th title="Largest tilt disagreement between the two quaternions (should be near 0)">Tilt mismatch</th></tr>` +
+    imus.map(([n, v]) => `<tr><td>${n}</td><td>${f(v.range_deg)}°</td><td>${f(v.end_minus_start_deg)}°</td>` +
+      `<td>${v.field_uT ? `${f(v.field_uT.mean, 0)} (${f(v.field_uT.min, 0)}–${f(v.field_uT.max, 0)})` : "—"}</td>` +
+      `<td>${(100 * low(v.mag_accuracy) / Math.max(1, v.samples)).toFixed(0)}%</td><td>${v.rv_err_deg ? f(v.rv_err_deg.median) + "°" : "—"}</td>` +
+      `<td>${f(v.tilt_mismatch_deg.max)}°</td></tr>`).join("");
+  $("rvMagNote").textContent = `For scale, the BNO085 data sheet's nominal figures: rotation vector ${R.reference.rv_static_deg}° static / ` +
+    `${R.reference.rv_dynamic_deg}° dynamic rotation error; game rotation vector heading drift ${R.reference.game_heading_drift_deg_per_min}°/min. ` +
+    `Files in the trial folder: mag.csv, mag_compare.json.`;
+  drawMag(R);
+}
+function drawMag(R) {
+  const c = $("rvMagPlot"), dpr = Math.min(2, window.devicePixelRatio || 1), w = c.clientWidth, h = c.clientHeight;
+  if (!w || !h) return;
+  c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
+  const g = c.getContext("2d"); g.scale(dpr, dpr); g.clearRect(0, 0, w, h);
+  const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+  const S = R ? Object.entries(R.series.dd) : [];
+  if (!S.length) return;
+  let lo = -1, hi = 1, t1 = 1;
+  for (const [, s] of S) { for (const v of s.deg) { lo = Math.min(lo, v); hi = Math.max(hi, v); } t1 = Math.max(t1, s.t[s.t.length - 1]); }
+  const padL = 40, padB = 18, padT = 16, X = (t) => padL + (w - padL - 8) * t / t1, Y = (v) => padT + (h - padT - padB) * (hi - v) / (hi - lo);
+  g.font = "11px ui-monospace, Consolas, monospace"; g.fillStyle = css("--text-3") || "#888"; g.strokeStyle = css("--border") || "#ccc"; g.lineWidth = 1;
+  for (const v of [lo, 0, hi]) { g.beginPath(); g.moveTo(padL, Y(v)); g.lineTo(w - 8, Y(v)); g.stroke(); g.fillText(v.toFixed(1) + "°", 2, Y(v) + 4); }
+  g.fillText("0 s", padL, h - 4); g.fillText(t1.toFixed(0) + " s", w - 40, h - 4);
+  const fallback = ["#e4572e", "#17bebb", "#ffc914", "#76b041", "#7d5ba6", "#2e86ab"];
+  S.forEach(([name, s], k) => {
+    const col = css(MAG_COL[k % 6]) || fallback[k % 6];
+    g.strokeStyle = col; g.lineWidth = 1.5; g.beginPath();
+    s.t.forEach((t, i) => (i ? g.lineTo(X(t), Y(s.deg[i])) : g.moveTo(X(t), Y(s.deg[i])))); g.stroke();
+    g.fillStyle = col; g.fillText(name, padL + 8 + k * 70, 11);
+  });
+}
+window.addEventListener("resize", () => { if (!$("rvMagCard").classList.contains("hidden")) loadMag(LS.get("last", ""), loadSeq); });

@@ -3,7 +3,8 @@ port, ESP-NOW to the bridge; firmware/esp32_espnow_dongle) or over USB (the Teen
 
 Both carry the same packets (see firmware/teensy_imu_wifi/teensy_imu_wifi.ino):
     A5 | type u8 | len u16 | payload | Fletcher-16 over type, len and payload
-    'F' frame, 'X' accelerometer + gyroscope of the next frame (extras on), 'T' text line, 'D' SD file chunk,
+    'F' frame, 'X' accelerometer + gyroscope of the next frame (extras on), 'M' rotation vector (with magnetometer) +
+    magnetic field of the next frame (magnetometer comparison on, firmware 2.5), 'T' text line, 'D' SD file chunk,
     'B' status of the bridge ("@bridge ...", WiFi and dongle) and of the dongle ("@dongle ...", "@seen ...")
 Commands to the Teensy: over WiFi and the dongle as 'C' packets, over USB as plain characters (after 'b' = packets
 on USB). 'Z' packets are for the bridge, 'Y' packets for the dongle.
@@ -69,6 +70,26 @@ def decode_extras(p):
             "acc_new": [(ab >> i) & 1 for i in range(n)], "gyr_new": [(gb >> i) & 1 for i in range(n)]}
 
 
+def decode_mag(p):
+    """'M' payload -> dict(frame, qm [[w,x,y,z] per IMU] rotation vector (with magnetometer), rv_err [rad] its accuracy
+    estimate, mag [[uT]*3] calibrated field in sensor axes, rv_acc / mag_acc [0 unreliable .. 3 high], rv_new[], mag_new[])"""
+    if len(p) < 7:
+        return None
+    frame, n, rb, mb = struct.unpack_from("<IBBB", p, 0)
+    if len(p) < 7 + 17 * n:
+        return None
+    out = {"frame": frame, "qm": [], "rv_err": [], "mag": [], "rv_acc": [], "mag_acc": [],
+           "rv_new": [(rb >> i) & 1 for i in range(n)], "mag_new": [(mb >> i) & 1 for i in range(n)]}
+    for i in range(n):
+        v = struct.unpack_from("<4hh3hB", p, 7 + 17 * i)
+        out["qm"].append([v[k] * Q14 for k in range(4)])
+        out["rv_err"].append(v[4] / 4096.0)
+        out["mag"].append([v[5 + k] / 16.0 for k in range(3)])
+        out["rv_acc"].append(v[8] & 3)
+        out["mag_acc"].append((v[8] >> 2) & 3)
+    return out
+
+
 def decode_frame(p):
     """'F' payload -> dict(frame, t_us, ok[], fresh[], q[[w,x,y,z]...], age_us[])"""
     if len(p) < 11:
@@ -126,9 +147,10 @@ class Parser:
 
 
 class Link:
-    def __init__(self, on_frame, on_text, on_dump=None, on_bridge=None, on_state=None, on_extras=None):
+    def __init__(self, on_frame, on_text, on_dump=None, on_bridge=None, on_state=None, on_extras=None, on_mag=None):
         self.on_frame, self.on_text, self.on_dump, self.on_bridge = on_frame, on_text, on_dump, on_bridge
         self.on_extras = on_extras
+        self.on_mag = on_mag
         self.on_state = on_state or (lambda *a: None)
         self.kind = None            # "wifi" / "usb" / "dongle"
         self.addr = None
@@ -277,6 +299,10 @@ class Link:
             x = decode_extras(p)
             if x:
                 self.on_extras(x)
+        elif t == "M" and self.on_mag:
+            m = decode_mag(p)
+            if m:
+                self.on_mag(m)
         elif t == "T":
             self.on_text(p.decode("utf-8", "replace"))
         elif t == "D" and self.on_dump and len(p) >= 4:
