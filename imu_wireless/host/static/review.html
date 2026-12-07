@@ -121,6 +121,17 @@
               <div class="seg" id="rvEmgScale" title="Vertical scale"><button data-v="each" class="on">Per channel</button><button data-v="same">Shared</button></div></div>
             <div class="rv-tracks" id="rvEmgTracks"></div>
           </section>
+          <section class="card rv-plotcard hidden" id="rvMagCard"><!-- shown when the trial has mag.csv (magnetometer comparison) -->
+            <div class="fileshead"><h2>Magnetometer comparison</h2><span class="hint" id="rvMagHint"></span></div>
+            <p class="cap">Rotation vector (BNO085 fusion with the magnetometer) against the game rotation vector (without), recorded side by side.
+              The two can only differ by a turn about the vertical. <b>Disagreement</b> = how far that turn of the upper IMU moved away from the
+              lower one's during the trial: the difference between the two methods in the relative heading of the pair (0 = they agree).
+              <b>Return</b> = change of the sensor-to-sensor orientation between the first and the last second, per method; it is that method's own
+              error when the posture was the same (still stand) at both ends.</p>
+            <canvas class="rv-magplot" id="rvMagPlot"></canvas>
+            <div class="rv-magtables"><table class="rv-magt" id="rvMagPairs"></table><table class="rv-magt" id="rvMagImus"></table></div>
+            <p class="cap" id="rvMagNote"></p>
+          </section>
         </div>
       </div>
     </div>

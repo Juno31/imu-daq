@@ -136,3 +136,29 @@ body:not([data-route="record"]) .shell > .layout { grid-column: 1; }
 .lt-out { min-height: 4.2em; white-space: normal; overflow-wrap: anywhere; }
 .frow label.nw { display: inline-flex; flex-direction: row; margin: 0; align-items: center; gap: 5px; white-space: nowrap; flex: 0 0 auto; }
 .frow label.nw input { flex: 0 0 auto; width: auto; margin: 0; }
+
+/* ---------------- heading check bar (after an IMU restart; app.js renderHeading) ----------------
+   Fixed under the top bar and drawn over the page: it appears and goes without moving anything (no layout shift). */
+.hbar { position: fixed; top: 66px; left: 50%; transform: translateX(-50%); z-index: 40; display: flex; align-items: center; gap: 12px;
+  width: min(920px, calc(100% - 32px)); min-height: 52px; padding: 9px 14px; border-radius: 12px; font-size: 13.5px; line-height: 1.35;
+  background: var(--surface); color: var(--text); border: 1.5px solid var(--warn); box-shadow: 0 10px 32px rgba(0, 0, 0, .38); }
+.hbar.hidden { display: none; }
+.hbar.warn { background: var(--warn-soft); border-color: var(--warn); }
+.hbar.bad { background: var(--bad-soft); border-color: var(--bad); }
+.hbar.ok { background: var(--ok-soft); border-color: var(--ok); }
+.hbar .hb-ic { flex: none; width: 20px; height: 20px; color: var(--warn); }
+.hbar.bad .hb-ic { color: var(--bad); } .hbar.ok .hb-ic { color: var(--ok); }
+.hbar .hb-txt { flex: 1; min-width: 0; }
+.hbar .hb-txt b { margin-right: 8px; color: var(--warn); }
+.hbar.bad .hb-txt b { color: var(--bad); } .hbar.ok .hb-txt b { color: var(--ok); }
+.hbar .hb-keep { display: block; font-size: 12px; color: var(--text-2); }
+.hbar .hb-prog { flex: none; display: flex; align-items: center; gap: 8px; width: 210px; font-size: 12.5px; }
+.hbar .hb-prog.hidden, .hbar .btn.hidden { display: none; }
+.hbar .hb-prog .bar { flex: 1; height: 10px; border-radius: 99px; overflow: hidden; background: var(--surface-2); border: 1px solid var(--border-strong); }
+.hbar .hb-prog .bar i { display: block; height: 100%; width: 0; background: var(--warn); transition: width .25s linear; }
+.hbar.hold .hb-prog .bar i { background: var(--ok); }
+.hbar .hb-prog .mono { width: 62px; text-align: right; white-space: nowrap; }
+.hbar .btn { flex: none; }
+.hbar .hb-x { flex: none; width: 28px; height: 28px; border: 0; border-radius: 8px; background: transparent; color: var(--text-2); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.hbar .hb-x:hover { background: var(--surface-2); color: var(--text); }
+.rzrow .rzmsg.link { cursor: pointer; text-decoration: underline; }

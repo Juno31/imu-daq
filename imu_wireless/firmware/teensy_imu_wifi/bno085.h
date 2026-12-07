@@ -17,6 +17,12 @@
 //   i2c        10 I2C transfers in a row failed (wiring / contact / bus)
 //   silent     it answers but sent no report for LOST_US
 //   selfreset  it sent its "reset complete" message by itself: the chip restarted (its supply dipped, or ESD)
+// MAGNETOMETER (firmware 2.5, magUs > 0, command "#V"): next to the game rotation vector the BNO085 also sends its
+// rotation vector (report 0x05: accelerometer + gyroscope + MAGNETOMETER, heading against magnetic north, so the same
+// after every restart) and the calibrated magnetic field (0x03), every magUs. Both are only stored here (qm, rvErr,
+// rvAcc, mag, magAcc); the game rotation vector stays the quaternion of the frames. This is for comparing the two
+// indoors: steel and electronics bend the field, and then the rotation vector's heading is wrong by a different
+// amount at every sensor.
 // RESET ONLY AS THE LAST STEP (firmware 2.6). Nothing here resets an IMU whose heading may still be good until the
 // gentler steps have had time:
 //   - it does not answer at its address (its mux does): it is looked for every 0.2 s for holdUs (30 s) before the reset.
@@ -64,6 +70,13 @@ public:
   int16_t acc[3] = {0, 0, 0};           // accelerometer, Q8 m/s^2 (with 'extras' on)
   int16_t gyr[3] = {0, 0, 0};           // calibrated gyroscope, Q9 rad/s
   bool accNew = false, gyrNew = false;
+  int16_t qm[4] = {16384, 0, 0, 0};     // rotation vector (with magnetometer) w x y z, Q14 (with magUs > 0)
+  int16_t rvErr = 0;                    // its accuracy estimate from the BNO085, Q12 rad
+  uint8_t rvAcc = 0;                    // its status bits (0 unreliable .. 3 high)
+  int16_t mag[3] = {0, 0, 0};           // calibrated magnetic field, Q4 uT
+  uint8_t magAcc = 0;                   // magnetometer calibration status (0 unreliable .. 3 high)
+  bool rvNew = false, magNew = false;
+  uint32_t rvWin = 0, magWin = 0;       // reports since the last "@stat"
   uint32_t lastRepUs = 0;
   uint32_t reports = 0, reportsWin = 0, errors = 0, resets = 0, polls = 0, emptyPolls = 0, starts = 0, pulses = 0;
   // why it last left RUN, and how it came back (for the "@pod" lines and 's')
@@ -93,6 +106,7 @@ public:
   static uint32_t lostUs;               // no report for this long while running = lost
   static bool extras;                   // also stream accelerometer + gyroscope (every recording; six-face jig calibration)
   static uint32_t extrasUs;             // their report interval, us (EXTRAS_US in the .ino; 20000 = 50 Hz)
+  static uint32_t magUs;                // rotation vector + magnetic field report interval, us; 0 = off ("#V")
   static void (*onState)(Bno085&);      // called when reason changes (the .ino prints "@pod ...")
 
   // look = first see whether it is still running from before (Teensy restart); false after its bus was power-cycled
@@ -112,7 +126,7 @@ public:
   void halt(const char* why) { resume = false; resuming = false; adopt = false; setReason(why, false); phase = RETRY; pending = 0; nextUs = micros() + 3600000000UL; }
   bool hasRst() const { return rstPin >= 0; }
   void rstLevel(bool high) { if (rstPin >= 0) digitalWrite(rstPin, high ? HIGH : LOW); }
-  void reconfigure() { cfgStep = 0; cfgPending = phase == RUN; }   // send the Set Feature commands again (extras changed)
+  void reconfigure() { cfgStep = 0; cfgPending = phase == RUN; }   // send the Set Feature commands again (extras / magnetometer changed)
   bool ok() const { return phase == RUN; }
   bool step(uint32_t now);              // at most one I2C transaction; true if it used the bus
 
@@ -121,9 +135,12 @@ private:
   uint16_t pending = 0;                 // packet length from the last header read: the packet is read next
   uint8_t seq[6] = {0, 0, 0, 0, 0, 0};  // SHTP sequence number per channel (host -> IMU)
   uint8_t errRun = 0, tries = 0, duds = 0;
-  uint8_t cfgStep = 0;                  // which Set Feature command is next (GRV, accelerometer, gyroscope)
+  uint8_t cfgStep = 0;                  // which Set Feature command is next (GRV, accelerometer, gyroscope, RV, field)
   bool cfgPending = false;              // RUN: Set Feature commands still to send
   bool sendFeature(uint32_t now);
+public:
+  static const uint8_t NFEATURES = 5;   // Set Feature commands per configuration
+private:
   bool resetSeen = false, gotAny = false;
   bool pulseFirst = false;              // START: pulse RST before looking for the IMU (it may not answer at all)
   bool justPulsed = false;              // ... and then it is already booting: no second reset

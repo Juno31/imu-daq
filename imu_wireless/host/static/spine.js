@@ -208,9 +208,9 @@ function updateGate() {
   document.documentElement.classList.toggle("uncal", !ok);
   $("calGate").classList.toggle("hidden", ok);
   if (ok) return;
-  $("calGateTitle").textContent = stale.length ? `${stale.join(", ")} restarted: recalibrate` : still ? "Forward bend not done" : "Static calibration not done";
+  $("calGateTitle").textContent = stale.length ? `${stale.join(", ")} restarted: 3 s still stand` : still ? "Forward bend not done" : "Static calibration not done";
   $("calGateText").textContent = stale.length
-    ? "An IMU restarted after the calibration, so its heading changed and the model would be wrong. Re-zero the heading in Calibration (5 s still stand, sensors stay on), or redo the jig alignment, still hold and forward bend."
+    ? "An IMU restarted, so its heading changed and the model would be wrong. Have the participant stand still, upright, and press Start in the bar at the top of IMU Wireless: the heading is restored after 3 s. The jig alignment, still hold and forward bend are kept."
     : still
     ? "The neutral posture is set, but the body's left–right axis is missing: flexion, side bend and rotation would be mixed."
     : "The spine model is shown once the participant's neutral posture and body axes are known.";

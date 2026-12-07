@@ -316,6 +316,32 @@ A drawer on the right, as in the IMU DAQ GUI:
   output delay, which has not been checked against a microphone: for frame-accurate video sync keep using the tap.
   MVC / RVC trials have their own cue beeps on that page.
 
+### Magnetometer comparison (firmware 2.5)
+
+*Settings → IMU recording → Magnetometer comparison* (Off / 10 / 50 / 100 Hz). The orientation the GUI records and
+uses is the BNO085 **game rotation vector** (accelerometer + gyroscope): no magnetometer, so its heading starts
+wherever the IMU started and is lost by a restart. With the comparison on, each BNO085 *also* sends its **rotation
+vector** (the same fusion with the magnetometer: heading against magnetic north, the same after every restart) and its
+calibrated magnetic field. Nothing else changes: `imu.csv`, the spine model, the calibrations and every angle keep
+using the game rotation vector. This is for finding out, in the room where you measure, whether the magnetometer
+heading is good enough to use: steel and electronics bend the field indoors, by a different amount at every sensor.
+
+- Board: `#V0` off, `#V1` / `#V5` / `#V9` = 10 / 50 / 100 Hz (`@info … mag_us=`; off at power-up, the GUI switches it
+  on again). `@stat` gains `mhz=` (rotation vector rate per IMU), `racc=` / `macc=` (rotation vector / magnetometer
+  accuracy, 0 unreliable … 3 high). The SD file gains per IMU `mw mx my mz rv_err bx by bz rv_acc mag_acc rv_new mag_new`.
+  Every extra report costs I2C time (see *I2C budget*): start with 10 Hz and check that *Frames* stays at 100 Hz.
+- Trial folder: `mag.csv` (one row per frame with a new sample, joined to `imu.csv` by `frame`) and
+  `mag_compare.json` (`host/mag_compare.py`, also `python mag_compare.py <trial folder>`).
+- IMU cards: magnetometer accuracy, field strength, and Δ = heading of the rotation vector minus the game rotation
+  vector's. Review: a *Magnetometer comparison* card.
+- What is compared: both quaternions agree on "up", so `q_rv = Rz(δ) · q_game`. δ of one IMU is constant while neither
+  is wrong. For a pair of neighbours, `δ_upper − δ_lower` (minus its start value) is the disagreement of the two methods
+  about the pair's relative heading. *Return* (first vs last second, per method) is that method's own error when the
+  posture is the same at both ends; with the sensors fixed in the jig and carried through the measuring space, any
+  change of the sensor-to-sensor orientation (`rel_max`) is error.
+- Over the USB dongle the bridge sends the `M` packets on its reliable channel (they can arrive after their frame; the
+  PC matches by frame number). The SD copy holds every sample; the comparison reads it when it was fetched.
+
 ### GoPro cameras (USB)
 
 `host/gopro.py` is the IMU DAQ GUI's module (`host/gopro.py` at the repository root), USB only here. HERO9 Black and
@@ -431,6 +457,7 @@ Packets in both directions: `A5 | type | length u16 | payload | Fletcher-16`.
 | `F` | Teensy → PC | frame u32, t_us u32, ok bits, fresh bits, IMU count, per IMU w x y z (int16, Q14), per IMU age_us (int32) |
 | `X` | Teensy → PC | accelerometer (Q8 m/s²) and gyroscope (Q9 rad/s) of the next frame, only with extras on (`a` / `A`) |
 | `T` | Teensy → PC | a text line: `#…` log, `@info`, `@stat` (every second), `@pod` (IMU scan result), `@pong`, `@rec start/stop`, `@dump …`, `@reset …` |
+| `M` | Teensy → PC | magnetometer comparison on (`#V`, firmware 2.5), before a frame with a new sample: frame u32, npods u8, rotation-vector-new bits u8, field-new bits u8, per IMU rotation vector w x y z (int16 Q14), accuracy estimate (int16 Q12 rad), field x y z (int16 Q4 µT), status u8 (bits 1:0 rotation vector, 3:2 magnetometer accuracy) |
 | `D` | Teensy → PC | SD file bytes: offset u32 + data (the PC confirms every 4 KB with `n`) |
 | `B` | bridge → PC | `@bridge name=… mode=sta/ap ip=… rssi=… now=… via=tcp/now …` every second (`now_*`: the ESP-NOW side) |
 | `B` | dongle → PC | `@dongle name=… link=0/1 peer=… ch=… rssi=… rate=… pair=… rx_s=… lost=… retx=…` every second, and `@seen name=… mac=… rssi=… linked=…` per bridge heard |

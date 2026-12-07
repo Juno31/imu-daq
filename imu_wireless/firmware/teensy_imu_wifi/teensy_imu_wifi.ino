@@ -38,6 +38,13 @@
 //    'X' extras: sent just before its frame when extras are on: frame u32, npods u8, acc-new bits u8, gyro-new bits u8,
 //                per IMU ax ay az (int16 Q8 m/s^2), gx gy gz (int16 Q9 rad/s). Sent with every frame; the values are
 //                the newest sample (EXTRAS_US, 50 Hz) and the new bits say which frames got a new one.
+//    'M' magnet: while the magnetometer comparison is on ("#V"), sent just before every frame in which at least one IMU
+//                has a new rotation vector or field sample (not with every frame): frame u32, npods u8,
+//                rotation-vector-new bits u8, field-new bits u8, per IMU rotation vector w x y z (int16 Q14), its accuracy
+//                estimate (int16 Q12 rad), magnetic field x y z (int16 Q4 uT), status u8 (bits 1:0 rotation vector
+//                accuracy, bits 3:2 magnetometer calibration accuracy; 0 unreliable .. 3 high). Every IMU's newest
+//                sample; the new bits say whose are new in this frame. (The ESP-NOW bridge sends 'M' on its reliable
+//                channel, so over the dongle it can reach the PC after its frame: the PC matches by frame number.)
 //    'D' chunk : SD file bytes: offset u32, then data          ('B' = bridge status, added by the ESP32)
 //   PC -> Teensy on Serial2: 'C' packets, payload = command characters (framed: the ESP32's boot log on its TX pin (D6)
 //   can never be taken for a command). On USB, plain characters work too (Arduino Serial Monitor).
@@ -54,6 +61,12 @@
 //            #L0..#L5 one IMU (RST pin, else soft reset), #La all | #Ma / #Mb mux | #Pa / #Pb power-cycle a bus
 //            #T reboot the Teensy | #A1 / #A0 automatic resets on / off | #? show what is wired (@info)
 //            #S1 / #S2 / #S4 streaming I2C clock 100 / 200 / 400 kHz (both buses; back to I2C_RUN_HZ at power-up)
+//  MAGNETOMETER COMPARISON (firmware 2.5; answered with "@mag us=N", then @info and the columns; not while recording):
+//            #V0 off (as at power-up) | #V1 / #V5 / #V9 also stream every BNO085's rotation vector (the fusion WITH the
+//            magnetometer) and its calibrated magnetic field at 10 / 50 / 100 Hz. The game rotation vector stays the
+//            orientation of the frames; the rotation vector only rides along ('M' packets, extra SD columns), so the
+//            two can be compared in the same recording. Every extra report costs bus time: "@stat ... hz=" shows
+//            whether the quaternions still come at the frame rate, "mhz=" the rate of the rotation vectors.
 //  AUTOMATIC (AUTO_RESET), gentlest step first, a reset only for the part that shows the fault (2.6):
 //  - one IMU: looked for without a reset for 30 s (bno085.h), then hard-reset (RST wired) / soft-reset.
 //  - a bus with none of its IMUs running: bus recovery after 2 s and then every 5 s (SCL clocks: resets nothing, also
@@ -69,6 +82,8 @@
 //
 //  SD / USB text, one line per frame:  F,frame,t_us, per IMU ok,fresh,w,x,y,z, then per IMU age_us
 //  (with extras on, then per IMU ax,ay,az [m/s^2], gx,gy,gz [rad/s], acc_new, gyr_new)
+//  (with the magnetometer comparison on, then per IMU mw,mx,my,mz rotation vector, rv_err [rad], bx,by,bz [uT],
+//   rv_acc, mag_acc [0..3], rv_new, mag_new)
 //  BOARD: Teensy 4.1, USB Type "Serial". No extra library (SdFat comes with Teensyduino).
 // =====================================================================
 #include <Wire.h>
@@ -208,6 +223,17 @@ void sendExtras(uint32_t fr, uint8_t accBits, uint8_t gyrBits) {
   linkPkt('X', b, n, false);
 }
 
+void sendMag(uint32_t fr, uint8_t rvBits, uint8_t magBits) {
+  uint8_t b[7 + NIMU * 17]; int n = 0;                  // per IMU: 8 quaternion + 2 estimate + 6 field + 1 status
+  memcpy(b, &fr, 4); n = 4;
+  b[n++] = NIMU; b[n++] = rvBits; b[n++] = magBits;
+  for (int i = 0; i < NIMU; i++) {
+    memcpy(b + n, imus[i].qm, 8); n += 8; memcpy(b + n, &imus[i].rvErr, 2); n += 2; memcpy(b + n, imus[i].mag, 6); n += 6;
+    b[n++] = (imus[i].rvAcc & 3) | (imus[i].magAcc & 3) << 2;
+  }
+  linkPkt('M', b, n, false);
+}
+
 void sendFrame(uint32_t fr, uint32_t t, uint8_t freshBits) {
   uint8_t b[11 + NIMU * 12]; int n = 0; uint8_t okBits = 0;
   memcpy(b + n, &fr, 4); n += 4; memcpy(b + n, &t, 4); n += 4;
@@ -225,9 +251,25 @@ int headerLine(char* b, int n) {
   if (Bno085::extras)
     for (int i = 0; i < NIMU; i++) { const char* m = imus[i].name;
       L += snprintf(b + L, n - L, ",%s_ax,%s_ay,%s_az,%s_gx,%s_gy,%s_gz,%s_acc_new,%s_gyr_new", m, m, m, m, m, m, m, m); }
+  if (Bno085::magUs)
+    for (int i = 0; i < NIMU; i++) { const char* m = imus[i].name;
+      L += snprintf(b + L, n - L, ",%s_mw,%s_mx,%s_my,%s_mz,%s_rv_err,%s_bx,%s_by,%s_bz,%s_rv_acc,%s_mag_acc,%s_rv_new,%s_mag_new",
+                    m, m, m, m, m, m, m, m, m, m, m, m); }
   return L;
 }
-void printHeader() { char b[900]; headerLine(b, sizeof b); say("# columns: %s", b); }
+const int HEADER_MAX = 2000;                               // the longest header line (extras + magnetometer: ~1500)
+// the header is longer than one text packet (say(): 960 characters): sent in pieces, cut at commas
+void printHeader() {
+  static char b[HEADER_MAX];
+  int L = headerLine(b, sizeof b), i = 0, part = 0;
+  while (i < L) {
+    int e = min(L, i + 900);
+    if (e < L) while (e > i && b[e] != ',') e--;
+    char keep = b[e]; b[e] = 0;
+    say(part++ ? "# columns+ %s" : "# columns: %s", b + i);
+    b[e] = keep; i = e;
+  }
+}
 
 // ---------------- watchdog: a hang resets the Teensy after ~2 s ----------------
 uint32_t resetCause = 0;
@@ -262,15 +304,16 @@ void printInfo() {
     L += snprintf(pl + L, sizeof pl - L, "%s%s:%s%d:%02X:%d", i ? "," : "", imus[i].name, imus[i].bus->name, imus[i].ch, imus[i].addr, imus[i].ok());
   char rst[8]; for (int i = 0; i < NIMU; i++) rst[i] = imus[i].hasRst() ? '1' : '0'; rst[NIMU] = 0;
   // srsr = why the Teensy last started (SRC_SRSR, read at power-up); resume=1: lost IMUs are first looked for without a reset
+  // mag_us: interval of the rotation vector + magnetic field reports (0 = magnetometer comparison off, "#V")
   say("@info fw=%s ver=%s frame_us=%lu report_us=%lu extras_us=%lu npods=%d pods=%s sd=%d link_baud=%lu i2c=%lu extras=%d"
-      " imu_rst=%s mux_rst=%d%d bus_pwr=%d%d auto_reset=%d boot_bus=%s fetch=1 srsr=%lX resume=%d", FW_NAME, FW_VERSION,
+      " imu_rst=%s mux_rst=%d%d bus_pwr=%d%d auto_reset=%d boot_bus=%s fetch=1 srsr=%lX resume=%d mag_us=%lu", FW_NAME, FW_VERSION,
       (unsigned long)FRAME_US, (unsigned long)Bno085::reportUs, (unsigned long)Bno085::extrasUs, NIMU, pl, USE_SD ? 1 : 0, (unsigned long)LINK_BAUD, (unsigned long)busA.runHz,
       Bno085::extras ? 1 : 0, rst, MUX_RST[0] >= 0, MUX_RST[1] >= 0, BUS_PWR[0] >= 0, BUS_PWR[1] >= 0, autoReset ? 1 : 0, bb,
-      (unsigned long)resetCause, Bno085::resumeFirst ? 1 : 0);
+      (unsigned long)resetCause, Bno085::resumeFirst ? 1 : 0, (unsigned long)Bno085::magUs);
 }
 
 void printStat(uint32_t winUs) {
-  char b[460]; int L = snprintf(b, sizeof b, "@stat frame=%lu rec=%d recframes=%lu", (unsigned long)frame, recording ? 1 : 0, (unsigned long)recFrames);
+  char b[700]; int L = snprintf(b, sizeof b, "@stat frame=%lu rec=%d recframes=%lu", (unsigned long)frame, recording ? 1 : 0, (unsigned long)recFrames);
 #if USE_SD
   L += snprintf(b + L, sizeof b - L, " sd=%s file=%s ovr=%lu dump=%d free_mb=%lu", sdOk ? "ok" : "missing",
       trialOpen ? trialName : (lastTrial[0] ? lastTrial : "-"), (unsigned long)sdOverruns, dumping ? 1 : 0, (unsigned long)sdFreeMb);
@@ -287,6 +330,15 @@ void printStat(uint32_t winUs) {
   L += snprintf(b + L, sizeof b - L, " i2c_err=%lu,%lu missed=%lu link_drop=%lu link_bad=%lu link_rx=%lu maxloop=%lu up_s=%lu",
       (unsigned long)busA.errors, (unsigned long)busB.errors, (unsigned long)missedEdges, (unsigned long)linkDropped,
       (unsigned long)linkBadRx, (unsigned long)linkRxOk, (unsigned long)maxLoopUs, (unsigned long)(millis() / 1000));
+  if (Bno085::magUs) {                                     // magnetometer comparison: rotation vector rate, and per IMU
+    L += snprintf(b + L, sizeof b - L, " mhz=");           // rotation vector accuracy (racc) / magnetometer accuracy (macc)
+    for (int i = 0; i < NIMU; i++) L += snprintf(b + L, sizeof b - L, "%s%s:%.1f", i ? "," : "", imus[i].name, imus[i].rvWin * 1e6f / winUs);
+    L += snprintf(b + L, sizeof b - L, " racc=");
+    for (int i = 0; i < NIMU; i++) L += snprintf(b + L, sizeof b - L, "%u", imus[i].rvAcc & 3);
+    L += snprintf(b + L, sizeof b - L, " macc=");
+    for (int i = 0; i < NIMU; i++) L += snprintf(b + L, sizeof b - L, "%u", imus[i].magAcc & 3);
+  }
+  for (int i = 0; i < NIMU; i++) imus[i].rvWin = imus[i].magWin = 0;
   say("%s", b);
   maxLoopUs = 0;
 }
@@ -299,6 +351,9 @@ void printStatus() {
         m.name, m.bus->name, m.ch, m.addr, m.reason, (unsigned long)m.reports, m.accuracy, (unsigned long)m.starts,
         (unsigned long)m.resets, (unsigned long)m.errors, (unsigned long)m.polls, (unsigned long)m.emptyPolls,
         m.failedIn, m.bootPkts, m.sawReset ? "yes" : "no", m.sawFeature ? "yes" : "no", m.lastChan == 0xFF ? -1 : m.lastChan, m.lastLen);
+    if (Bno085::magUs)
+      say("#   %s magnetometer: rotation vector accuracy %u (estimate %.1f deg), field %.1f %.1f %.1f uT, calibration accuracy %u", m.name,
+          m.rvAcc, m.rvErr / 4096.0f * 57.29578f, m.mag[0] / 16.0f, m.mag[1] / 16.0f, m.mag[2] / 16.0f, m.magAcc);
     say("#   %s lost while running: %lu I2C errors, %lu silent, %lu reset itself | came back without a reset (heading kept): %lu",
         m.name, (unsigned long)m.lostI2c, (unsigned long)m.lostSilent, (unsigned long)m.lostSelf, (unsigned long)m.keptCount);
     if (m.lastLen) {
@@ -607,7 +662,7 @@ void resetCmd(char kind, char arg, bool force) {
   if (kind == 'A') { autoReset = arg == '1'; if (autoReset) for (int k = 0; k < 2; k++) autoBus[k] = AutoBus();
                      say("@reset what=auto target=- event=%s by=user", autoReset ? "on" : "off"); return; }
   char tgt[4] = {arg, 0};
-  if (busy && !force) { resetSay(kind == 'L' ? "imu" : kind == 'M' ? "mux" : kind == 'P' ? "pwr" : kind == 'R' ? "bus" : kind == 'S' ? "i2c" : "teensy", tgt, "refused", "user",
+  if (busy && !force) { resetSay(kind == 'L' ? "imu" : kind == 'M' ? "mux" : kind == 'P' ? "pwr" : kind == 'R' ? "bus" : kind == 'S' ? "i2c" : kind == 'V' ? "mag" : "teensy", tgt, "refused", "user",
                                  recording || startPending ? "recording" : "dumping"); return; }
   switch (kind) {
     case 'L':
@@ -618,6 +673,20 @@ void resetCmd(char kind, char arg, bool force) {
     case 'P': if (busArg(arg) >= 0) { autoBus[busArg(arg)] = AutoBus(); powerCycle(busArg(arg), "user"); return; } break;
     case 'R': if (busArg(arg) >= 0) { busRecover(busArg(arg), "user"); return; } break;
     case 'T': rebootTeensy("user"); return;
+    case 'V':                                              // magnetometer comparison: rotation vector + field, 0 = off
+      if (arg == '0' || arg == '1' || arg == '5' || arg == '9') {
+        if (recording || startPending) { resetSay("mag", tgt, "refused", "user", "recording"); return; }   // also with '!': the
+                                                           // SD file's columns cannot change in the middle of a recording
+        Bno085::magUs = arg == '0' ? 0 : arg == '1' ? 100000 : arg == '5' ? 20000 : 10000;
+        for (int i = 0; i < NIMU; i++) { imus[i].reconfigure(); imus[i].rvNew = imus[i].magNew = false; imus[i].rvAcc = imus[i].magAcc = 0; }
+#if USE_SD
+        if (armed && !trialOpen) { sdFile.close(); sd.remove(trialName); armTrial(); }   // the next file gets the new columns
+#endif
+        say("@mag us=%lu", (unsigned long)Bno085::magUs);
+        printInfo(); printHeader();
+        return;
+      }
+      break;
     case 'S':                                              // streaming I2C clock, both buses (applied at the next transfer)
       if (arg == '1' || arg == '2' || arg == '4') {
         for (I2cBus* b : BUSES) b->runHz = (uint32_t)(arg - '0') * 100000UL;
@@ -653,7 +722,7 @@ bool resetParse(char c, bool fromUsb) {
   if (r.st == 1) {
     if (c == '!') { r.force = true; return true; }
     if (c == 'T' || c == '?') { r.st = 0; resetCmd(c, 0, r.force); return true; }
-    if (c == 'L' || c == 'M' || c == 'P' || c == 'A' || c == 'R' || c == 'J' || c == 'S') { r.kind = c; r.st = 2; return true; }
+    if (c == 'L' || c == 'M' || c == 'P' || c == 'A' || c == 'R' || c == 'J' || c == 'S' || c == 'V') { r.kind = c; r.st = 2; return true; }
     if (c == 'F') { r.st = 3; r.nd = 0; r.num = 0; return true; }
     r.st = 0; return true;
   }
@@ -794,6 +863,11 @@ void serviceFrame() {
     for (int i = 0; i < NIMU; i++) { if (imus[i].accNew && imus[i].ok()) accBits |= 1 << i; if (imus[i].gyrNew && imus[i].ok()) gyrBits |= 1 << i; }
     sendExtras(frame, accBits, gyrBits);                   // before its frame, so the PC has both when the frame arrives
   }
+  uint8_t rvBits = 0, magBits = 0;
+  if (Bno085::magUs) {
+    for (int i = 0; i < NIMU; i++) { if (imus[i].rvNew && imus[i].ok()) rvBits |= 1 << i; if (imus[i].magNew && imus[i].ok()) magBits |= 1 << i; }
+    if (rvBits | magBits) sendMag(frame, rvBits, magBits);
+  }
   sendFrame(frame, tFrame, freshBits);
   bool text = verbose && !usbBinary;
 #if USE_SD
@@ -802,7 +876,7 @@ void serviceFrame() {
   bool toSd = false;
 #endif
   if (text || toSd) {
-    char line[1200];
+    static char line[2200];                                // extras + magnetometer: ~1400 characters
     int L = snprintf(line, sizeof line, "F,%lu,%lu", (unsigned long)frame, (unsigned long)tFrame);
     for (int i = 0; i < NIMU; i++) {
       Bno085& m = imus[i];
@@ -816,13 +890,20 @@ void serviceFrame() {
         L += snprintf(line + L, sizeof line - L, ",%.4f,%.4f,%.4f,%.5f,%.5f,%.5f,%d,%d", a[0] / 256.0f, a[1] / 256.0f, a[2] / 256.0f,
                       g[0] / 512.0f, g[1] / 512.0f, g[2] / 512.0f, (accBits >> i) & 1, (gyrBits >> i) & 1);
       }
+    if (Bno085::magUs)
+      for (int i = 0; i < NIMU; i++) {
+        Bno085& m = imus[i];
+        L += snprintf(line + L, sizeof line - L, ",%.5f,%.5f,%.5f,%.5f,%.4f,%.2f,%.2f,%.2f,%u,%u,%d,%d", m.qm[0] / 16384.0f, m.qm[1] / 16384.0f,
+                      m.qm[2] / 16384.0f, m.qm[3] / 16384.0f, m.rvErr / 4096.0f, m.mag[0] / 16.0f, m.mag[1] / 16.0f, m.mag[2] / 16.0f,
+                      m.rvAcc & 3, m.magAcc & 3, (rvBits >> i) & 1, (magBits >> i) & 1);
+      }
     line[L++] = '\n';
     if (text) Serial.write(line, L);
 #if USE_SD
     if (toSd) { sdWrite(line, L); trialFrames++; }
 #endif
   }
-  for (int i = 0; i < NIMU; i++) imus[i].fresh = imus[i].accNew = imus[i].gyrNew = false;
+  for (int i = 0; i < NIMU; i++) imus[i].fresh = imus[i].accNew = imus[i].gyrNew = imus[i].rvNew = imus[i].magNew = false;
   if (recording) recFrames++;
   frame++;
   digitalWrite(LED_PIN, recording ? (frame / 12) & 1 : (frame / 50) & 1);   // fast blink = recording

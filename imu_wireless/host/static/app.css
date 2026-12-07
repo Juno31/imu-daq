@@ -1059,3 +1059,12 @@ body.imu-off #imuCard .switch:has(input:disabled) { opacity: .5; }
 /* Settings > IMU recording: the beep switch with its Test button on one line */
 .drawer .beeprow { margin-bottom: 8px; }
 .drawer .beeprow .switch { margin-bottom: 0; }
+
+/* Settings: magnetometer comparison (rotation vector next to the game rotation vector) */
+.drawer .magrow { margin-bottom: 8px; align-items: center; gap: 10px; }
+.drawer .magrow select { margin-left: 8px; }
+.drawer .magrow .hint.warn { color: var(--warn); }
+.pod .podhead .metric.magm.warn b { color: var(--warn); }
+.pod .podhead .metric.magm b { white-space: nowrap; }
+.pod .podhead .metric.magm { flex: 0 0 100%; flex-direction: row-reverse; justify-content: flex-start; align-items: baseline; gap: 8px; margin-left: 0; }
+.pod .podhead .metric.magm[hidden] { display: none; }
