@@ -10,6 +10,7 @@ not stop a recording; closing this window does (the PC files are closed, the boa
 import argparse
 import collections
 import csv
+import glob
 import json
 import math
 import os
@@ -118,6 +119,7 @@ class App:
         self.stop_pending = False                         # Stop pressed while the link was down
         self.last_summary = None
         self.dump = None
+        self.sd_batch = None                          # fetch_sd_all: the running / last whole-session SD fetch
         self.link_drops = 0
         s = load_settings()
         self.settings = {"auto_fill": s.get("auto_fill", True), "last_kind": s.get("last_kind"),
@@ -241,8 +243,9 @@ class App:
             return
         if self.state in ("recording", "starting", "stopping") or (self.rec is not None and not self.rec.closed):
             raise RuntimeError("stop the recording first")
-        if self.dump:
-            raise RuntimeError("an SD download is running; wait for it to finish")
+        if self.dump or (self.sd_batch and self.sd_batch["running"]):
+            raise RuntimeError("an SD download is running; wait for it to finish" +
+                               (" or cancel it in Data review" if self.sd_batch and self.sd_batch["running"] else ""))
         if self.linktest.running:
             raise RuntimeError("a link test is running: wait for it to finish")
         if not on:
@@ -1023,8 +1026,9 @@ class App:
             raise RuntimeError("already recording")
         if self.mvc.active:
             raise RuntimeError("an MVC / RVC trial is running (step 5): wait for it to finish")
-        if self.dump:
-            raise RuntimeError("an SD download is running; wait for it to finish")
+        if self.dump or (self.sd_batch and self.sd_batch["running"]):
+            raise RuntimeError("an SD download is running; wait for it to finish" +
+                               (" or cancel it in Data review" if self.sd_batch and self.sd_batch["running"] else ""))
         extras = imu and (bool(body.get("extras")) or body.get("task") == "jigcal"   # jig recordings need accelerometer + gyroscope;
                           or bool(self.settings.get("record_extras", True)))       # option: every trial records them too
         if imu and not self.set_extras(extras):
@@ -1470,6 +1474,163 @@ class App:
         threading.Thread(target=self._dump_watch, daemon=True).start()
         return {"ok": True}
 
+    def _fill(self, folder):
+        """Check the SD copy against imu.csv, fill the gaps, redo what was derived from the frames."""
+        res = recorder.fill_from_sd(folder)
+        self._spine_export(folder)                     # again, now with the frames from the SD copy
+        if mag_compare.has_mag(folder):
+            self._mag_compare(folder, quiet=True)
+        c = res.get("check") or {}
+        if c.get("q_mismatch") or c.get("sd_gaps"):
+            self.log("warn", f"SD copy of {os.path.basename(folder)}: " + ", ".join(
+                ([f"{c['q_mismatch']} of {c['overlap']} common frames differ from the link (largest difference {c['q_max_diff']})"]
+                 if c.get("q_mismatch") else []) + ([f"{c['sd_gaps']} frames missing in the SD file itself"] if c.get("sd_gaps") else [])))
+        return res
+
+    # ---------------- every SD copy of one session (date + subject), one after the other ----------------
+    def _sd_items(self, date, subject):
+        """The session's board recordings, oldest first: {rel, name, sd_file, missing, state}. state "have" = the SD
+        copy is in the folder and the gaps are filled, "fill" = copy there but not filled yet, "todo" = to fetch."""
+        base = os.path.join(self.data_dir, str(date), str(subject))
+        if (not re.fullmatch(r"[\w.-]+", str(date)) or not re.fullmatch(r"[\w .-]+", str(subject)) or ".." in str(subject)
+                or not os.path.isdir(base)):
+            raise FileNotFoundError(f"no session {date} / {subject}")
+        out = []
+        for sj in glob.glob(os.path.join(base, "*", "summary.json")):
+            d = os.path.dirname(sj)
+            summ = recorder.read_json(sj) or {}
+            name = summ.get("sd_file")
+            if not name:                                # recorded with IMU off, or the board had no SD card
+                continue
+            have = os.path.isfile(os.path.join(d, f"sd_{name}"))
+            out.append({"rel": os.path.relpath(d, self.data_dir).replace(os.sep, "/"), "name": os.path.basename(d),
+                        "sd_file": name, "missing": summ.get("missing") or 0, "mtime": os.path.getmtime(os.path.join(d, "session.json"))
+                        if os.path.isfile(os.path.join(d, "session.json")) else os.path.getmtime(sj),
+                        "state": ("have" if summ.get("filled") else "fill") if have else "todo"})
+        out.sort(key=lambda r: (r["mtime"], r["name"]))
+        for r in out:
+            del r["mtime"]
+        return out
+
+    def fetch_sd_all(self, date, subject):
+        items = self._sd_items(date, subject)
+        todo = [r for r in items if r["state"] == "todo"]
+        if todo:                                        # the same conditions as one fetch, said before anything starts
+            if not self.link.connected:
+                raise RuntimeError("no board connected")
+            if not self.board_reachable():
+                raise RuntimeError("the dongle has no radio link to the body module")
+            if str(self.info.get("fetch")) != "1" and len(todo) > 1:
+                raise RuntimeError("this firmware can only send its newest SD file: flash teensy_imu_wifi 2.3 or newer "
+                                   "to fetch a whole session")
+        if self.rec and not self.rec.closed:
+            raise RuntimeError("not while recording")
+        if self.linktest.running:
+            raise RuntimeError("a link test is running")
+        with self.lock:
+            if self.sd_batch and self.sd_batch["running"]:
+                raise RuntimeError("an SD fetch of a whole session is already running")
+            if self.dump:
+                raise RuntimeError("an SD download is already running")
+            b = {"running": True, "cancel": False, "date": str(date), "subject": str(subject), "items": items,
+                 "current": None, "t0": time.time(), "seconds": None, "stopped": None}
+            self.sd_batch = b
+        self.log("info", f"SD fetch for {date} / {subject}: {len(todo)} of {len(items)} recordings to fetch")
+        threading.Thread(target=self._sd_batch_run, args=(b,), daemon=True, name="sd-batch").start()
+        return {"ok": True, "total": len(items), "todo": len(todo)}
+
+    def fetch_sd_all_cancel(self):
+        b = self.sd_batch
+        if not b or not b["running"]:
+            return {"ok": True}
+        b["cancel"] = True
+        with self.lock:
+            d = self.dump
+        if d is not None and d["rel"] == b["current"]:
+            self.link.send("x")
+            self._dump_done("cancelled")
+        return {"ok": True}
+
+    def _sd_batch_run(self, b):
+        def note(it, res):
+            c = res.get("check") or {}
+            it.update(from_sd=res.get("from_sd"), still_missing=res.get("still_missing"), sd_frames=res.get("sd_frames"),
+                      verified=c.get("match"), overlap=c.get("overlap"), q_mismatch=c.get("q_mismatch"), sd_gaps=c.get("sd_gaps"))
+        try:
+            for it in b["items"]:
+                if b["stopped"] or b["cancel"]:
+                    if it["state"] in ("todo", "fill"):
+                        it["state"] = "not_fetched"
+                    continue
+                if it["state"] == "have":
+                    filled = (recorder.read_json(os.path.join(self.data_dir, it["rel"], "summary.json")) or {}).get("filled") or {}
+                    note(it, filled)
+                    continue
+                b["current"] = it["rel"]
+                if it["state"] == "fill":               # copy already in the folder: check it and fill the gaps only
+                    try:
+                        note(it, self._fill(self._folder(it["rel"])))
+                        it["state"] = "filled"
+                    except Exception as e:  # noqa: BLE001
+                        it.update(state="failed", error=str(e))
+                    continue
+                if self.rec and not self.rec.closed:
+                    b["stopped"] = "a recording was started"
+                    it["state"] = "not_fetched"
+                    continue
+                if not self.link.connected or not self.board_reachable():
+                    b["stopped"] = "the link to the board was lost"
+                    it["state"] = "not_fetched"
+                    continue
+                it["state"] = "fetching"
+                err = None
+                for attempt in (1, 2):                  # one more try for a download that stalled or broke off
+                    while self.dump is not None:        # a fetch started elsewhere (after Stop, one recording's button)
+                        time.sleep(0.1)
+                    self.last_dump = None
+                    try:
+                        self.fetch_sd(it["rel"])
+                    except Exception as e:  # noqa: BLE001
+                        err = str(e)
+                        break
+                    while self.dump is not None or (self.last_dump or {}).get("ok") is None:
+                        time.sleep(0.1)
+                    last = self.last_dump or {}
+                    err = None if last.get("ok") else (last.get("error") or "failed")
+                    if (not err or b["cancel"] or last.get("mismatch") or "not on the board" in err
+                            or not self.link.connected or not self.board_reachable()):
+                        break
+                    time.sleep(1.0)
+                if err and b["cancel"]:
+                    it["state"] = "not_fetched"
+                elif err:
+                    it.update(state="failed", error=err)
+                else:
+                    fill = last.get("fill") or {}
+                    it.update(state="fetched", bytes=last.get("bytes"))
+                    if fill.get("error"):
+                        it.update(state="failed", error=f"saved, but filling the gaps failed: {fill['error']}")
+                    else:
+                        note(it, fill)
+                time.sleep(0.2)
+        finally:
+            b["current"] = None
+            b["seconds"] = round(time.time() - b["t0"], 1)
+            b["running"] = False
+            n = lambda *st: sum(1 for it in b["items"] if it["state"] in st)
+            self.log("ok" if not n("failed", "not_fetched") else "warn",
+                     f"SD fetch for {b['date']} / {b['subject']}: {n('fetched')} fetched, {n('have', 'filled')} already on the PC, "
+                     f"{n('failed')} failed, {n('not_fetched')} not fetched"
+                     + (f" ({'cancelled' if b['cancel'] else b['stopped']})" if b["cancel"] or b["stopped"] else "")
+                     + f"; {sum(it.get('from_sd') or 0 for it in b['items'])} frames filled from the SD copies, "
+                     f"{sum(it.get('still_missing') or 0 for it in b['items'])} still missing")
+
+    def _sd_batch_state(self):
+        b = self.sd_batch
+        if not b:
+            return None
+        return {k: (list(map(dict, v)) if k == "items" else v) for k, v in b.items()}
+
     def _dump_watch(self):
         last_got, last_t = -1, time.time()
         while True:
@@ -1546,12 +1707,16 @@ class App:
             f.write(d["buf"])
         secs = time.time() - d["t0"]
         try:
-            res = recorder.fill_from_sd(d["folder"])
-            self._spine_export(d["folder"])            # again, now with the frames from the SD copy
-            if mag_compare.has_mag(d["folder"]):
-                self._mag_compare(d["folder"], quiet=True)
+            res = self._fill(d["folder"])
             self.log("ok", f"SD copy {d['file']} ({d['got'] / 1e6:.2f} MB, {secs:.1f} s, {d['got'] / 1000.0 / max(secs, 1e-3):.0f} kB/s): "
                      f"{res['from_sd']} frames filled, {res['still_missing']} still missing")
+        except recorder.SdMismatch as e:
+            # kept under another name: the recording has no "sd_" file, so nothing reads it and Fetch SD stays offered
+            wrong = os.path.join(d["folder"], f"wrong_sd_{d['file']}")
+            os.replace(path, wrong)
+            self.log("warn", f"SD fetch failed: {e} (kept as {os.path.basename(wrong)}, not used)")
+            self.last_dump = {"rel": d["rel"], "ok": False, "error": str(e), "mismatch": True}
+            return
         except Exception as e:  # noqa: BLE001
             res = {"error": str(e)}
             self.log("warn", f"SD copy saved, but filling the gaps failed: {e}")
@@ -1655,7 +1820,7 @@ class App:
                 "linktest": self.linktest.snapshot(),
                 "rate_hz": round(rate, 2), "pods": pods,
                 "expected_hz": round(1e6 / int(self.info.get("frame_us") or 10000), 1), "rec": rec, "dump": dump,
-                "last_dump": getattr(self, "last_dump", None), "stop_pending": self.stop_pending,
+                "last_dump": getattr(self, "last_dump", None), "sd_batch": self._sd_batch_state(), "stop_pending": self.stop_pending,
                 "last_summary": self.last_summary, "data_dir": self.data_dir, "settings": self.settings,
                 "spine_cal_rev": self.spine_cal_rev, "spine_cal_stale": self.cal_stale(), "spine_cal_who": self.cal_who,
                 "spine_cal_jig_lost": self.cal_jig_lost(),
@@ -2574,6 +2739,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not getattr(APP, "sim_gopro", False):
                     save_settings({"gopro": c})
                 return self._json({"ok": True})
+            if path == "/api/fetch_sd_all":            # every SD copy of one session (date + subject)
+                return self._json(APP.fetch_sd_all(b.get("date"), b.get("subject")))
+            if path == "/api/fetch_sd_all/cancel":
+                return self._json(APP.fetch_sd_all_cancel())
             if path == "/api/fetch_sd":
                 return self._json(APP.fetch_sd(b.get("rel")))
             if path == "/api/sensors/exclude":         # Connection check: leave a sensor out / take it in again

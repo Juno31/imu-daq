@@ -339,6 +339,51 @@ class Recording:
 
 
 # ---------------- after the SD copy arrives ----------------
+class SdMismatch(ValueError):
+    """The SD file with this recording's number holds another recording."""
+
+
+SD_Q_TOL = 2e-4               # link: int16 / 16384 written with 5 decimals; SD: the same value printed by the Teensy
+
+
+def check_sd(head, live, shead, sd_rows):
+    """Is the SD file the same recording as imu.csv, and does it agree with it? Every frame that is in both must have
+    the same Teensy time stamp (t_us; imu.csv counts on past 2^32, the SD file wraps) and the same quaternions.
+    match: True (same recording), False (more than 1 % of the common frames have another time stamp: another
+    recording's file), None (no frame in common, nothing to compare). q_mismatch: common frames where a quaternion
+    component of an IMU that is ok in both differs by more than SD_Q_TOL. sd_gaps: frames missing inside the SD file."""
+    lt = head.index("t_us")
+    st = shead.index("t_us")
+    spos = {h: i for i, h in enumerate(shead)}
+    cols = []                                      # (ok, w) column pairs: imu.csv, SD file
+    for i, h in enumerate(head):
+        if h.endswith("_ok") and h in spos and h[:-3] + "_w" in spos:
+            cols.append((i, head.index(h[:-3] + "_w"), spos[h], spos[h[:-3] + "_w"]))
+    common = [k for k in live if k in sd_rows]
+    t_bad = q_bad = 0
+    q_max = 0.0
+    for k in common:
+        a, b = live[k], sd_rows[k]
+        try:
+            if (int(a[lt]) - int(b[st])) % (1 << 32):
+                t_bad += 1
+                continue
+            worst = 0.0
+            for lo, lw, so, sw in cols:
+                if a[lo] == "1" and b[so] == "1":
+                    worst = max(worst, max(abs(float(a[lw + j]) - float(b[sw + j])) for j in range(4)))
+        except (ValueError, IndexError):
+            t_bad += 1
+            continue
+        q_max = max(q_max, worst)
+        q_bad += worst > SD_Q_TOL
+    ks = sorted(sd_rows)
+    return {"overlap": len(common), "t_mismatch": t_bad, "q_mismatch": q_bad, "q_max_diff": round(q_max, 6),
+            "sd_first": ks[0] if ks else None, "sd_last": ks[-1] if ks else None,
+            "sd_gaps": (ks[-1] - ks[0] + 1 - len(ks)) if ks else 0,
+            "match": None if not common else t_bad <= 0.01 * len(common)}
+
+
 def fill_from_sd(folder):
     """imu_filled.csv = imu.csv, with every frame missing there taken from the SD copy (pc_time_s empty).
     Returns {from_sd, still_missing}."""
@@ -363,6 +408,12 @@ def fill_from_sd(folder):
                     sd_rows[int(r[1])] = r
                 except ValueError:
                     pass
+    check = check_sd(head, live, shead, sd_rows)
+    summ["sd_check"] = check
+    if check["match"] is False:                    # another recording's file under the same number (card swapped or
+        write_json(os.path.join(folder, "summary.json"), summ)   # cleared since): never fill from it
+        raise SdMismatch(f"{summ.get('sd_file')} on the card is not this recording: {check['t_mismatch']} of "
+                         f"{check['overlap']} frames that arrived over the link have another time stamp in it")
     last = max(list(live) + list(sd_rows) or [-1])
     from_sd = still = 0
     # frames from the SD copy get the jig-relative columns too (computed here; the SD file has only the raw q)
@@ -392,7 +443,7 @@ def fill_from_sd(folder):
                 from_sd += 1
             else:
                 still += 1
-    res = {"from_sd": from_sd, "still_missing": still, "sd_frames": len(sd_rows)}
+    res = {"from_sd": from_sd, "still_missing": still, "sd_frames": len(sd_rows), "check": check}
     summ["filled"] = res
     write_json(os.path.join(folder, "summary.json"), summ)
     return res

@@ -51,7 +51,10 @@ function renderList() {
   let grp = "";
   for (const s of list) {
     const g = s.date && s.subject_id ? `${s.date} · ${s.subject_id}` : "older recordings";
-    if (g !== grp) { grp = g; const h = document.createElement("div"); h.className = "sessgroup"; h.textContent = g; box.appendChild(h); }
+    if (g !== grp) {
+      grp = g; const h = document.createElement("div"); h.className = "sessgroup"; h.textContent = g; box.appendChild(h);
+      if (s.date && s.subject_id) sdGroupUi(box, h, s.date, s.subject_id);
+    }
     const el = document.createElement("button");
     el.className = "rv-sess" + (D && D.meta.rel === s.rel ? " on" : "");
     let tag = s.missing ? (s.filled ? `<span class="pill ok tag">SD filled</span>` : `<span class="pill warn tag">${s.missing} missing</span>`)
@@ -88,6 +91,103 @@ function renderList() {
       box.appendChild(b);
     }
   }
+}
+
+// ---------------- every SD copy of one session (date + subject) ----------------
+// The Teensy's SD card holds every frame of every board recording; one button per session fetches all copies that
+// are not in their folders yet, one after the other (server: fetch_sd_all), checks each against the frames that
+// arrived over the link and fills the gaps. BATCH = the server's running / last run (state.sd_batch).
+let BATCH = null, batchPoll = false, batchHide = "";
+const sdHas = (s) => (s.files || []).some((f) => f.name.startsWith("sd_"));
+const batchKey = (b) => `${b.date}|${b.subject}|${b.t0}`;
+function sdGroupUi(box, head, date, subject) {
+  const recs = SESS.filter((s) => s.date === date && s.subject_id === subject && s.sd_file && s.rel);
+  if (!recs.length) return;
+  const todo = recs.filter((s) => !sdHas(s)).length;
+  const mine = BATCH && BATCH.date === date && BATCH.subject === subject ? BATCH : null;
+  const b = document.createElement("button");
+  b.className = "btn small ghost rv-sdall";
+  if (mine && mine.running) {
+    const n = mine.items.filter((i) => i.state !== "have").length, k = mine.items.filter((i) => ["fetched", "filled", "failed", "not_fetched"].includes(i.state)).length;
+    b.dataset.run = "1";
+    b.title = "Stop after aborting the running download; what was fetched stays";
+    b.textContent = mine.cancel ? "Cancelling…" : `Cancel · ${Math.min(k + 1, n)} / ${n}`;
+    b.disabled = !!mine.cancel;
+    b.onclick = async () => { b.disabled = true; b.textContent = "Cancelling…"; try { await fetch("/api/fetch_sd_all/cancel", { method: "POST" }); } catch { /* the poll shows the state */ } };
+  } else if (todo) {
+    b.title = `Download the Teensy's SD copy of the ${todo} recording${todo > 1 ? "s" : ""} of this session that ${todo > 1 ? "have" : "has"} none yet, ` +
+      "check each against the frames that arrived over the link, and fill the missing frames";
+    b.innerHTML = `<i class="ic ic-download" aria-hidden="true"></i>`; b.append(`Fetch all SD · ${todo}`);
+    b.disabled = !!(BATCH && BATCH.running);
+    b.onclick = () => fetchSdAll(date, subject, b);
+  } else {
+    b.disabled = true; b.title = `The SD copy of all ${recs.length} board recordings of this session is on the PC`;
+    b.innerHTML = `<i class="ic ic-check" aria-hidden="true"></i>`; b.append(`SD ${recs.length} / ${recs.length}`);
+  }
+  head.appendChild(b);
+  if (!mine || batchHide === batchKey(mine)) return;
+  // progress while it runs, then the result (until closed or the server restarts)
+  const it = mine.items, n = (...st) => it.filter((i) => st.includes(i.state)).length, sum = (k) => it.reduce((a, i) => a + (i[k] || 0), 0);
+  const el = document.createElement("div");
+  el.className = "rv-sdsum" + (mine.running ? "" : n("failed", "not_fetched") ? " bad" : " ok");
+  const line = (t, cls) => { const d = document.createElement("div"); if (cls) d.className = cls; d.textContent = t; el.appendChild(d); return d; };
+  if (mine.running) {
+    const cur = it.find((i) => i.rel === mine.current);
+    line(cur ? `${cur.state === "fill" ? "Filling" : "Fetching"} ${cur.sd_file} · ${cur.name}` : "Working…", "t").id = "rvSdNow";
+    line(`${n("fetched", "filled")} done · ${n("failed")} failed · ${n("todo", "fill")} to go`);
+  } else {
+    const x = document.createElement("button"); x.className = "tx"; x.textContent = "×"; x.title = "Close";
+    x.onclick = () => { batchHide = batchKey(mine); renderList(); };
+    el.appendChild(x);
+    const part = mine.cancel ? " (cancelled)" : mine.stopped ? ` (stopped: ${mine.stopped})` : "";
+    line(`SD fetch${part}: ${n("fetched")} fetched · ${n("have", "filled")} already here · ${n("failed")} failed` +
+      (n("not_fetched") ? ` · ${n("not_fetched")} not fetched` : ""), "t");
+    line(`${sum("from_sd").toLocaleString()} missing frames filled · ${sum("still_missing").toLocaleString()} still missing`);
+    const chk = it.filter((i) => i.verified === true), odd = it.filter((i) => i.q_mismatch || i.sd_gaps || i.verified === null && ["fetched", "filled", "have"].includes(i.state));
+    if (chk.length) line(`${chk.length} cop${chk.length > 1 ? "ies" : "y"} checked against the link frames: ` +
+      (odd.length ? `${odd.length} with a remark` : "same time stamps and quaternions"));
+    for (const i of odd) line(`${i.name}: ` + [i.verified === null ? "no frame in common with the link data, not checkable" : "",
+      i.q_mismatch ? `${i.q_mismatch} of ${i.overlap} common frames differ` : "", i.sd_gaps ? `${i.sd_gaps} frames missing in the SD file` : ""].filter(Boolean).join(", "), "w");
+    for (const i of it.filter((i) => i.state === "failed")) line(`${i.name} (${i.sd_file}): ${i.error}`, "e");
+  }
+  box.appendChild(el);
+}
+async function fetchSdAll(date, subject, b) {
+  b.disabled = true;
+  let j;
+  try { j = await (await fetch("/api/fetch_sd_all", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ date, subject }) })).json(); }
+  catch { j = { ok: false, error: "server not reachable" }; }
+  if (!j.ok) { toast(j.error || "SD fetch failed", true); b.disabled = false; return; }
+  batchHide = "";
+  watchBatch();
+}
+async function watchBatch() {                  // also on page load: a run started before the page was opened
+  if (batchPoll) return;
+  batchPoll = true;
+  let sig = "";
+  try {
+    for (;;) {
+      let st;
+      try { st = await (await fetch("/api/state", { cache: "no-store" })).json(); } catch { await new Promise((r) => setTimeout(r, 1500)); continue; }
+      const was = BATCH && BATCH.running;
+      BATCH = st.sd_batch || null;
+      if (!BATCH) return;
+      const now = BATCH.items.map((i) => i.state).join() + BATCH.current + BATCH.cancel + BATCH.running;
+      if (!BATCH.running) {
+        if (was) {
+          const bad = BATCH.items.filter((i) => i.state === "failed" || i.state === "not_fetched").length;
+          toast(bad ? `SD fetch ended: ${bad} recording${bad > 1 ? "s" : ""} without a copy` : "SD copies of the session are on the PC", !!bad);
+          await loadList();
+          if (D && BATCH.items.some((i) => i.rel === D.meta.rel && (i.state === "fetched" || i.state === "filled"))) openRec(D.meta.rel);
+        } else renderList();
+        return;
+      }
+      if (now !== sig) { sig = now; await loadList(); }
+      const d = st.dump, el = $("rvSdNow"), cur = BATCH.items.find((i) => i.rel === BATCH.current);
+      if (el && cur && d && d.rel === cur.rel && d.size) el.textContent = `Fetching ${cur.sd_file} · ${Math.round(100 * (d.got || 0) / d.size)} % · ${cur.name}`;
+      await new Promise((r) => setTimeout(r, 700));
+    }
+  } finally { batchPoll = false; }
 }
 
 async function fetchVideo(rel, b) {
@@ -895,6 +995,7 @@ spineReady = createSpine($("rvThree")).then((s) => { spine = s; s.setAxes($("rvA
   .catch((e) => { $("rvLoad3d").textContent = "3D view failed: " + e.message + (/webgl/i.test(e.message) ? ". The browser's graphics (GPU) process is off, usually after it crashed: restart the browser completely (Chrome: type chrome://restart in the address bar), then reload this page." : ""); });
 try { TASKS = await (await fetch("/static/tasks.json", { cache: "no-store" })).json(); } catch { TASKS = []; }
 await loadList();
+watchBatch();
 const want = new URLSearchParams(location.search).get("rel") || LS.get("last", "");
 if (want && SESS.some((s) => s.rel === want)) openRec(want);
 
