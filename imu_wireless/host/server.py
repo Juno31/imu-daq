@@ -11,6 +11,7 @@ import argparse
 import collections
 import csv
 import json
+import math
 import os
 import re
 import socket
@@ -26,6 +27,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import link as linkmod                    # noqa: E402
+import mag_compare                        # noqa: E402
 import linktest                           # noqa: E402
 from gopro import GoProRig                # noqa: E402
 from delsys import Trigno                  # noqa: E402
@@ -70,6 +72,8 @@ def same_q0(a, b, tol=1e-4):
 # EMG problem (sensors off, base busy: "Trigno SDK answered 'NO'") cannot warn during or block an IMU calibration
 # (2026-12-04, user). EMG has its own calibration step (3d EMG offset, step 5 MVC / RVC).
 IMU_CAL_TASKS = ("jigcal", "calstill", "calbend", "calrezero")
+# magnetometer comparison: rate in Hz -> the board's "#V" digit and report interval (firmware 2.5)
+MAG_RATES = {0: ("0", 0), 10: ("1", 100000), 50: ("5", 20000), 100: ("9", 10000)}
 
 
 class App:
@@ -78,7 +82,15 @@ class App:
         os.makedirs(data_dir, exist_ok=True)
         self.lock = threading.RLock()
         self.link = linkmod.Link(self._on_frame, self._on_text, self._on_dump, self._on_bridge, self._on_link_state,
-                                 self._on_extras)
+                                 self._on_extras, self._on_mag)
+        # magnetometer comparison (firmware 2.5, "#V"): the board also streams each BNO085's rotation vector (fusion
+        # WITH the magnetometer) and magnetic field; mag_us = their interval as the board reports it (None = firmware
+        # too old to say, 0 = off). last_m = newest values per IMU for the GUI; last_q = newest game rotation vectors
+        self.mag_us = None
+        self.mag_evt = threading.Event()
+        self.mag_sent = 0.0
+        self.last_m = None
+        self.last_q = {}
         self.extras_on = False                            # the board also streams accelerometer + gyroscope ('a')
         self.extras_evt = threading.Event()
         self.pending_x = None                             # 'X' packet of the frame that comes next
@@ -111,6 +123,11 @@ class App:
         self.settings = {"auto_fill": s.get("auto_fill", True), "last_kind": s.get("last_kind"),
                          "last_addr": s.get("last_addr"), "auto_connect": s.get("auto_connect", True),
                          "record_extras": s.get("record_extras", True), "auto_rezero": s.get("auto_rezero", True),
+                         # Settings > IMU recording > Magnetometer comparison: 0 = off, else the rate (10 / 50 / 100 Hz)
+                         # at which the rotation vector (with magnetometer) and the magnetic field are streamed and
+                         # recorded NEXT TO the game rotation vector (2026-12-07, user: "try recording orientation with
+                         # the magnetometer"). The orientation used everywhere stays the game rotation vector.
+                         "mag_hz": s.get("mag_hz", 0) if s.get("mag_hz", 0) in MAG_RATES else 0,
                          # Settings > IMU recording > Record IMU. Off: trials record EMG / video only; the board is
                          # not connected, checked, calibrated or recorded (2026-12-06, user: "occasions when IMU
                          # recording is unnecessary", the same kind of switch as Record EMG)
@@ -366,6 +383,7 @@ class App:
             self.settings["excluded_imus"] = sorted(cur, key=lambda n: known.index(n) if n in known else 99)
             self.frames.clear()                          # live rows change width: start the live view again
             self.pending_x = self.last_x = None
+            self.last_m, self.last_q = None, {}
         save_settings({"excluded_imus": self.settings["excluded_imus"]})
         self.log("info", f"{name}: " + ("excluded from this setup (not checked, shown or recorded)" if on else "in use again"))
         return {"ok": True, "excluded_imus": self.settings["excluded_imus"]}
@@ -381,6 +399,69 @@ class App:
                 x = self._pick(x, ("acc", "gyr", "acc_new", "gyr_new"), keep)
             self.pending_x = x
             self.last_x = dict(x, t=time.time())
+
+    def _on_mag(self, m):
+        pc = time.time()
+        with self.lock:
+            keep = self._keep(len(m["qm"]))
+            if keep is not None:
+                m = self._pick(m, ("qm", "rv_err", "mag", "rv_acc", "mag_acc", "rv_new", "mag_new"), keep)
+            names = self.used
+            live = {}
+            for k, n in enumerate(names[:len(m["qm"])]):
+                q = self.last_q.get(n)
+                d = mag_compare.heading_diff(m["qm"][k], q) if q else (None, None)
+                b = m["mag"][k]
+                live[n] = {"rv_acc": m["rv_acc"][k], "mag_acc": m["mag_acc"][k],
+                           "rv_err_deg": round(math.degrees(m["rv_err"][k]), 1),
+                           "field_uT": round(math.sqrt(sum(v * v for v in b)), 1),
+                           "delta_deg": None if d[0] is None else round(d[0], 1)}
+            self.last_m = {"t": pc, "imus": live}
+            r = self.rec
+            if r is not None and not r.closed and r.started and r.imu and self._rec_takes_mag(r, m["frame"], pc):
+                r.mag_row(m, pc)
+
+    def _rec_takes_mag(self, r, num, pc):
+        """As _rec_takes, for an 'M' packet: it can come before the first frame of the recording (it is sent just before
+        its frame) and, over the dongle, after later frames."""
+        end = getattr(r, "end_frame", None)
+        if end is not None and num > end:
+            return False
+        sent = getattr(r, "s_sent", None)
+        frame_s = int(self.info.get("frame_us") or 10000) / 1e6
+        return not (sent is not None and num * frame_s > (pc - sent) + 0.5)
+
+    def apply_mag(self, wait=0.0):
+        """Make the board's magnetometer comparison match the setting (not while recording). Returns True when it does."""
+        hz = self.settings.get("mag_hz", 0)
+        digit, us = MAG_RATES.get(hz, MAG_RATES[0])
+        with self.lock:
+            if self.mag_us is None:                      # firmware older than 2.5 (or no board yet)
+                return hz == 0
+            if self.mag_us == us:
+                return True
+            if (self.rec is not None and not self.rec.closed) or not self.link.connected:
+                return False
+            self.mag_evt.clear()
+            self.mag_sent = time.time()
+        self.link.send("#V" + digit)
+        return bool(wait) and self.mag_evt.wait(wait) and self.mag_us == us
+
+    def set_mag_hz(self, hz):
+        hz = int(hz or 0)
+        if hz not in MAG_RATES:
+            raise ValueError("mag_hz must be 0, 10, 50 or 100")
+        if self.rec is not None and not self.rec.closed:
+            raise RuntimeError("stop the recording first")
+        self.settings["mag_hz"] = hz
+        save_settings({"mag_hz": hz})
+        ok = self.apply_mag(wait=2.5) if self.link.connected else True
+        if self.link.connected and self.mag_us is None and hz:
+            self.log("warn", "magnetometer comparison: the board's firmware is older than 2.5 and cannot stream the "
+                             "rotation vector; flash teensy_imu_wifi 2.5", "board")
+        elif not ok:
+            self.log("warn", "the board did not switch the magnetometer comparison", "board")
+        return ok
 
     def set_extras(self, on, wait=2.5):
         """Switch the board's accelerometer + gyroscope streaming on / off and wait for its answer."""
@@ -479,9 +560,24 @@ class App:
                     self.extras_evt.set()
                     self.log("info", f"accelerometer + gyroscope streaming {'on' if self.extras_on else 'off'}", "board")
                     return
+                if head == "mag":                            # answer to "#V": rotation vector + field interval
+                    us = str(kv.get("us", ""))
+                    self.mag_us = int(us) if us.isdigit() else None
+                    if not self.mag_us:
+                        self.last_m = None
+                    self.mag_evt.set()
+                    self.log("info", "magnetometer comparison " + (f"on: rotation vector + magnetic field at "
+                             f"{1e6 / self.mag_us:.0f} Hz next to the game rotation vector" if self.mag_us else "off"), "board")
+                    return
                 if head == "info":
                     self.info = kv
                     self.extras_on = kv.get("extras") == "1"
+                    us = str(kv.get("mag_us", ""))
+                    self.mag_us = int(us) if us.isdigit() else None
+                    want = MAG_RATES.get(self.settings.get("mag_hz", 0), MAG_RATES[0])[1]
+                    if self.mag_us is not None and self.mag_us != want and time.time() - self.mag_sent > 3:
+                        # a board that (re)started has it off: switch it to the setting again (off the reader thread)
+                        threading.Thread(target=self.apply_mag, daemon=True).start()
                     names = [p.split(":")[0] for p in kv.get("pods", "").split(",") if p]
                     if names and names != self.names:
                         self.names = names
@@ -509,6 +605,12 @@ class App:
                 if head == "stat":
                     self.stat = dict(kv, t=time.time())
                     self._push_counters()
+                    # magnetometer comparison not as set (the board restarted, or the first try was too early): again
+                    if (self.mag_us is not None and time.time() - self.mag_sent > 3
+                            and self.mag_us != MAG_RATES.get(self.settings.get("mag_hz", 0), MAG_RATES[0])[1]
+                            and not (self.rec is not None and not self.rec.closed)):
+                        self.mag_sent = time.time()
+                        threading.Thread(target=self.apply_mag, daemon=True).start()
                     try:                                          # board (re)booted: every IMU started then
                         up = float(kv.get("up_s"))
                         boot = time.time() - up
@@ -839,6 +941,10 @@ class App:
                 q = f["q"][k]
                 row += [f["ok"][k], f["fresh"][k], round(q[0], 5), round(q[1], 5), round(q[2], 5), round(q[3], 5)]
             self.frames.append((self.fseq, row))
+            if self.mag_us:
+                for k, nm in enumerate(self.used[:n]):
+                    if f["ok"][k]:
+                        self.last_q[nm] = f["q"][k]
             self.recent_t.append(t)
             self.last_frame_pc = pc
             x = self.pending_x if self.pending_x and self.pending_x["frame"] == f["frame"] else None
@@ -895,7 +1001,17 @@ class App:
         if imu and not used:
             raise RuntimeError("every IMU is excluded: take at least one in again (step 1, Connection check)")
         meta["excluded_imus"] = left_out                # on the board, left out of this recording (Connection check)
-        rec = recorder.Recording(self.data_dir, meta, used, extras=extras, imu=imu)
+        mag = False
+        if imu:                                        # magnetometer comparison: as set, or the trial says so
+            if not self.apply_mag(wait=2.5) and self.settings.get("mag_hz"):
+                self.log("warn", "magnetometer comparison is on in Settings but the board does not stream the rotation "
+                                 "vector (firmware older than 2.5?): this trial is recorded without it", "board")
+            mag = bool(self.mag_us)
+        meta["magnetometer"] = ({"rate_hz": round(1e6 / self.mag_us, 1), "file": "mag.csv",
+                                 "note": "rotation vector (with magnetometer) + magnetic field recorded next to the game "
+                                         "rotation vector; imu.csv and every angle still use the game rotation vector"}
+                                if mag else None)
+        rec = recorder.Recording(self.data_dir, meta, used, extras=extras, imu=imu, mag=mag)
         if rec.jig_ref:                                # jig-relative columns: still valid? (no IMU restart since)
             from datetime import datetime
             try:
@@ -1216,9 +1332,25 @@ class App:
                    (f", {(self.last_summary['emg_samples'] or {}).get('emg', 0)} EMG samples" if "emg_samples" in self.last_summary else ""))
         self.log("ok" if not summ["missing"] else "warn", msg)
         self._spine_export(rec.dir)                    # spine_kinematics.csv: relative orientations + joint angles
+        if rec.mag:
+            self._mag_compare(rec.dir)                 # mag_compare.json: rotation vector against game rotation vector
         if summ["missing"] and rec.sd_file and self.settings["auto_fill"] and self.board_reachable():
             threading.Thread(target=self._auto_fill, args=(rec.rel,), daemon=True).start()
         return {"ok": True, "summary": self.last_summary}
+
+    def _mag_compare(self, folder, quiet=False):
+        """Write mag_compare.json into a trial folder (mag_compare.py), off the caller's thread."""
+        def run():
+            try:
+                r = mag_compare.export(folder)
+                if not quiet:
+                    worst = max(r["pairs"], key=lambda p: p["range_deg"], default=None)
+                    self.log("info", "magnetometer comparison: " + (f"relative heading of the two methods differs by up to "
+                             f"{worst['range_deg']:.1f} deg ({worst['pair']})" if worst else "one IMU only, no pair") +
+                             f" - Review shows the table ({mag_compare.JSON_NAME})")
+            except Exception as e:  # noqa: BLE001
+                self.log("warn", f"magnetometer comparison failed: {e}")
+        threading.Thread(target=run, daemon=True).start()
 
     def _spine_export(self, folder, wait=False, quiet=False):
         """Write spine_kinematics.csv / .json into a trial folder (spine_export.py), off the caller's thread. Runs when
@@ -1368,6 +1500,8 @@ class App:
         try:
             res = recorder.fill_from_sd(d["folder"])
             self._spine_export(d["folder"])            # again, now with the frames from the SD copy
+            if mag_compare.has_mag(d["folder"]):
+                self._mag_compare(d["folder"], quiet=True)
             self.log("ok", f"SD copy {d['file']} ({d['got'] / 1e6:.2f} MB, {secs:.1f} s, {d['got'] / 1000.0 / max(secs, 1e-3):.0f} kB/s): "
                      f"{res['from_sd']} frames filled, {res['still_missing']} still missing")
         except Exception as e:  # noqa: BLE001
@@ -1477,7 +1611,15 @@ class App:
                 "last_summary": self.last_summary, "data_dir": self.data_dir, "settings": self.settings,
                 "spine_cal_rev": self.spine_cal_rev, "spine_cal_stale": self.cal_stale(), "spine_cal_who": self.cal_who,
                 "rezero": self.rezero_live,
-                "extras": self.extras_on, "gopro": self.gopro.snapshot(), "emg": self.emg.snapshot(),
+                "extras": self.extras_on,
+                # magnetometer comparison: supported (firmware 2.5 reports mag_us), the board's rate now, per IMU the
+                # newest statuses / field strength / heading difference to the game rotation vector, rotation vector rates
+                "mag": {"supported": self.mag_us is not None, "hz": round(1e6 / self.mag_us, 1) if self.mag_us else 0,
+                        "want_hz": self.settings.get("mag_hz", 0),
+                        "imus": (self.last_m["imus"] if self.mag_us and self.last_m and time.time() - self.last_m["t"] < 2 else None),
+                        "rv_hz": (dict(p.split(":") for p in self.stat.get("mhz", "").split(",") if ":" in p)
+                                  if self.mag_us else None)},
+                "gopro": self.gopro.snapshot(), "emg": self.emg.snapshot(),
                 "mvc": self.mvc.snapshot(),
                 "accel": ({"acc": self.last_x["acc"], "gyr": self.last_x["gyr"]}
                           if self.extras_on and self.last_x and time.time() - self.last_x["t"] < 1 else None),
@@ -2003,6 +2145,17 @@ class Handler(BaseHTTPRequestHandler):
                 if not os.path.isfile(os.path.join(folder, spine_export.CSV_NAME)) and not (APP.rec and not APP.rec.closed and APP.rec.dir == folder):
                     APP._spine_export(folder, quiet=True)      # a recording from before this file existed
                 return self._json(review_data.load(folder, APP.data_dir))
+            if path == "/api/mag_compare":             # Review: rotation vector against game rotation vector of a trial
+                folder = APP._folder(q.get("rel"))
+                if not mag_compare.has_mag(folder):
+                    return self._json({"has": False})
+                res = recorder.read_json(os.path.join(folder, mag_compare.JSON_NAME))
+                if res is None and not (APP.rec and not APP.rec.closed and APP.rec.dir == folder):
+                    try:
+                        res = mag_compare.export(folder)
+                    except Exception as e:  # noqa: BLE001
+                        return self._json({"has": True, "error": str(e)})
+                return self._json({"has": True, "result": res})
             if path == "/api/recording":
                 return self._json(recorder.load_recording(APP._folder(q.get("rel"))))
             if path == "/api/stream":
@@ -2215,6 +2368,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/settings":
                 if "record_imu" in b:                  # Settings drawer: Record IMU (off: EMG / video only)
                     APP.set_record_imu(b["record_imu"])
+                if "mag_hz" in b:                      # Settings drawer: Magnetometer comparison (off / 10 / 50 / 100 Hz)
+                    APP.set_mag_hz(b["mag_hz"])
                 for k in ("auto_fill", "auto_connect", "record_extras", "auto_rezero", "beep"):
                     if k in b:
                         APP.settings[k] = bool(b[k])

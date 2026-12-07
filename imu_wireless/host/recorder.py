@@ -7,6 +7,13 @@
                   frame holds the newest sample, acc_new / gyr_new = 1 on the frame where a new one arrived.
                   Only the IMUs in use: an IMU excluded in the Connection check has no columns (session.json
                   "excluded_imus" lists them; the Teensy's SD copy still holds every IMU)
+  mag.csv         only with the magnetometer comparison on (Settings, IMU recording; firmware 2.5): one row per frame in
+                  which an IMU got a new rotation vector (BNO085 fusion WITH the magnetometer) or magnetic field sample:
+                  frame (joins imu.csv), pc_time_s, then per IMU mw, mx, my, mz (rotation vector), rv_err [rad] (the
+                  BNO085's accuracy estimate), bx, by, bz [uT] (calibrated field, sensor axes), rv_acc, mag_acc
+                  (0 unreliable .. 3 high), rv_new, mag_new (1 = new in this frame, else the value is the last one).
+                  imu.csv is unchanged: its quaternion stays the game rotation vector. mag_compare.json = the
+                  comparison of the two (host/mag_compare.py), written when the recording stops
   events.csv      start / stop / markers / link drops with PC time, frame and board time
                   beep_start / beep_stop = when the GUI's start / stop tone began on the PC's speakers (Settings,
                   IMU recording, Beep ...; server.py _beep). beep_stop comes about 0.1 s after the IMUs stopped
@@ -138,8 +145,11 @@ def jig_zeroed(ref, q):
     return [f"{v * s:.5f}" for v in z]
 
 
+MAG_COLS = ("mw", "mx", "my", "mz", "rv_err", "bx", "by", "bz", "rv_acc", "mag_acc", "rv_new", "mag_new")
+
+
 class Recording:
-    def __init__(self, root, meta, names, extras=False, imu=True):
+    def __init__(self, root, meta, names, extras=False, imu=True, mag=False):
         self.root = root
         self.imu = bool(imu)                         # False (Record IMU off): no imu.csv, the trial is EMG / video only
         sub = subject_dir(root, meta.get("date"), meta.get("subject"))
@@ -183,6 +193,15 @@ class Recording:
                 head += [f"{n}_jw", f"{n}_jx", f"{n}_jy", f"{n}_jz"]
         if self.imu:
             self.w.writerow(head)
+        # magnetometer comparison: rotation vector + field in a file of their own, joined to imu.csv by frame number
+        # (over the dongle an 'M' packet can arrive after its frame, so it cannot be a column of that frame's row)
+        self.mag = bool(mag) and self.imu
+        self.mf = open(os.path.join(self.dir, "mag.csv"), "w", newline="", buffering=1 << 16) if self.mag else None
+        self.mw = csv.writer(self.mf) if self.mag else None
+        self.mag_rows = 0
+        self.mag_counts = {n: 0 for n in self.names}
+        if self.mag:
+            self.mw.writerow(["frame", "pc_time_s"] + [f"{n}_{c}" for n in self.names for c in MAG_COLS])
         self.ef = open(os.path.join(self.dir, "events.csv"), "w", newline="", encoding="utf-8")
         self.ew = csv.writer(self.ef)
         self.ew.writerow(["pc_time_s", "frame", "t_us", "kind", "text"])
@@ -245,6 +264,22 @@ class Recording:
             self.f.flush()
             self.flush_t = pc
 
+    def mag_row(self, m, pc):
+        """One 'M' packet (already cut down to the IMUs in use) -> one mag.csv row."""
+        if not self.mag or self.closed:
+            return
+        row = [m["frame"], f"{pc:.4f}"]
+        for k, n in enumerate(self.names):
+            if k >= len(m["qm"]):
+                row += [""] * 8 + [0, 0, 0, 0]
+                continue
+            q, b = m["qm"][k], m["mag"][k]
+            row += [f"{q[0]:.5f}", f"{q[1]:.5f}", f"{q[2]:.5f}", f"{q[3]:.5f}", f"{m['rv_err'][k]:.4f}",
+                    f"{b[0]:.2f}", f"{b[1]:.2f}", f"{b[2]:.2f}", m["rv_acc"][k], m["mag_acc"][k], m["rv_new"][k], m["mag_new"][k]]
+            self.mag_counts[n] += m["rv_new"][k]
+        self.mw.writerow(row)
+        self.mag_rows += 1
+
     def event(self, kind, text="", pc=None, frame=None, t_us=None, after_close=False):
         """One events.csv row. pc / frame / t_us default to now and the last recorded frame; the GoPro events pass the
         PC time of the request and the newest frame that had arrived by then (also before the IMU recording began)."""
@@ -277,6 +312,10 @@ class Recording:
                               for k, c in zip(("quat", "acc", "gyr") if self.extras else ("quat",), cnt)}
                           for n, cnt in self.counts.items()},
              "stopped": time.strftime("%Y-%m-%d %H:%M:%S")}
+        if self.mag:                                     # rotation vectors (with magnetometer) that arrived, per IMU
+            s["mag_rows"] = self.mag_rows
+            for n, c in self.mag_counts.items():
+                s["rates_hz"][n]["rv"] = round(c / span, 1) if span > 0 else 0.0
         if not self.imu:                                 # no frames: the time between start and stop on the PC clock
             s.update(imu_recording=False, duration_s=round(max(0.0, (getattr(self, "t_close", None) or time.time()) - self.t0), 3))
         if extra:
@@ -291,6 +330,8 @@ class Recording:
         self.t_close = time.time()
         if self.f:
             self.f.close()
+        if self.mf:
+            self.mf.close()
         self.ef.close()
         s = self.summary(extra)
         write_json(os.path.join(self.dir, "summary.json"), s)

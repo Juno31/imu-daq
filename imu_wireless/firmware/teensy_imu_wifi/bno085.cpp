@@ -6,12 +6,16 @@ uint32_t Bno085::lostUs = 300000;
 bool Bno085::extras = false;
 bool Bno085::resumeFirst = true;
 uint32_t Bno085::extrasUs = 20000;
+uint32_t Bno085::magUs = 0;
 void (*Bno085::onState)(Bno085&) = nullptr;
 
 static const uint8_t ADDRS[2] = {0x4A, 0x4B};     // Adafruit BNO085 default first, then the DI-bridged / SparkFun address
 static const uint8_t SH2_GRV = 0x08;              // game rotation vector (accelerometer + gyroscope, no magnetometer)
 static const uint8_t SH2_ACC = 0x01;              // accelerometer (calibrated, with gravity), Q8 m/s^2
 static const uint8_t SH2_GYR = 0x02;              // gyroscope (calibrated), Q9 rad/s
+static const uint8_t SH2_MAG = 0x03;              // magnetic field (calibrated), Q4 uT
+static const uint8_t SH2_RV = 0x05;               // rotation vector (accelerometer + gyroscope + magnetometer), Q14,
+                                                  // then its accuracy estimate, Q12 rad
 // length of each input report, by report id, so a packet with several kinds can be walked
 static uint8_t reportLen(uint8_t id) {
   switch (id) {
@@ -161,6 +165,20 @@ bool Bno085::parse(uint32_t now) {
       (id == SH2_ACC ? accNew : gyrNew) = true;
       i += rl; continue;
     }
+    if (id == SH2_RV) {                                        // i j k real, accuracy estimate
+      qm[1] = (int16_t)(pkt[i + 4] | pkt[i + 5] << 8); qm[2] = (int16_t)(pkt[i + 6] | pkt[i + 7] << 8);
+      qm[3] = (int16_t)(pkt[i + 8] | pkt[i + 9] << 8); qm[0] = (int16_t)(pkt[i + 10] | pkt[i + 11] << 8);
+      rvErr = (int16_t)(pkt[i + 12] | pkt[i + 13] << 8);
+      rvAcc = pkt[i + 2] & 3;
+      rvNew = true; rvWin++;
+      i += rl; continue;
+    }
+    if (id == SH2_MAG) {
+      for (int k = 0; k < 3; k++) mag[k] = (int16_t)(pkt[i + 4 + 2 * k] | pkt[i + 5 + 2 * k] << 8);
+      magAcc = pkt[i + 2] & 3;
+      magNew = true; magWin++;
+      i += rl; continue;
+    }
     if (id == SH2_GRV) {
       int16_t qi = (int16_t)(pkt[i + 4] | pkt[i + 5] << 8), qj = (int16_t)(pkt[i + 6] | pkt[i + 7] << 8);
       int16_t qk = (int16_t)(pkt[i + 8] | pkt[i + 9] << 8), qr = (int16_t)(pkt[i + 10] | pkt[i + 11] << 8);
@@ -190,11 +208,11 @@ bool Bno085::parse(uint32_t now) {
 }
 
 // Set Feature number cfgStep: 0 game rotation vector (reportUs), 1 accelerometer, 2 gyroscope (extrasUs while extras
-// are on, else interval 0 = off). Accelerometer + gyroscope at the quaternion rate tripled the reports to read and cut
+// are on, else interval 0 = off), 3 rotation vector, 4 magnetic field (magUs; 0 = off). Accelerometer + gyroscope at the quaternion rate tripled the reports to read and cut
 // the quaternions to ~64 Hz with six IMUs (recordings of 2026-12-02); at 50 Hz there are half as many extra ones.
 bool Bno085::sendFeature(uint32_t now) {
-  static const uint8_t ids[3] = {SH2_GRV, SH2_ACC, SH2_GYR};
-  uint32_t iv = cfgStep == 0 ? reportUs : extras ? extrasUs : 0;
+  static const uint8_t ids[NFEATURES] = {SH2_GRV, SH2_ACC, SH2_GYR, SH2_RV, SH2_MAG};
+  uint32_t iv = cfgStep == 0 ? reportUs : cfgStep >= 3 ? magUs : extras ? extrasUs : 0;
   uint8_t p[17] = {0xFD, ids[cfgStep], 0, 0, 0,                // Set Feature: report id, flags, change sensitivity
                    (uint8_t)iv, (uint8_t)(iv >> 8), (uint8_t)(iv >> 16), (uint8_t)(iv >> 24),   // report interval, us
                    0, 0, 0, 0,                                 // batch interval
@@ -294,7 +312,7 @@ bool Bno085::step(uint32_t now) {
       bus->speed(bus->bootHz);
       if (!bus->mux.select(ch)) { ioError(now); return true; }
       if (!sendFeature(now)) return true;
-      if (cfgStep < 3) { nextUs = now + 2000; return true; }   // the next Set Feature after a short pause
+      if (cfgStep < NFEATURES) { nextUs = now + 2000; return true; }   // the next Set Feature after a short pause
       phase = WAIT; phaseUs = now; nextUs = now + 2000;
       return true;
     }
@@ -306,7 +324,7 @@ bool Bno085::step(uint32_t now) {
       if (!bus->mux.select(ch)) { ioError(now); return true; }
       if (!pending && phase == RUN && cfgPending) {             // extras switched on / off while running
         if (!sendFeature(now)) return true;
-        cfgPending = cfgStep < 3;
+        cfgPending = cfgStep < NFEATURES;
         nextUs = now + 2000;
         return true;
       }

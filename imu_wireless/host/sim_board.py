@@ -61,6 +61,14 @@ class Sim:
         self.extras = False
         self.extras_t0 = 0.0
         self.xs_hold = None                                # newest accelerometer / gyroscope samples (held between them)
+        # magnetometer comparison ("#V", firmware 2.5): rotation vector + magnetic field every mag_us (0 = off).
+        # The simulated lab bends the field: each IMU's magnetic heading is off by a constant (mag_off) plus a part that
+        # grows with the forward bend (mag_bend, largest at the pelvis: it comes closest to the "steel" in the floor)
+        self.mag_us = 0
+        self.ms_hold = None
+        self.mag_off = [0.5, -0.8, 1.0, -1.5, 2.0, 3.0]
+        self.mag_bend = [0.0, 0.5, 1.0, 3.0, 6.0, 10.0]
+        self.bend = 0.0                                    # 0..1, how far the simulated person bends forward right now
         self.moving = False
         rj = random.Random(11)
         # per IMU errors for the six-face calibration: accelerometer bias (m/s^2) and scale, gyroscope bias (rad/s)
@@ -132,9 +140,10 @@ class Sim:
                         for i, n in enumerate(NAMES))
         old = "oldfw" in self.faults
         fw23 = "fw23" in self.faults                       # firmware 2.3: resets a lost IMU, gives no cause
-        self.say(f"@info fw=sim_board ver={'2.2' if old else '2.3' if fw23 else '2.4'} frame_us={FRAME_US} report_us=10000 extras_us={EXTRAS_US} extras={int(self.extras)} npods={len(NAMES)} pods={pods} sd=1 link_baud=1000000"
+        self.say(f"@info fw=sim_board ver={'2.2' if old else '2.3' if fw23 else '2.4' if 'fw24' in self.faults else '2.5'} frame_us={FRAME_US} report_us=10000 extras_us={EXTRAS_US} extras={int(self.extras)} npods={len(NAMES)} pods={pods} sd=1 link_baud=1000000"
                  f" i2c={getattr(self, 'khz', 400)}000 imu_rst=111111 mux_rst=11 bus_pwr=11 auto_reset={int(self.auto)}" + ("" if old else " fetch=1")
-                 + ("" if old or fw23 else f" srsr={getattr(self, 'srsr', 1):X} resume=1"))
+                 + ("" if old or fw23 else f" srsr={getattr(self, 'srsr', 1):X} resume=1")
+                 + ("" if old or fw23 or "fw24" in self.faults else f" mag_us={self.mag_us}"))
 
     # ---------------- resets ----------------
     def later(self, dt, fn):
@@ -228,6 +237,7 @@ class Sim:
                 pass
         if not bridge:                                     # a fresh Teensy: frame 0, up_s 0, IMUs start again
             self.frame = 0
+            self.mag_us, self.ms_hold = 0, None            # ... and the magnetometer comparison is off, as at power-up
             self.t0 = time.perf_counter()
             self.srsr = 2                                  # (not a power-up: a reset request)
             self.khz = 400
@@ -243,7 +253,9 @@ class Sim:
             self.auto = arg == "1"
             self.auto_step = [0, 0]
             return self.say(f"@reset what=auto target=- event={'on' if self.auto else 'off'} by=user")
-        what = {"L": "imu", "M": "mux", "P": "pwr", "R": "bus", "T": "teensy", "S": "i2c"}.get(kind, "?")
+        what = {"L": "imu", "M": "mux", "P": "pwr", "R": "bus", "T": "teensy", "S": "i2c", "V": "mag"}.get(kind, "?")
+        if kind == "V" and (self.recording or self.start_pending) and arg in "0159":
+            return self.reset_line("mag", arg, "refused", "user", "recording")
         if busy and not force:
             return self.reset_line(what, arg or "-", "refused", "user", "recording" if self.recording or self.start_pending else "dumping")
         k = {"a": 0, "A": 0, "0": 0, "b": 1, "B": 1, "1": 1}.get(arg, -1)
@@ -261,6 +273,11 @@ class Sim:
             self.power_cycle(k, "user")
         elif kind == "T":
             self.reboot("user")
+        elif kind == "V" and arg in ("0", "1", "5", "9") and not ({"oldfw", "fw23", "fw24"} & self.faults):
+            self.mag_us = {"0": 0, "1": 100000, "5": 20000, "9": 10000}[arg]
+            self.ms_hold = None
+            self.say(f"@mag us={self.mag_us}")
+            self.info()
         elif kind == "S" and arg in "124" and "fw23" not in self.faults:
             self.khz = int(arg) * 100
             self.reset_line("i2c", f"{arg}00", "set", "user")
@@ -281,7 +298,7 @@ class Sim:
             elif c in "T?":
                 self.rparse = None
                 self.reset_cmd(c, "", r["force"])
-            elif c in "LMPARS":
+            elif c in "LMPARSV":
                 r["kind"], r["st"] = c, 2
             elif c == "F" and "oldfw" not in self.faults:   # old firmware: '#F' is dropped, the digits are ignored
                 r["st"], r["num"] = 3, ""
@@ -329,7 +346,32 @@ class Sim:
         h = "F,frame,t_us" + "".join(f",{n}_ok,{n}_fresh,{n}_w,{n}_x,{n}_y,{n}_z" for n in NAMES) + "".join(f",{n}_age_us" for n in NAMES)
         if self.extras:
             h += "".join(f",{n}_ax,{n}_ay,{n}_az,{n}_gx,{n}_gy,{n}_gz,{n}_acc_new,{n}_gyr_new" for n in NAMES)
+        if self.mag_us:
+            h += "".join(f",{n}_mw,{n}_mx,{n}_my,{n}_mz,{n}_rv_err,{n}_bx,{n}_by,{n}_bz,{n}_rv_acc,{n}_mag_acc,{n}_rv_new,{n}_mag_new"
+                         for n in NAMES)
         return h
+
+    def mag_sample(self, i, q):
+        """Rotation vector (with magnetometer), its accuracy estimate (rad), magnetic field in sensor axes (uT), statuses
+        for IMU i whose game rotation vector is q. Game frame -> magnetic frame is a turn about the vertical: the
+        frame's own offset (-self.heading or -heads[i]: the rotation vector's heading does not depend on the start-up)
+        plus the field distortion at this sensor."""
+        base = -(self.heads[i] if self.jig else self.heading)
+        dist = self.mag_off[i] + self.mag_bend[i] * self.bend
+        if "magclean" in self.faults:
+            dist = 0.0
+        qm = qmul(qaxis([0, 0, 1], base + dist), q)
+        qm = [v + random.gauss(0, 0.0003) for v in qm]
+        n = math.sqrt(sum(v * v for v in qm))
+        qm = [v / n for v in qm]
+        if qm[0] < 0:
+            qm = [-v for v in qm]
+        # the field the rotation vector believes points north (+y), dipping 53 deg (Seoul), 50 uT; stronger where distorted
+        b = 50.0 * (1 + 0.02 * abs(dist))
+        bw = [0.0, 0.0, b * math.cos(math.radians(53)), -b * math.sin(math.radians(53))]
+        bs = qmul(qmul([qm[0], -qm[1], -qm[2], -qm[3]], bw), qm)[1:]
+        poor = "magpoor" in self.faults and i == 5
+        return qm, (0.35 if poor else 0.05), [v + random.gauss(0, 0.3) for v in bs], (1 if poor else 3), (1 if poor else 3)
 
     # ---------------- motion ----------------
     def jig_face(self, t):
@@ -362,6 +404,7 @@ class Sim:
         ph = t % 16.0                                               # 16 s cycle: stand still 8 s, then bend for 8 s
         act = 0.0 if ph < 8 else math.sin(math.pi * (ph - 8) / 8.0)
         flex = 50 * act ** 2                                        # 0..50 deg forward bend
+        self.bend = act ** 2
         lat = 12 * act * math.sin(2 * math.pi * (ph - 8) / 8.0)    # some side bend
         rot = 8 * act * math.sin(2 * math.pi * (ph - 8) / 4.0)     # and axial rotation
         world = qaxis([0, 0, 1], self.heading)
@@ -416,6 +459,17 @@ class Sim:
                                                        for a, g in xs for k, v in enumerate(a + g)])
             if not self._lost():
                 self.send("X", xp)
+        ms, mnew = None, 0
+        if self.mag_us:
+            if self.ms_hold is None or self.frame % max(1, self.mag_us // FRAME_US) == 0:
+                self.ms_hold, mnew = [self.mag_sample(i, qq) for i, qq in enumerate(q)], okb
+            ms = self.ms_hold
+            mp = struct.pack("<IBBB", self.frame, len(NAMES), mnew, mnew)
+            c16 = lambda v: max(-32768, min(32767, round(v)))
+            for qm, err, bs, racc, macc in ms:
+                mp += struct.pack("<4hh3hB", *[c16(v * 16384) for v in qm], c16(err * 4096), *[c16(v * 16) for v in bs], racc | macc << 2)
+            if mnew and not self._lost():                  # only with a frame that has a new sample, as the firmware
+                self.send("M", mp)
         if not self._lost() and not (self.recording and self.rec_frames < self.head_lost):
             self.send("F", p)
         if self.recording:
@@ -424,6 +478,9 @@ class Sim:
             if xs:
                 line += "".join(f",{a[0]:.4f},{a[1]:.4f},{a[2]:.4f},{g[0]:.5f},{g[1]:.5f},{g[2]:.5f},{(xnew >> i) & 1},{(xnew >> i) & 1}"
                                 for i, (a, g) in enumerate(xs))
+            if ms:
+                line += "".join(f",{m[0][0]:.5f},{m[0][1]:.5f},{m[0][2]:.5f},{m[0][3]:.5f},{m[1]:.4f},{m[2][0]:.2f},{m[2][1]:.2f},{m[2][2]:.2f},"
+                                f"{m[3]},{m[4]},{(mnew >> i) & 1},{(mnew >> i) & 1}" for i, m in enumerate(ms))
             line += "\n"
             self.files[self.trial] += line.encode()
             self.rec_frames += 1
@@ -465,7 +522,9 @@ class Sim:
         errB = 3 * int(time.perf_counter() - self.t0) if any(self.stall[3:]) else 0
         self.say(f"@stat frame={self.frame} rec={rec} recframes={self.rec_frames} sd=ok file={self.trial or self.last_trial or '-'} "
                  f"ovr=0 dump={1 if self.dump else 0} free_mb=29000 hz={hz} ok={''.join(map(str, self.ok))} "
-                 f"i2c_err={errA},{errB} missed=0 link_drop=0 link_bad=0 link_rx={self.link_rx} maxloop=900 up_s={int(time.perf_counter() - self.t0)}")
+                 f"i2c_err={errA},{errB} missed=0 link_drop=0 link_bad=0 link_rx={self.link_rx} maxloop=900 up_s={int(time.perf_counter() - self.t0)}"
+                 + (f" mhz={','.join(f'{n}:{1e6 / self.mag_us:.1f}' for n in NAMES)} racc={''.join(str(m[3]) for m in self.ms_hold)} "
+                    f"macc={''.join(str(m[4]) for m in self.ms_hold)}" if self.mag_us and self.ms_hold else ""))
         self.send("B", (f"@bridge name=IMU-WIFI-SIM ver=1.0 mode=sim ssid=localhost ip=127.0.0.1 rssi=-48 ch=6 port={self.port} "
                        f"rx={self.good_pkts} bad=0 to_teensy={self.link_rx * 7} drops=0 up_s={int(time.perf_counter() - self.t0)} client=1"
                        + (f" now=1 via=now now_peer=AABBCC000001 now_rssi=-50 now_rate={self.rate} now_s={self.radio_rx + self.radio_lost} "
@@ -481,7 +540,12 @@ class Sim:
         if c == "i":
             self.info()
         elif c == "h":
-            self.say("# columns: " + self.header())
+            h = self.header()                              # as the firmware: in pieces of at most 900 characters
+            i, part = 0, 0
+            while i < len(h):
+                e = len(h) if len(h) - i <= 900 else h.rfind(",", i, i + 900)
+                self.say(("# columns+ " if part else "# columns: ") + h[i:e])
+                i, part = e, part + 1
         elif c == "s":
             for n in NAMES:
                 self.say(f"# {n} ok=1 addr=0x4A updates={self.frame} empty_reads=0 fresh_frames=100.0%")

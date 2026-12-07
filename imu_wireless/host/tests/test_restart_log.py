@@ -133,7 +133,7 @@ class RestartLog(Base):
         self.assertEqual(sorted((r["kind"], r["target"], r["cause"], r["heading_kept"], r["reset_by"]) for r in rows),
                          sorted([("imu_lost", "T1", "i2c", "", ""), ("imu_back", "T1", "i2c", "1", "none"),
                                  ("imu_lost", "T12", "silent", "", ""), ("imu_restart", "T12", "silent", "0", "unknown")]))
-        self.assertTrue(all(r["fw"] == "2.4" and r["i2c_khz"] == "400" and r["link"] == "wifi" for r in rows))
+        self.assertTrue(all(r["fw"] == "2.5" and r["i2c_khz"] == "400" and r["link"] == "wifi" for r in rows))
         s = self.app.status()["conn"]["restarts"]
         self.assertEqual(s["per"]["T1"], {"i2c": 1, "silent": 0, "selfreset": 0, "other": 0, "kept": 1, "restarted": 0})
         self.assertEqual(s["per"]["T12"], {"i2c": 0, "silent": 1, "selfreset": 0, "other": 0, "kept": 0, "restarted": 1})
