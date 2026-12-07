@@ -231,8 +231,14 @@ class Sim:
             self.t0 = time.perf_counter()
             self.srsr = 2                                  # (not a power-up: a reset request)
             self.khz = 400
+            def took_over(i):                              # firmware 2.6: this IMU ran on and is taken over as it is
+                self.state[i], self.ok[i] = "ok", 1
+                self.say(f"@pod {NAMES[i]} bus={'A' if i < 3 else 'B'} ch={i % 3} addr=4A state=ok kept=1 reset=none down_ms=0 boot=1")
             for i in range(len(NAMES)):
                 self.ok[i] = 0
+                if i in getattr(self, "boot_keep", ()):    # test hook: indices of IMUs that keep running through a reboot
+                    self.later(1.8 + 0.05 * i, lambda i=i: took_over(i))
+                    continue
                 self.later(1.8 + 0.05 * i, lambda i=i: self.pod(i, self.native(i) if self.state[i] != "lost" else "lost"))
 
     def reset_cmd(self, kind, arg, force):

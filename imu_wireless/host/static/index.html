@@ -221,7 +221,7 @@
       </section>
       <section class="card stepcard wide" id="rstCard">
         <h2>Hardware reset <span class="pill" id="rstPill">—</span><span class="spacer"></span>
-          <label class="ck" title="The firmware resets a bus by itself when none of its IMUs runs (mux reset after 5 s, then power cycles; not while recording)">
+          <label class="ck" title="The firmware recovers a bus by itself when none of its IMUs runs: bus recovery first, a mux reset only if the mux does not answer, a power cycle only after 1 to 5 min (firmware 2.6; mux resets and power cycles not while recording)">
             <input type="checkbox" id="rstAuto"> Automatic</label></h2>
         <div class="rstgrid">
           <div class="restable"><table class="kvt rst" id="rstTable"></table></div>

@@ -164,6 +164,9 @@ class App:
         self.restart_log = collections.deque(maxlen=200)
         self.restart_since = time.time()
         self.pod_pending = {}                             # name -> {t, why}: lost, the firmware looks for it without a reset
+        # firmware 2.6: IMUs taken over still running after a Teensy restart (name -> time), and what that restart's
+        # marking did to each IMU's start time (name -> (before, after)), so it can be undone for such an IMU
+        self.boot_kept, self._boot_undo, self._boot_undo_evt = {}, {}, False
         self._last_up, self._boot_banners = 0.0, 0        # the Teensy's up-time in its last @stat; start-up banners since
         self.counters = collections.deque(maxlen=12)      # (t, i2c A, i2c B, bridge bad, teensy link_bad) every second
         threading.Thread(target=self._pinger, daemon=True, name="ping").start()
@@ -519,7 +522,7 @@ class App:
                         self._last_up = up
                         if first or again:
                             self.board_boot = boot
-                            self._mark_started(self.names, boot)
+                            kept_boot = self._boot_mark(boot) if again else (self._mark_started(self.names, boot) or set())
                             self.pod_pending.clear()
                         if again:                                 # while this GUI was watching
                             n, self._boot_banners = self._boot_banners, 0
@@ -527,7 +530,10 @@ class App:
                             if n > 1:
                                 cause += f"; started {n} times in a row"
                             self._restart_event("teensy_boot", "Teensy", note=cause)
-                            self.log("warn", f"the Teensy started again: every IMU has a new heading. Cause: {cause}", "board")
+                            new = [x for x in self.names if x not in kept_boot]
+                            self.log("warn", "the Teensy started again: " + ("every IMU has a new heading" if not kept_boot else
+                                     f"{', '.join(sorted(kept_boot, key=self.names.index))} ran on and kept the heading"
+                                     + (f"; new heading: {', '.join(new)}" if new else "")) + f". Cause: {cause}", "board")
                         self._boot_banners = 0
                     except (TypeError, ValueError):
                         pass
@@ -565,6 +571,11 @@ class App:
             with self.lock:
                 if self.board_boot is not None:
                     self._boot_banners += 1
+                self.boot_kept = {}                        # a new start: what earlier ones kept or marked is history
+                if self._boot_undo_evt:                    # (unless this is the start a "#T" just announced)
+                    self._boot_undo_evt = False
+                else:
+                    self._boot_undo = {}
         level = "warn" if any(w in text.lower() for w in ("no answer", "cannot", "missing", "did not", "no bno", "no card")) else "info"
         if level == "warn" and any(re.search(rf"\b{re.escape(n)}\b", text) for n in self.excluded):
             level = "info"                                # the scan's line about an excluded IMU
@@ -589,6 +600,22 @@ class App:
                     self._mark_started([name], now)
                 return
             why, down = (pend or {}).get("why") or "", kv.get("down_ms") or "?"
+            if kv.get("kept") == "1" and kv.get("boot") == "1":   # firmware 2.6: the Teensy restarted, this IMU ran on
+                self.boot_kept[name] = now                       # and was taken over without a reset: same heading
+                u = self._boot_undo.pop(name, None)
+                if u and self.imu_started.get(name) == u[1] and u[0] != u[1]:   # the Teensy's start was already counted
+                    if u[0] is None:                                            # as this IMU's restart: undo that
+                        self.imu_started.pop(name, None)
+                    else:
+                        self.imu_started[name] = u[0]
+                    try:
+                        recorder.write_json(os.path.join(self.data_dir, "imu_starts.json"), self.imu_started)
+                    except OSError:
+                        pass
+                self._restart_event("imu_back", name, "boot", kept=True, reset_by="none", down_ms=down)
+                if used:
+                    self.log("info", f"{name}: still running after the Teensy restart - taken over without a reset, heading kept", "board")
+                return
             if kv.get("kept") == "1":
                 self._restart_event("imu_back", name, why, kept=True, reset_by="none", down_ms=down)
                 if used:
@@ -617,6 +644,23 @@ class App:
                 self._restart_event("imu_lost", name, "")
         if used:                                             # an excluded IMU may be unplugged: not a fault
             self.log("warn", f"{name}: {st} ({where})", "board")
+
+    def _boot_mark(self, t, announced=False):
+        """The Teensy (re)started at t (lock held): its IMUs started then too, except those firmware 2.6 took over still
+        running ('@pod .. kept=1 .. boot=1', which can come before or after this). announced: by its own "#T" line,
+        before the start. Returns the names taken over so far."""
+        now = time.time()
+        if announced:
+            self._boot_undo, self._boot_undo_evt, self.boot_kept = {}, True, {}
+        kept = {n for n, tk in self.boot_kept.items() if now - tk < 20}
+        for n in self.names:
+            if n in kept:
+                continue
+            cur, u = self.imu_started.get(n), self._boot_undo.get(n)
+            before = u[0] if u and cur == u[1] else cur      # marked twice for one start ("#T", then its first @stat)
+            self._mark_started([n], t)
+            self._boot_undo[n] = (before, self.imu_started.get(n))
+        return kept
 
     SRSR_BITS = {0: "power-up (the supply came up, the reset pin, or a firmware upload)", 1: "CPU lockup / software reset request",
                  4: "watchdog", 7: "watchdog: the firmware's loop had stopped", 8: "temperature sensor"}
@@ -702,7 +746,7 @@ class App:
             pods = [p.split(":") for p in (self.info.get("pods") or "").split(",") if p]
             self._mark_started([p[0] for p in pods if len(p) > 1 and p[1][:1].upper() == tgt.upper()], ev["t"])
         elif what == "teensy" and e == "reboot":
-            self._mark_started(self.names, ev["t"])
+            self._boot_mark(ev["t"], announced=True)
         if what == "auto":
             self.info["auto_reset"] = "1" if e == "on" else "0"
             return self.log("info", f"automatic resets {e}", "board")

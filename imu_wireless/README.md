@@ -107,9 +107,18 @@ most drastic. Wiring: second drawing in `hardware/wiring.html`.
 | Teensy reboot | `#T` | none | The Teensy (closes an open SD recording first). |
 | Bridge restart | `Z` packet `restart` | none | The XIAO. The link reconnects by itself (~5 s). |
 
-- **Automatic** (`#A1` / `#A0`, the *Automatic* box): an IMU that fails is hard-reset on its next try. A bus with
-  none of its IMUs running gets a bus recovery after 2 s, a mux reset after 5 s, then power cycles after 10, 40,
-  100 and 220 s, then it is left alone until one of its IMUs runs again. Not while recording.
+- **Automatic** (`#A1` / `#A0`, the *Automatic* box), firmware 2.6: the gentlest step first, and a reset only for
+  the part that shows the fault, because every IMU reset costs its heading.
+  - One IMU that stops answering is looked for without a reset for 30 s (an open SDA / SCL contact looks like this
+    and the chip runs on behind it); only then is it reset. While its mux does not answer it is never reset. One that
+    answers but is silent gets Set Feature three times first.
+  - A bus with none of its IMUs running gets a bus recovery after 2 s and then every 5 s (it resets no chip, so also
+    while recording). The mux is reset only when the mux itself does not answer (after 5, 20 and 60 s). A power cycle
+    comes only after 60 s, and only when the bus is still stuck low or none of its IMUs has a heading left to lose;
+    while un-reset IMUs are still waiting, not before 5 min. At most three, then the bus is left alone until one of
+    its IMUs runs again. Mux resets and power cycles not while recording.
+  - After a Teensy restart, IMUs that are still running are taken over without a reset (`kept=1 … boot=1`): same
+    heading. The GUI then does not count that IMU as restarted.
 - **Test:** `#J0`…`#J5` (an IMU) or `#Ja` / `#Jb` (a mux) leaves that chip stuck in the middle of a read, holding SDA
   low, exactly as a Teensy reset during a read does; the bus stays down until a recovery (`#R`, automatic or at boot).
   Refused while recording. Tested on the hardware: every IMU and both muxes, 3 times each, all freed (3-8 clocks).

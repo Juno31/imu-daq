@@ -23,8 +23,8 @@
 //     others. A failed IMU is tried again every second; one that stops reporting or resets itself is set up again.
 //   - Start-up traffic runs at I2C_BOOT_HZ (100 kHz, safe on long cables), streaming at I2C_RUN_HZ (400 kHz;
 //     "#S1" / "#S2" / "#S4" = 100 / 200 / 400 kHz until the next power-up, to test the wiring).
-//   - An IMU lost through I2C errors is looked for again without a reset first, so a short contact fault does not
-//     cost its heading (2.4, see bno085.h). "@pod ... state=lost why=i2c|silent|selfreset", then
+//   - An IMU lost through I2C errors is looked for again without a reset, for 30 s, so a contact fault does not
+//     cost its heading (2.4 / 2.6, see bno085.h). "@pod ... state=lost why=i2c|silent|selfreset", then
 //     "state=ok kept=1|0 reset=none|self|host|unknown down_ms=N" say what happened.
 //   - Teensy's Wire allows the BNO085's long clock stretching. A stuck SDA is clocked free by busRecover() (#R, boot).
 //
@@ -54,9 +54,15 @@
 //            #L0..#L5 one IMU (RST pin, else soft reset), #La all | #Ma / #Mb mux | #Pa / #Pb power-cycle a bus
 //            #T reboot the Teensy | #A1 / #A0 automatic resets on / off | #? show what is wired (@info)
 //            #S1 / #S2 / #S4 streaming I2C clock 100 / 200 / 400 kHz (both buses; back to I2C_RUN_HZ at power-up)
-//  AUTOMATIC (AUTO_RESET): an IMU that fails is hard-reset on its next try (RST wired). A bus with none of its IMUs
-//  running gets a bus recovery after 2 s, a mux reset after 5 s, then power cycles after 10, 40, 100 and 220 s;
-//  then it is left alone until one of its IMUs runs again. Not while recording (AUTO_RESET_REC 0).
+//  AUTOMATIC (AUTO_RESET), gentlest step first, a reset only for the part that shows the fault (2.6):
+//  - one IMU: looked for without a reset for 30 s (bno085.h), then hard-reset (RST wired) / soft-reset.
+//  - a bus with none of its IMUs running: bus recovery after 2 s and then every 5 s (SCL clocks: resets nothing, also
+//    while recording). A mux reset only when the mux itself does not answer on a free bus (after 5, 20, 60 s). A power
+//    cycle only after 60 s, and only when the bus is still stuck low or none of its IMUs has a heading left to lose
+//    (all were reset already and still do not start); with IMUs still waiting un-reset, not before 5 min. At most
+//    three (the 2nd 2 min, the 3rd 4 min after the one before), then the bus is left alone until one of its IMUs
+//    runs again. Mux resets and power cycles not while recording (AUTO_RESET_REC 0).
+//  - Teensy restart: IMUs that are still running are taken over without a reset ("@pod .. kept=1 .. boot=1").
 //  Bus recovery also runs once per bus at power-up, before Wire.begin(), when SDA is found held low: after a Teensy
 //  reset in the middle of a read, a BNO085 (or the mux) may still be sending a 0 bit and holds SDA low until it gets
 //  the rest of its clocks; no START is possible until then.
@@ -102,7 +108,7 @@
 #define USE_SD 0
 #endif
 #define FW_NAME "teensy_imu_wifi"
-#define FW_VERSION "2.4"
+#define FW_VERSION "2.6"
 #ifndef BUS_PWR_ON
 #define BUS_PWR_ON LOW               // gate level that switches the bus on (P-MOSFET: low)
 #endif
@@ -182,9 +188,9 @@ void podLine(Bno085& m) {
   // lost: why (i2c / silent / selfreset). ok after a loss: kept=1 it was never reset (same heading), else who reset it
   static const char* const rb[] = {"none", "self", "host", "unknown"};
   if (!strcmp(m.reason, "lost")) say("@pod %s bus=%s ch=%d addr=%s state=lost why=%s", m.name, m.bus->name, m.ch, a, m.lostWhy);
-  else if (!strcmp(m.reason, "ok") && m.cameBack)
-    say("@pod %s bus=%s ch=%d addr=%s state=ok kept=%d reset=%s down_ms=%lu", m.name, m.bus->name, m.ch, a,
-        m.headingKept ? 1 : 0, rb[m.resetBy & 3], (unsigned long)m.downMs);
+  else if (!strcmp(m.reason, "ok") && m.cameBack)      // boot=1: still running after a Teensy restart, taken over as it was
+    say("@pod %s bus=%s ch=%d addr=%s state=ok kept=%d reset=%s down_ms=%lu%s", m.name, m.bus->name, m.ch, a,
+        m.headingKept ? 1 : 0, rb[m.resetBy & 3], (unsigned long)m.downMs, m.bootKept ? " boot=1" : "");
   else say("@pod %s bus=%s ch=%d addr=%s state=%s", m.name, m.bus->name, m.ch, a, m.reason);
   static const char* const human[][2] = {
     {"ok", "streaming"}, {"nomux", "mux does not answer at 0x70 (or the channel did not switch)"},
@@ -257,10 +263,10 @@ void printInfo() {
   char rst[8]; for (int i = 0; i < NIMU; i++) rst[i] = imus[i].hasRst() ? '1' : '0'; rst[NIMU] = 0;
   // srsr = why the Teensy last started (SRC_SRSR, read at power-up); resume=1: lost IMUs are first looked for without a reset
   say("@info fw=%s ver=%s frame_us=%lu report_us=%lu extras_us=%lu npods=%d pods=%s sd=%d link_baud=%lu i2c=%lu extras=%d"
-      " imu_rst=%s mux_rst=%d%d bus_pwr=%d%d auto_reset=%d boot_bus=%s fetch=1 srsr=%lX resume=%d", FW_NAME, FW_VERSION,
+      " imu_rst=%s mux_rst=%d%d bus_pwr=%d%d auto_reset=%d boot_bus=%s fetch=1 srsr=%lX resume=%d hold_s=%lu", FW_NAME, FW_VERSION,
       (unsigned long)FRAME_US, (unsigned long)Bno085::reportUs, (unsigned long)Bno085::extrasUs, NIMU, pl, USE_SD ? 1 : 0, (unsigned long)LINK_BAUD, (unsigned long)busA.runHz,
       Bno085::extras ? 1 : 0, rst, MUX_RST[0] >= 0, MUX_RST[1] >= 0, BUS_PWR[0] >= 0, BUS_PWR[1] >= 0, autoReset ? 1 : 0, bb,
-      (unsigned long)resetCause, Bno085::resumeFirst ? 1 : 0);
+      (unsigned long)resetCause, Bno085::resumeFirst ? 1 : 0, (unsigned long)(Bno085::holdUs / 1000000));
 }
 
 void printStat(uint32_t winUs) {
@@ -368,9 +374,28 @@ struct BusPower { uint8_t st = 0; uint32_t t = 0; uint32_t cycles = 0; };   // s
 BusPower bpwr[2];
 I2cBus* const BUSES[2] = {&busA, &busB};
 int busIndex(const I2cBus* b) { return b == &busA ? 0 : 1; }
-// automatic resets per bus
-uint32_t deadMs[2] = {0, 0}, autoStep[2] = {0, 0};
-const uint32_t AUTO_AT_MS[] = {2000, 5000, 10000, 40000, 100000, 220000};     // bus recovery, mux reset, power cycles
+// automatic resets per bus (see AUTOMATIC at the top). Times in ms since none of the bus's IMUs ran.
+struct AutoBus {
+  uint32_t deadMs = 0, lastRecMs = 0, lastPwrMs = 0;
+  uint8_t nRec = 0, nMux = 0, nPwr = 0;
+  int8_t lastR = 0;                                        // result of the last bus recovery (0 free, 1 SDA stuck, 2 SCL stuck)
+  bool muxOk = true, gaveUp = false;                       // the mux answered after the last bus recovery
+};
+AutoBus autoBus[2];
+#ifndef AUTO_RECOVER_MS
+#define AUTO_RECOVER_MS 2000         // first bus recovery
+#endif
+#ifndef AUTO_RECOVER_EVERY_MS
+#define AUTO_RECOVER_EVERY_MS 5000   // ... and again this often
+#endif
+#ifndef AUTO_PWR_MS
+#define AUTO_PWR_MS 60000            // no power cycle before this
+#endif
+#ifndef AUTO_PWR_HOLD_MS
+#define AUTO_PWR_HOLD_MS 300000      // ... and not before this while an un-reset IMU may still have its heading
+#endif
+const uint32_t AUTO_MUX_MS[] = {5000, 20000, 60000};       // mux resets, only while the mux does not answer
+const uint8_t AUTO_PWR_MAX = 3;                            // power cycles: 2 min after the 1st, 4 min after the 2nd
 
 void resetSay(const char* what, const char* target, const char* event, const char* by, const char* why = nullptr) {
   if (why) say("@reset what=%s target=%s event=%s by=%s why=%s", what, target, event, by, why);
@@ -423,7 +448,8 @@ int busRecover(int k, const char* by, bool quiet = false) {
   b->hz = 0; b->speed(b->bootHz);
   b->mux.invalidate();
   uint32_t now = micros();
-  for (int i = 0; i < NIMU; i++) if (imus[i].bus == b && !imus[i].ok()) imus[i].restart(now, true);
+  // (a repeated automatic recovery that found the bus free leaves the IMUs' own retries alone)
+  if (!quiet || r || lastClocks[k]) for (int i = 0; i < NIMU; i++) if (imus[i].bus == b && !imus[i].ok()) imus[i].restart(now, true);
   if (!quiet || r || lastClocks[k]) {
     char why[40]; snprintf(why, sizeof why, "clocks:%u,%s", lastClocks[k], r == 0 ? "sda-free" : r == 1 ? "sda-stuck" : "scl-stuck");
     resetSay("bus", b->name, r == 0 ? "recovered" : "stuck", by, why);
@@ -509,7 +535,7 @@ void servicePower() {
       b->w->begin(); b->hz = 0; b->speed(b->bootHz);
       b->mux.begin();                                      // RST pad high again
       uint32_t now = micros(); int j = 0;
-      for (int i = 0; i < NIMU; i++) if (imus[i].bus == b) { imus[i].rstLevel(true); imus[i].begin(now, 300000 + 20000 * j++); }
+      for (int i = 0; i < NIMU; i++) if (imus[i].bus == b) { imus[i].rstLevel(true); imus[i].begin(now, 300000 + 20000 * j++, false); }
       p.st = 0;
       char n[12]; snprintf(n, sizeof n, "%lu", (unsigned long)p.cycles);
       resetSay("pwr", b->name, "on", "-", n);
@@ -517,24 +543,49 @@ void servicePower() {
   }
 }
 
-// once a second: a bus with none of its IMUs running is reset, step by step
+// once a second: a bus with none of its IMUs running. Gentlest step first; a part is reset only when it is the part
+// that shows the fault, and a power cycle (every IMU on the bus loses its heading) only when nothing else is left.
 void serviceAutoReset() {
   for (int k = 0; k < 2; k++) {
-    bool any = false;
-    for (int i = 0; i < NIMU; i++) if (imus[i].bus == BUSES[k] && imus[i].ok()) any = true;
-    if (any) { deadMs[k] = 0; autoStep[k] = 0; continue; }
+    AutoBus& a = autoBus[k];
+    bool any = false, holding = false;
+    for (int i = 0; i < NIMU; i++) if (imus[i].bus == BUSES[k]) { if (imus[i].ok()) any = true; if (imus[i].holding()) holding = true; }
+    if (any) { a = AutoBus(); continue; }
     if (bpwr[k].st) continue;
-    if (!deadMs[k]) { deadMs[k] = millis(); continue; }
-    if (!autoReset || millis() - bootMs < 3000 || (recording && !AUTO_RESET_REC) || dumping) continue;
-    const uint32_t nSteps = sizeof AUTO_AT_MS / sizeof AUTO_AT_MS[0];
-    if (autoStep[k] >= nSteps) continue;                   // gave up until one of its IMUs runs again
-    if (millis() - deadMs[k] < AUTO_AT_MS[autoStep[k]]) continue;
-    uint32_t st = autoStep[k]++;
-    if (st == 0) { busRecover(k, "auto"); continue; }
-    if (st == 1) { if (MUX_RST[k] >= 0) muxReset(k, "auto"); continue; }
-    if (BUS_PWR[k] >= 0) powerCycle(k, "auto");
-    if (autoStep[k] == nSteps) say("# bus %s: no IMU came back after %lu automatic resets; leaving it alone (#P%c to try again)",
-                                   BUSES[k]->name, (unsigned long)nSteps, k ? 'b' : 'a');
+    uint32_t ms = millis();
+    if (!a.deadMs) { a.deadMs = ms ? ms : 1; continue; }
+    if (!autoReset || ms - bootMs < 3000 || dumping) continue;
+    uint32_t dead = ms - a.deadMs;
+    // 1. bus recovery: frees a stuck SDA and sets the I2C port up again. It resets no chip, so it also runs while
+    //    recording, and again every few seconds (said once, and again only when it had something to free)
+    if (dead >= AUTO_RECOVER_MS && (!a.nRec || ms - a.lastRecMs >= AUTO_RECOVER_EVERY_MS)) {
+      a.lastR = busRecover(k, "auto", a.nRec > 0);
+      a.muxOk = a.lastR == 0 && BUSES[k]->mux.present();
+      if (a.nRec < 255) a.nRec++;
+      a.lastRecMs = ms;
+      continue;
+    }
+    if (!a.nRec || (recording && !AUTO_RESET_REC)) continue;
+    // 2. mux reset: only when the bus is free and the mux still does not answer (a mux that answers is not the fault)
+    if (a.lastR == 0 && !a.muxOk && a.nMux < sizeof AUTO_MUX_MS / sizeof AUTO_MUX_MS[0] && dead >= AUTO_MUX_MS[a.nMux]) {
+      a.nMux++;
+      if (MUX_RST[k] >= 0) muxReset(k, "auto");
+      continue;
+    }
+    // 3. power cycle: the bus is still stuck low after the recoveries, or no IMU on it has a heading left to lose
+    //    (each was reset already and still does not start). While un-reset IMUs wait (open contact: they run on behind
+    //    it, and a power cycle cannot close a contact) only after AUTO_PWR_HOLD_MS.
+    if (a.gaveUp || BUS_PWR[k] < 0 || dead < AUTO_PWR_MS) continue;
+    if (a.lastR == 0 && holding && dead < AUTO_PWR_HOLD_MS) continue;
+    if (a.nPwr >= AUTO_PWR_MAX) {
+      a.gaveUp = true;
+      say("# bus %s: no IMU came back after %u automatic power cycles; leaving it alone (#P%c to try again)",
+          BUSES[k]->name, (unsigned)AUTO_PWR_MAX, k ? 'b' : 'a');
+      continue;
+    }
+    if (a.nPwr && ms - a.lastPwrMs < (uint32_t)AUTO_PWR_MS * (1UL << a.nPwr)) continue;
+    a.nPwr++; a.lastPwrMs = ms;
+    powerCycle(k, "auto");
   }
 }
 
@@ -553,7 +604,7 @@ void resetCmd(char kind, char arg, bool force) {
   if (kind == '?') { printInfo(); return; }
   if (kind == 'R' && busArg(arg) >= 0 && !recording) { busRecover(busArg(arg), "user"); return; }
   if (kind == 'J') { if (busy) say("@jam target=%c event=refused why=recording", arg); else jamBus(arg); return; }
-  if (kind == 'A') { autoReset = arg == '1'; if (autoReset) for (int k = 0; k < 2; k++) autoStep[k] = 0;
+  if (kind == 'A') { autoReset = arg == '1'; if (autoReset) for (int k = 0; k < 2; k++) autoBus[k] = AutoBus();
                      say("@reset what=auto target=- event=%s by=user", autoReset ? "on" : "off"); return; }
   char tgt[4] = {arg, 0};
   if (busy && !force) { resetSay(kind == 'L' ? "imu" : kind == 'M' ? "mux" : kind == 'P' ? "pwr" : kind == 'R' ? "bus" : kind == 'S' ? "i2c" : "teensy", tgt, "refused", "user",
@@ -564,7 +615,7 @@ void resetCmd(char kind, char arg, bool force) {
       if (arg >= '0' && arg < '0' + NIMU) { imuReset(arg - '0', "user"); return; }
       break;
     case 'M': if (busArg(arg) >= 0) { muxReset(busArg(arg), "user"); return; } break;
-    case 'P': if (busArg(arg) >= 0) { autoStep[busArg(arg)] = 0; powerCycle(busArg(arg), "user"); return; } break;
+    case 'P': if (busArg(arg) >= 0) { autoBus[busArg(arg)] = AutoBus(); powerCycle(busArg(arg), "user"); return; } break;
     case 'R': if (busArg(arg) >= 0) { busRecover(busArg(arg), "user"); return; } break;
     case 'T': rebootTeensy("user"); return;
     case 'S':                                              // streaming I2C clock, both buses (applied at the next transfer)

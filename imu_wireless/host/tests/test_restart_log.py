@@ -12,6 +12,7 @@ hardware: the board simulator (sim_board.py) sends the firmware's lines.
   L8  I2C clock while streaming: 100 / 200 / 400 kHz is sent as #S1 / #S2 / #S4 and read back from @info; a wrong
       value and firmware 2.3 are refused
   L9  an excluded IMU: logged, but no warning line
+  L10 firmware 2.6: IMUs that ran on through a Teensy restart ("state=ok kept=1 .. boot=1") are not restarts; the others are
 
     python -m unittest host.tests.test_restart_log -v        (from imu_wireless/; standard library only)
 """
@@ -123,6 +124,22 @@ class RestartLog(Base):
         self.assertIn("software reset request", b["note"])
         self.assertTrue(all(self.app.imu_started.get(n, 0) >= t0 - 1 for n in self.app.names))
         self.assertEqual(self.app.restart_summary()["boots"], 1)
+
+    def test_teensy_boot_imus_ran_on(self):                             # L10
+        self.assertTrue(wait_for(lambda: float(self.app.stat.get("up_s", 0)) >= 2, 8))
+        before = dict(self.app.imu_started)
+        self.sim.boot_keep = {0, 4}                                     # T1 and L5 keep running through the reboot
+        t0 = time.time()
+        self.app.reset({"what": "teensy"})
+        self.assertTrue(wait_for(lambda: self.rows("teensy_boot") and self.rows("imu_back", "L5"), 12), "no boot row")
+        for n in ("T1", "L5"):
+            self.assertEqual(self.app.imu_started.get(n), before.get(n), f"{n} kept running: its start time must not move")
+            self.assertEqual(self.rows("imu_back", n)[0]["cause"], "boot")
+        for n in ("T7", "T12", "L3", "S2"):
+            self.assertGreaterEqual(self.app.imu_started.get(n, 0), t0 - 1, f"{n} restarted")
+        self.assertTrue(self.logged("T1: still running after the Teensy restart") and self.logged("L5: still running after"))
+        self.assertTrue(self.logged("ran on and kept the heading"))
+        self.assertFalse(self.logged("every IMU has a new heading"))
 
     def test_csv_and_counts(self):                                      # L6
         self.sim.lose(0, why="i2c", kept=True, down_ms=50)
