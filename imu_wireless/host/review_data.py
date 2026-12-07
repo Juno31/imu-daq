@@ -5,7 +5,7 @@ load(folder, root)  -> {"ok", "meta", "imu", "emg", "events", "cal", "video"}
   imu   t (s, board clock from the first frame), frame, clock "board",
         pods {name: {ok, q [[w,x,y,z]...], acc / gyr when the recording has them (jig recordings)}}
   The SD-filled copy (imu_filled.csv) is used when there is one.
-  video {cams: [{name, model, files [{file, url, bytes, h264 (url of the H.264 copy for the player, or None)}], on_card [sd paths of the trial's files on the camera], offset_s, offset_src, window_s}]}:
+  video {cams: [{name, model, files [{file, url, bytes, codec ('hevc' / 'h264' / ''), h264 (url of the H.264 copy for the player, or None)}], on_card [sd paths of the trial's files on the camera], offset_s, offset_src, window_s}]}:
         the GoPro videos of the trial (video/), with offset_s = IMU time (s, as imu.t) of video time 0 from, in order:
         video/sync.json (set in Review), video/sync_tap.json (tools/gopro_sync.py), or the start events in
         events.csv (middle of request .. encoding seen; window_s = that interval)
@@ -207,7 +207,8 @@ def _video(folder, rel, events):
         if not r.get("ok"):
             continue
         files = [{"file": f, "url": "/api/video?" + urlencode({"rel": rel, "f": f}), "bytes": os.path.getsize(os.path.join(vd, f)),
-                  "h264": video_h264.url(rel, f) if video_h264.has_copy(vd, f) else None}   # copy for the player (video_h264.py)
+                  "h264": video_h264.url(rel, f) if video_h264.has_copy(vd, f) else None,   # copy for the player (video_h264.py)
+                  "codec": video_h264.codec(os.path.join(vd, f))}
                  for f in have if re.search(rf"_{re.escape(name)}(_ch\d\d)?\.mp4$", f, re.I)]
         listed = (vj.get("files") or {}).get(name)
         on_card = [x.get("sd_path") for x in listed if x.get("sd_path")] if isinstance(listed, list) else []
@@ -354,7 +355,8 @@ def _emg(folder, subject_dir=None):
         r = ((ref or {}).get("sensors") or {}).get(nm) or {}
         ref_mv, ref_kind = r.get("mvc_mV"), "MVC"
         if not ref_mv and r.get("rvc"):
-            key = sorted(r["rvc"])[0]
+            # several RVC tests (erector spinae + multifidus, obliques): the one this sensor was most active in
+            key = max(sorted(r["rvc"]), key=lambda k: r["rvc"][k].get("mean_mV") or 0)
             ref_mv, ref_kind = r["rvc"][key].get("mean_mV"), f"RVC {key}"
         chans.append({"name": nm, "muscle": "", "side": "", "min": _round(xb[:, :, j].min(axis=1), 4),
                       "max": _round(xb[:, :, j].max(axis=1), 4), "rms": _round(rms[:, j], 5),

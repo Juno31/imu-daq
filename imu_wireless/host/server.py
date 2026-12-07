@@ -131,8 +131,9 @@ class App:
         # GoPros on the USB cable (gopro.py, the IMU DAQ GUI's module): started before and stopped after every trial
         # (not six-face jig trials). Their settings live in settings.json "gopro" (Settings drawer).
         self.gopro = GoProRig(lambda level, text, src="gopro": self.log(level, text, src), s.get("gopro"))
-        # H.264 copies of the videos for the Review player (video_h264.py): made when a Review page reports that the
-        # browser cannot decode the camera's HEVC file; from then on (settings.json "video_h264") also right after
+        # H.264 copies of the videos for the Review player (video_h264.py). The player never gives the browser a HEVC
+        # file (hardware HEVC decoding is the part of a browser's graphics process that fails first), so the copy is
+        # made right after every download (settings.json "video_h264": false = only when a trial is opened in Review)
         # every download, so the copy is ready when the trial is opened.
         self.h264 = video_h264.Converter(lambda level, text, src="video": self.log(level, text, src))
         self.gopro.on_copied = self._video_copied
@@ -1380,16 +1381,12 @@ class App:
     def _video_copied(self, session_dir, fname):
         """A camera file arrived in <trial>/video/ (gopro.py): make its H.264 copy when this PC's browser needs one."""
         vdir = os.path.join(session_dir, "video")
-        if self.settings.get("video_h264") and video_h264.codec(os.path.join(vdir, fname)) != "h264":
+        if self.settings.get("video_h264", True) and video_h264.codec(os.path.join(vdir, fname)) != "h264":
             self.h264.request(vdir, fname)
 
     def video_h264(self, rel, files):
         """Review: the browser cannot decode these files of a trial. Queue their H.264 copies; state of each."""
         vdir = os.path.join(self._folder(rel), "video")
-        if not self.settings.get("video_h264"):
-            self.settings["video_h264"] = True
-            if not getattr(self, "sim_gopro", False):
-                save_settings({"video_h264": True})
         out = {}
         for f in files or []:
             f = os.path.basename(str(f))
