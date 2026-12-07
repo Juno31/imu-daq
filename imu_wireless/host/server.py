@@ -114,12 +114,17 @@ class App:
                          # not connected, checked, calibrated or recorded (2026-12-06, user: "occasions when IMU
                          # recording is unnecessary", the same kind of switch as Record EMG)
                          "record_imu": bool(s.get("record_imu", True)),
+                         # Settings > IMU recording: the GUI plays a tone when a recording starts and when it is
+                         # stopped (2026-12-06, user: "add beep sound for all recordings"); see _beep below
+                         "beep": bool(s.get("beep", True)),
                          # IMUs the operator left out of this setup (Connection check): not shown as a fault, not in
                          # the live views, not recorded, not part of the calibration checks. Board names (T1, ...).
                          "excluded_imus": sorted({str(n) for n in (s.get("excluded_imus") or [])})}
         # after an IMU restart, re-zero its heading by itself once the participant stands still in the still-hold
         # posture (live stream, _auto_rezero_loop); state for the GUI
         self.rezero_live = {"state": "off"}
+        self.beep = {"n": 0, "kind": None, "t": None, "boot": round(time.time(), 3)}   # newest tone asked of the GUI
+        self.beep_rec = None                              # [n, kind, Recording, played] of that tone
         self.imu_off_link = None                          # (kind, addr) of the link closed when Record IMU went off
         self.rezero_lock = threading.Lock()   # the live check (loop) and the "Re-zero heading now" button
         # GoPros on the USB cable (gopro.py, the IMU DAQ GUI's module): started before and stopped after every trial
@@ -956,6 +961,7 @@ class App:
                 rec.begin(None)
                 self.rec = rec
                 self.state = "recording"
+            self._beep("start", rec)
             self.log("ok", f"recording {rec.rel} without IMU" + (f" + video ({', '.join(ok)})" if ok else "") + (" + EMG" if rec.emg else ""))
             return {"ok": True, "rel": rec.rel, "name": rec.name, "sd_file": None, "video": ok, "emg": bool(rec.emg), "imu": False}
         with self.lock:
@@ -986,6 +992,7 @@ class App:
             rec.close({"error": f"unexpected reply {sub}"})
             self._remove_empty(rec.dir)
             raise RuntimeError(f"the board answered '{sub}' instead of starting")
+        self._beep("start", rec)                       # the board confirmed: the recording runs
         if sub == "already":
             self.log("warn", "the board was already recording; this recording continues its SD file")
         if kv.get("sd") in ("missing", "off"):
@@ -993,6 +1000,53 @@ class App:
         ok = [n for n, r in (rec.gopro or {}).items() if r.get("ok")]
         self.log("ok", f"recording {rec.rel}" + (f" + video ({', '.join(ok)})" if ok else "") + (" + EMG" if rec.emg else ""))
         return {"ok": True, "rel": rec.rel, "name": rec.name, "sd_file": kv.get("file"), "video": ok, "emg": bool(rec.emg)}
+
+    # ---------------- start / stop tone ----------------
+    # The server asks, the GUI plays: one open GUI page sounds a high tone (start) or a low tone (stop) on the PC's
+    # speakers and reports when the tone began (POST /api/beep). That time goes into events.csv as beep_start /
+    # beep_stop with the IMU frame / board time that had arrived by then, like the gopro_* rows, so the tone heard in
+    # a video can be matched to the IMU data. Start: once the recording runs (board confirmed; cameras and EMG run
+    # already). Stop: as soon as Stop arrives, before anything is stopped, so the tone is still in the video.
+    def _beep(self, kind, rec):
+        if not self.settings.get("beep", True):
+            return
+        with self.lock:
+            if getattr(rec, "beep_asked", None) == kind:   # Stop from two GUI pages at once: one tone
+                return
+            rec.beep_asked = kind
+            n = self.beep["n"] + 1
+            self.beep = dict(self.beep, n=n, kind=kind, t=time.time())
+            self.beep_rec = [n, kind, rec, False]
+        t = threading.Timer(3.0, self._beep_missed, args=(n,))
+        t.daemon = True
+        t.start()
+
+    def _beep_missed(self, n):
+        br = self.beep_rec
+        if br and br[0] == n and not br[3]:
+            self.log("warn", f"the {br[1]} beep was not played: no open GUI page has sound yet (click once in the "
+                             "IMU Wireless page; Settings, IMU recording, Test)")
+
+    def beep_played(self, body):
+        """POST /api/beep {n, age_ms, hz, ms, latency_ms}: the GUI page that played tone n says how long ago the tone
+        began (age_ms, measured in the page; no clock comparison between browser and server is needed)."""
+        now = time.time()
+        with self.lock:
+            br = self.beep_rec
+            if not br or br[0] != int(body.get("n", -1)) or br[3]:
+                return {"ok": True, "logged": False}       # an older tone, or a second page reporting the same one
+            br[3] = True
+            n, kind, rec, _ = br
+            asked = self.beep["t"]
+        t = now - min(10.0, max(0.0, float(body.get("age_ms") or 0.0) / 1e3))
+        fr, tu = self.board_at(t)
+        lat = body.get("latency_ms")
+        note = (f"PC speakers {int(body.get('hz') or 0)} Hz {int(body.get('ms') or 0)} ms, began +{1000 * (t - asked):.0f} ms after "
+                + ("the recording started" if kind == "start" else "Stop") +
+                (f", audio output latency {float(lat):.0f} ms (browser estimate, included)" if lat is not None else ""))
+        with self.lock:
+            rec.event(f"beep_{kind}", note, pc=t, frame=fr, t_us=tu, after_close=True)
+        return {"ok": True, "logged": True, "t": t}
 
     def _idle_state(self):
         """State when nothing records: by the link (no link wanted, as with Record IMU off: "disconnected")."""
@@ -1086,6 +1140,7 @@ class App:
                 self.link.send("E")                    # a recording left on the board from before
                 return {"ok": True, "note": "told the board to stop"}
             raise RuntimeError("not recording")
+        self._beep("stop", rec)                        # first: the tone comes with the press, cameras still filming
         extra = {}
         if getattr(rec, "radio0", None) and self.dongle:   # the dongle's counters over this recording
             extra["radio"] = dict(linktest._delta(rec.radio0, self.dongle, ("rx_s", "lost", "late", "retx", "fail", "dup",
@@ -1943,6 +1998,9 @@ class Handler(BaseHTTPRequestHandler):
         lcur = max(0, APP.lseq - 200)
         ecur = max(0, APP.emg.lv_seq - 2000)             # EMG live view: the last ~10 s of bins
         last_status = 0.0
+        bcur = APP.beep["n"]                             # start / stop tones asked from now on, and one asked just
+        if APP.beep["t"] and time.time() - APP.beep["t"] < 1.0:   # before this connection (the pages play a tone once)
+            bcur -= 1
         while True:
             fcur, rows = APP.frames_since(fcur)
             lcur, logs = APP.log_since(lcur)
@@ -1952,11 +2010,15 @@ class Handler(BaseHTTPRequestHandler):
                 msg["log"] = logs
             if bins:
                 msg["e"] = bins
+            beep = APP.beep
+            if beep["n"] != bcur:                        # play the start / stop tone (app.js onBeep)
+                bcur = beep["n"]
+                msg["b"] = beep
             now = time.time()
             if now - last_status > 0.25:
                 msg["s"] = APP.status()
                 last_status = now
-            if rows or logs or bins or "s" in msg:
+            if rows or logs or bins or "s" in msg or "b" in msg:
                 data = json.dumps(msg, separators=(",", ":"), default=float)
                 self.wfile.write(f"data: {data}\n\n".encode())
                 self.wfile.flush()
@@ -1976,6 +2038,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(APP.start(b))
             if path == "/api/stop":
                 return self._json(APP.stop())
+            if path == "/api/beep":                    # a GUI page played the start / stop tone
+                return self._json(APP.beep_played(b))
             if path == "/api/marker":
                 return self._json(APP.marker(b.get("text")))
             if path == "/api/command":                 # restart pods / status lines
@@ -2120,10 +2184,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/settings":
                 if "record_imu" in b:                  # Settings drawer: Record IMU (off: EMG / video only)
                     APP.set_record_imu(b["record_imu"])
-                for k in ("auto_fill", "auto_connect", "record_extras", "auto_rezero"):
+                for k in ("auto_fill", "auto_connect", "record_extras", "auto_rezero", "beep"):
                     if k in b:
                         APP.settings[k] = bool(b[k])
-                save_settings({k: APP.settings[k] for k in ("auto_fill", "auto_connect", "record_extras", "auto_rezero")})
+                save_settings({k: APP.settings[k] for k in ("auto_fill", "auto_connect", "record_extras", "auto_rezero", "beep")})
                 return self._json({"ok": True, "settings": APP.settings})
             if path == "/api/spine_cal":
                 return self._json(APP.set_spine_cal(b))

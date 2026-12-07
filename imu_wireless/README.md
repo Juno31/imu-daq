@@ -265,7 +265,7 @@ They feed packets built as the firmware builds them through the link parser into
 | File | Content |
 |---|---|
 | `imu.csv` | every frame that arrived over the link: `frame, t_us` (Teensy clock), `pc_time_s`, per IMU `ok, fresh, w, x, y, z`, then per IMU `age_us`; with accelerometer + gyroscope on (option *Record accelerometer + gyroscope in every trial*, default on) then per IMU `ax, ay, az` (m/s², with gravity), `gx, gy, gz` (rad/s), `acc_new, gyr_new` (1 = a new 50 Hz sample on this frame; other frames repeat the last one) |
-| `events.csv` | start, stop, markers, link drops: PC time, frame, Teensy time |
+| `events.csv` | start, stop, markers, link drops: PC time, frame, Teensy time; `beep_start` / `beep_stop` = when the start / stop tone began on the PC's speakers |
 | `session.json` · `summary.json` | what / who / when, firmware and bridge, `extras` / `extras_hz`; frames, missing frames (with ranges), length, SD file name, `rates_hz` (new quaternion / accelerometer / gyroscope samples per second, per IMU) |
 | `sd_TRIALnnn.CSV` | the Teensy's SD copy (fetched over the link) |
 | `imu_filled.csv` | `imu.csv` with every missing frame taken from the SD copy (`src` = `link` or `sd`) |
@@ -297,6 +297,15 @@ A drawer on the right, as in the IMU DAQ GUI:
   tagged *no IMU*. Also: record accelerometer + gyroscope in every trial, fill missing frames from the SD copy, reconnect
   to the last board at start; frame and accelerometer rates, firmware, IMUs streaming; *Restart IMUs*. The IMU rates
   themselves are firmware constants (`FRAME_PERIOD_US`, `EXTRAS_US`).
+  *Beep when a recording starts and stops* (on by default; *Test* plays both tones): the PC's speakers sound a high
+  tone (1320 Hz, 0.35 s) once a recording runs and a low tone (440 Hz) as soon as Stop is pressed, for task trials,
+  the calibration recordings and jig recordings, also with *Record IMU* off. One open GUI page plays it (a browser
+  lets a page make sound only after a click or key press in it) and reports when the tone began; `events.csv` gets a
+  `beep_start` / `beep_stop` row at that PC time with the IMU frame / Teensy time that had arrived by then. The start
+  tone begins about 0.1 s after the recording started (inside the IMU data and the video); the stop tone about 0.1 s
+  after Stop, when the IMUs have usually stopped already. The time includes the browser's estimate of the audio
+  output delay, which has not been checked against a microphone: for frame-accurate video sync keep using the tap.
+  MVC / RVC trials have their own cue beeps on that page.
 
 ### GoPro cameras (USB)
 

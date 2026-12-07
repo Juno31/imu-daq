@@ -582,6 +582,10 @@
     <label class="switch"><input type="checkbox" id="optFill"><span></span> Fill missing frames from the SD copy after Stop</label>
     <label class="switch" title="After an IMU restart, reset its heading by itself as soon as the participant stands still in the still-hold posture (tilt within 3° of the still hold)"><input type="checkbox" id="optRezero"><span></span> Re-zero a restarted IMU's heading automatically</label>
     <label class="switch"><input type="checkbox" id="optAuto"><span></span> Reconnect to the last board when the server starts</label>
+    <div class="row beeprow">
+      <label class="switch" title="This PC's speakers sound a high tone when a recording starts and a low tone when it is stopped: task trials, calibration and jig recordings. events.csv gets a beep_start / beep_stop row with the time each tone began."><input type="checkbox" id="optBeep"><span></span> Beep when a recording starts and stops</label>
+      <button class="btn small ghost" id="btnBeepTest" title="Play both tones now: high = start, low = stop (check the speaker volume)">Test</button>
+    </div>
     <dl class="stats" id="imuStats">
       <div><dt>Frames</dt><dd id="imuRate">—</dd></div>
       <div><dt>Accel + gyro</dt><dd id="imuExtras">—</dd></div>
@@ -593,7 +597,7 @@
       <a class="btn small ghost" href="#connect" id="linkConnCheck">Connection check ›</a>
     </div>
     <p class="note">The IMU rate (100 Hz) and the accelerometer / gyroscope rate (50 Hz) are set in the Teensy firmware
-      (FRAME_PERIOD_US, EXTRAS_US). Hardware resets: ⟲ Reset in the top bar.</p>
+      (FRAME_PERIOD_US, EXTRAS_US). Hardware resets: ⟲ Reset in the top bar. The beep is played by this page on the PC's speakers (high = start, low = stop); the MVC / RVC page has its own cue beeps.</p>
   </section>
 
   <section class="card" id="goproCard">
