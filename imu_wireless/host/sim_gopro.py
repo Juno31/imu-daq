@@ -9,7 +9,8 @@ Behaviour is set with attributes (tests change them on the fly):
     cre_offset   camera clock - PC clock in s (file creation times are camera local time)
     mp4          path of a real MP4 that every new recording serves instead of the random bytes
     fault        "" | "hang_start" (start never answers) | "no_encode" (answers, never records) |
-                 "cut_download" (closes a download half way) | "sd_full"
+                 "cut_download" (closes a download half way) | "sd_full" |
+                 "usb_stale" (every start answers HTTP 500 until wired USB control is switched off and on again)
 The video bytes are deterministic (seeded by the file name), so a test can check a copy byte for byte.
 """
 import hashlib
@@ -104,7 +105,14 @@ class Handler(BaseHTTPRequestHandler):
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
         p = u.path
         cam.calls.append((time.time(), p))
-        if p == "/gopro/camera/control/wired_usb" or p == "/gopro/camera/keep_alive" or p == "/gopro/media/turbo_transfer":
+        if p == "/gopro/camera/control/wired_usb":
+            if cam.fault == "usb_stale":
+                if q.get("p") == "0":
+                    cam.usb_off = True
+                elif getattr(cam, "usb_off", False):
+                    cam.fault = ""
+            return self._json({})
+        if p == "/gopro/camera/keep_alive" or p == "/gopro/media/turbo_transfer":
             return self._json({})
         if p == "/gopro/camera/info":
             return self._json({"model_number": 65, "model_name": "HERO13 Black (simulated)", "firmware_version": "H24.01.02.02.00",
@@ -121,6 +129,8 @@ class Handler(BaseHTTPRequestHandler):
             cam.group = int(q.get("id", 0))
             return self._json({})
         if p == "/gopro/camera/shutter/start":
+            if cam.fault == "usb_stale":
+                return self._json({}, 500)
             cam.start()
             return self._json({})
         if p == "/gopro/camera/shutter/stop":
