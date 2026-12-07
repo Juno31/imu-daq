@@ -6,8 +6,8 @@ MP4 made by ffmpeg. The tests that convert are skipped on a PC without ffmpeg. V
       video/h264/ under the same name; the camera's file is untouched; no .part file is left
   H3  Review asks (POST /api/video/h264): the copy is made, its state goes to "done" with a URL that /api/video serves
       (HTTP ranges); review_data lists it as the file's "h264"; nothing outside video/ is served
-  H4  after the first request (settings.json "video_h264") every downloaded video gets its copy without asking;
-      before it, none is made
+  H4  every downloaded video gets its copy without asking; with settings.json "video_h264": false none is made
+      until Review asks
   H5  no ffmpeg and no way to install it: state "error" with the reason, the recording and its video stay as they are
 
     python -m unittest discover -s host/tests -v        (from imu_wireless/)
@@ -109,7 +109,7 @@ class H264Copies(GoProWithRecordings):
 
     def test_review_asks_for_a_copy(self):                              # H2 H3 H4 (before the first request)
         import review_data
-        d, rel, name = self.take()
+        d, rel, name = self.take(video_h264=False)
         vd = os.path.join(d, "video")
         src = os.path.join(vd, name)
         before = open(src, "rb").read()
@@ -141,18 +141,17 @@ class H264Copies(GoProWithRecordings):
             with self.assertRaises(urllib.error.HTTPError) as e:
                 urllib.request.urlopen(base + "/api/video?" + urllib.parse.urlencode({"rel": rel, "f": bad}), timeout=5)
             self.assertEqual(e.exception.code, 404)
-        self.assertTrue(self.app.settings.get("video_h264"))
-        self.assertTrue(json.load(open(server.SETTINGS_FILE)).get("video_h264"))
+        self.assertEqual(f["codec"], "mp4v")
         with self.assertRaises(urllib.error.HTTPError):                           # a file that is not there
             post("/api/video/h264", {"rel": rel, "files": ["nothing.mp4"]})
 
     def test_copy_after_download_once_needed(self):                     # H4
-        d, _rel, name = self.take(video_h264=True)
+        d, _rel, name = self.take()
         self.assertTrue(wait_for(lambda: video_h264.has_copy(os.path.join(d, "video"), name), 60))
         self.assertEqual(video_h264.codec(video_h264.copy_path(os.path.join(d, "video"), name)), "h264")
 
     def test_no_ffmpeg(self):                                           # H5
-        d, rel, name = self.take()
+        d, rel, name = self.take(video_h264=False)
         find, inst = video_h264.find_ffmpeg, video_h264.install_ffmpeg
 
         def no_install():
