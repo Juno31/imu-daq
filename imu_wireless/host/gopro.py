@@ -233,6 +233,7 @@ class GoProRig:
         self.cfg.setdefault("video", {})    # wanted video settings, applied to every camera that connects
         self.scan_s = 4.0                   # Bluetooth scan length
         self.want = False                   # connect only after the GUI's Connect (or Pair) button
+        self.on_copied = None               # called (trial folder, file name) after each file copied into video/
         threading.Thread(target=self._poller, name="gopro-poll", daemon=True).start()
 
     # ---------------- discovery / polling ----------------
@@ -622,6 +623,11 @@ class GoProRig:
             dl.update(file=fname, done=0, total=0, state="downloading")
             n = cam.download(rel, os.path.join(vdir, fname), lambda d, t: dl.update(done=d, total=t))
             files.append({"file": fname, "sd_path": rel, "bytes": n, "state": "copied"})
+            if self.on_copied:
+                try:
+                    self.on_copied(session_dir, fname)
+                except Exception as e:
+                    self.log("warn", f"{fname}: {_err(e)}", "gopro")
         dl["state"] = "done"
         self._write(session_dir, {"files": {name: files}})
         mb = sum(f["bytes"] for f in files) / 1e6

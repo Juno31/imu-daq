@@ -32,6 +32,7 @@ from delsys import Trigno                  # noqa: E402
 import mvc                                # noqa: E402
 import participants                       # noqa: E402
 import recorder                           # noqa: E402
+import video_h264                         # noqa: E402
 
 APP_VERSION = "1.0.0"
 STATIC = os.path.join(HERE, "static")
@@ -130,6 +131,11 @@ class App:
         # GoPros on the USB cable (gopro.py, the IMU DAQ GUI's module): started before and stopped after every trial
         # (not six-face jig trials). Their settings live in settings.json "gopro" (Settings drawer).
         self.gopro = GoProRig(lambda level, text, src="gopro": self.log(level, text, src), s.get("gopro"))
+        # H.264 copies of the videos for the Review player (video_h264.py): made when a Review page reports that the
+        # browser cannot decode the camera's HEVC file; from then on (settings.json "video_h264") also right after
+        # every download, so the copy is ready when the trial is opened.
+        self.h264 = video_h264.Converter(lambda level, text, src="video": self.log(level, text, src))
+        self.gopro.on_copied = self._video_copied
         # Delsys Trigno EMG through the Trigno SDK (delsys.py): started after the GoPros and before the IMUs, stopped
         # after the IMUs. Settings in settings.json "delsys" (Settings drawer).
         self.emg = Trigno(lambda level, text, src="emg": self.log(level, text, src), s.get("delsys"))
@@ -1371,6 +1377,28 @@ class App:
                           "link": self.link.kind}
 
     # ---------------- views ----------------
+    def _video_copied(self, session_dir, fname):
+        """A camera file arrived in <trial>/video/ (gopro.py): make its H.264 copy when this PC's browser needs one."""
+        vdir = os.path.join(session_dir, "video")
+        if self.settings.get("video_h264") and video_h264.codec(os.path.join(vdir, fname)) != "h264":
+            self.h264.request(vdir, fname)
+
+    def video_h264(self, rel, files):
+        """Review: the browser cannot decode these files of a trial. Queue their H.264 copies; state of each."""
+        vdir = os.path.join(self._folder(rel), "video")
+        if not self.settings.get("video_h264"):
+            self.settings["video_h264"] = True
+            if not getattr(self, "sim_gopro", False):
+                save_settings({"video_h264": True})
+        out = {}
+        for f in files or []:
+            f = os.path.basename(str(f))
+            st = self.h264.request(vdir, f)
+            if st["state"] == "done":
+                st["url"] = video_h264.url(rel, f)
+            out[f] = st
+        return out
+
     def _folder(self, rel):
         full = os.path.normpath(os.path.join(self.data_dir, rel or ""))
         if not full.startswith(os.path.normpath(self.data_dir)) or not os.path.isdir(full):
@@ -1831,6 +1859,7 @@ class App:
                 pass
         self.link.close()
         self.gopro.shutdown()
+        self.h264.shutdown()
         if self.mvc.active:
             self.mvc.abort()
         self.emg.shutdown()
@@ -1869,7 +1898,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _video(self, rel, name):
         d = os.path.join(APP._folder(rel), "video")
-        full = os.path.normpath(os.path.join(d, os.path.basename(name or "")))
+        name = (name or "").replace("\\", "/")
+        if name.startswith(video_h264.SUBDIR + "/"):       # the H.264 copy for the player (video/h264/)
+            d = os.path.join(d, video_h264.SUBDIR)
+        full = os.path.normpath(os.path.join(d, os.path.basename(name)))
         if not full.startswith(d) or not full.lower().endswith(".mp4") or not os.path.isfile(full):
             return self._json({"error": "not found"}, 404)
         size = os.path.getsize(full)
@@ -2170,6 +2202,8 @@ class Handler(BaseHTTPRequestHandler):
                                 "when": time.strftime("%Y-%m-%d %H:%M:%S")}
                 recorder.write_json(os.path.join(d, "sync.json"), cur)
                 return self._json({"ok": True})
+            if path == "/api/video/h264":              # Review: the browser cannot decode a video; make H.264 copies
+                return self._json({"ok": True, "files": APP.video_h264(b.get("rel"), b.get("files"))})
             if path == "/api/gopro/video":             # resolution / frame rate / lens / HyperSmooth for all cameras
                 if APP.state in ("recording", "starting", "stopping"):
                     raise RuntimeError("stop the recording first")

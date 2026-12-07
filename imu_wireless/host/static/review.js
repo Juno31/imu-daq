@@ -585,7 +585,9 @@ function selectCam(name, remember) {
 function showChapter(x, i) {
   if (x.idx === i) return;
   x.idx = i; x.err = "";
-  x.vid.src = x.cam.files[i].url;
+  const f = x.cam.files[i];
+  x.h264 = !!f.h264;                               // the H.264 copy when there is one (video/h264/)
+  x.vid.src = f.h264 || f.url;
   x.vid.onloadedmetadata = () => {
     x.dur[i] = x.vid.duration;
     if (!x.vid.videoWidth) return noCodec(x);        // sound only: the browser has no decoder for the picture
@@ -597,9 +599,47 @@ function showChapter(x, i) {
 function noCodec(x, why) {                         // e.g. HEVC (H.265) in a browser without HEVC decoding
   x.err = why || "codec";
   x.vid.pause();
-  x.msg.textContent = why ? `The video could not be read: ${why}.`
-    : "This browser cannot decode the video (GoPro HEVC / H.265 needs Edge or Chrome with hardware HEVC decoding). "
-      + "The file is in the trial's video folder and plays in a desktop player.";
+  if (why) { x.msg.textContent = `The video could not be read: ${why}.`; return; }
+  if (x.h264) {                                    // not even the H.264 copy plays
+    x.msg.textContent = "This browser cannot play the video, not even its H.264 copy. The files are in the trial's video folder.";
+    return;
+  }
+  makeH264(x);
+}
+// The browser cannot decode the camera's file (HEVC): the server makes H.264 copies of the camera's chapters
+// (video/h264/, ffmpeg), the tile shows the progress and plays the copies when they are ready.
+async function makeH264(x) {
+  if (x.conv) return;
+  x.conv = true;
+  const rel = D.meta.rel, names = x.cam.files.map((f) => f.file);
+  const gone = () => !D || D.meta.rel !== rel || !VCS.includes(x);      // another recording was opened meanwhile
+  x.msg.textContent = "This browser cannot decode the camera's HEVC video. Making an H.264 copy for the player…";
+  try {
+    for (;;) {
+      const r = await (await fetch("/api/video/h264", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rel, files: names }) })).json();
+      if (gone()) return;
+      if (!r.ok) throw new Error(r.error || "the server refused");
+      const st = names.map((n) => r.files[n] || { state: "error", error: "no answer" });
+      const bad = st.find((s) => s.state === "error");
+      if (bad) throw new Error(bad.error);
+      if (st.every((s) => s.state === "done")) {
+        x.cam.files.forEach((f, i) => { f.h264 = st[i].url; });
+        x.msg.textContent = "";
+        x.idx = -1; x.err = "";
+        showChapter(x, 0);
+        return;
+      }
+      const pct = Math.round(st.reduce((a, s) => a + (s.state === "done" ? 100 : s.pct || 0), 0) / st.length);
+      x.msg.textContent = st.some((s) => s.state === "installing")
+        ? "This browser cannot decode the camera's HEVC video. Installing the converter (ffmpeg), once…"
+        : `This browser cannot decode the camera's HEVC video. Making an H.264 copy for the player… ${pct} %`;
+      await new Promise((ok) => setTimeout(ok, 700));
+    }
+  } catch (e) {
+    if (!gone()) x.msg.textContent = `The H.264 copy for the player could not be made: ${e.message}. `
+      + "The camera's file is in the trial's video folder and plays in a desktop player.";
+  } finally { x.conv = false; }
 }
 function vidTarget(x, t) {                       // IMU time -> [chapter, video time in it] or null outside the video
   let vt = t - x.off;

@@ -14,6 +14,8 @@ if %errorlevel%==0 (
     echo Updating conda env "daq" ...
     call conda install -y -n daq -c conda-forge "numpy>=1.24" "pandas>=2.0" "pyserial>=3.5" || set "FAILED=1"
   )
+  rem ffmpeg for the Review video player, not fatal - the GUI installs it on first use
+  call conda run -n daq python -m pip install "imageio-ffmpeg>=0.5"
 ) else (
   echo conda not found - using .venv with the system Python ...
   if not exist "..\.venv\Scripts\python.exe" python -m venv "..\.venv" || set "FAILED=1"

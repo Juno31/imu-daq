@@ -2,3 +2,4 @@
 numpy>=1.24
 pandas>=2.0
 pyserial>=3.5
+imageio-ffmpeg>=0.5      # carries ffmpeg: H.264 copies of the GoPro videos for the Review player (video_h264.py)
