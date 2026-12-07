@@ -886,7 +886,7 @@ new ResizeObserver(() => D && drawAll()).observe($("rvPlots"));
 
 // ---------------- start ----------------
 spineReady = createSpine($("rvThree")).then((s) => { spine = s; s.setAxes($("rvAxes").checked); $("rvLoad3d").classList.add("hidden"); if (D) updateSpine(); })
-  .catch((e) => { $("rvLoad3d").textContent = "3D view failed: " + e.message; });
+  .catch((e) => { $("rvLoad3d").textContent = "3D view failed: " + e.message + (/webgl/i.test(e.message) ? ". The browser's graphics (GPU) process is off, usually after it crashed: restart the browser completely (Chrome: type chrome://restart in the address bar), then reload this page." : ""); });
 try { TASKS = await (await fetch("/static/tasks.json", { cache: "no-store" })).json(); } catch { TASKS = []; }
 await loadList();
 const want = new URLSearchParams(location.search).get("rel") || LS.get("last", "");
