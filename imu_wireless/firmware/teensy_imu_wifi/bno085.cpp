@@ -9,8 +9,11 @@ uint32_t Bno085::holdUs = 30000000;
 uint32_t Bno085::extrasUs = 20000;
 uint32_t Bno085::magUs = 0;
 void (*Bno085::onState)(Bno085&) = nullptr;
+void (*Bno085::onCause)(Bno085&) = nullptr;
 
 static const uint8_t ADDRS[2] = {0x4A, 0x4B};     // Adafruit BNO085 default first, then the DI-bridged / SparkFun address
+static const uint8_t SH2_PID_REQ = 0xF9;          // Product ID Request / Response (SH-2 6.3.1 / 6.3.2)
+static const uint8_t SH2_PID_RSP = 0xF8;
 static const uint8_t SH2_GRV = 0x08;              // game rotation vector (accelerometer + gyroscope, no magnetometer)
 static const uint8_t SH2_ACC = 0x01;              // accelerometer (calibrated, with gravity), Q8 m/s^2
 static const uint8_t SH2_GYR = 0x02;              // gyroscope (calibrated), Q9 rad/s
@@ -67,7 +70,7 @@ void Bno085::fail(const char* why, uint32_t now, uint32_t waitUs) {
 void Bno085::lost(const char* why, uint32_t now) {
   lostWhy = why;
   if (!strcmp(why, "i2c")) lostI2c++; else lostSilent++;
-  down = true; downSinceUs = now;
+  down = true; downSinceUs = now; muxMiss = imuMiss = 0; downErrs = 0;
   rstNow = RST_NONE; cfgSent = false; resuming = false; absent = false; adopt = false;
   resume = resumeFirst;
   fail("lost", now, 50000);
@@ -75,6 +78,7 @@ void Bno085::lost(const char* why, uint32_t now) {
 
 void Bno085::ioError(uint32_t now) {
   errors++; bus->errors++; errRun++;
+  if (down) downErrs++;
   pending = 0;
   bus->mux.invalidate();                        // the next transaction selects and verifies the channel again
   nextUs = now + 1000;
@@ -151,7 +155,7 @@ bool Bno085::parse(uint32_t now) {
     if (phase == RUN) {                                        // it reset by itself (brown-out, ESD): set it up again
       phase = BOOT; phaseUs = now; gotAny = true; quietUs = now;
       lostWhy = "selfreset"; lostSelf++;
-      down = true; downSinceUs = now; cfgSent = false; resume = false; resuming = false;
+      down = true; downSinceUs = now; muxMiss = imuMiss = 0; downErrs = 0; cfgSent = false; resume = false; resuming = false;
       setReason("lost", true);
     } else if (phase == WAIT && adopt) {                       // power-up look: it has restarted too. Start it the
       adopt = false; resuming = false; phase = RETRY;          // usual way (reset, start-up messages, Set Feature)
@@ -159,6 +163,14 @@ bool Bno085::parse(uint32_t now) {
       phase = BOOT; phaseUs = now; gotAny = true; quietUs = now;
       resuming = false;                                        // (found again without a reset: it had restarted after all)
     }
+    return false;
+  }
+  if (chan == 2 && pktLen >= 6 && pkt[4] == SH2_PID_RSP && pidWanted) {   // why it last started (first record =
+    pidWanted = false;                                         // the whole system; the others say 0, not applicable)
+    resetCause = pkt[5];
+    if (pktLen >= 8) { swMajor = pkt[6]; swMinor = pkt[7]; }
+    if (pktLen >= 18) swPatch = (uint16_t)(pkt[16] | pkt[17] << 8);
+    if (onCause) onCause(*this);
     return false;
   }
   if (chan != 3) return false;                                 // command responses: nothing needed
@@ -211,6 +223,7 @@ bool Bno085::parse(uint32_t now) {
       if (tookOver) { cfgStep = 0; cfgPending = true; }        // its report rates may be another firmware's: set them
       resetBy = rstNow == RST_NONE && cfgSent ? RST_UNKNOWN : rstNow;
       if (headingKept) keptCount++;
+      else { pidPending = true; pidWanted = false; resetCause = 0xFF; }   // a new start: ask the IMU why it started
       downMs = down ? (now - downSinceUs) / 1000 : 0;
       down = false; resuming = false; resume = false; adopt = false; absent = false; rstNow = RST_NONE; cfgSent = false;
       setReason("ok", true);
@@ -284,7 +297,10 @@ bool Bno085::step(uint32_t now) {
       bus->speed(bus->bootHz);
       // the mux does not answer: the bus is the problem, not this IMU. It is never reset for that, and the time does
       // not count towards holdUs
-      if (!bus->mux.verify(ch)) { absent = false; fail("nomux", now, resume ? RESUME_RETRY_US : RETRY_US); return true; }
+      if (!bus->mux.verify(ch)) {
+        if (down && muxMiss < 0xFFFF) muxMiss++;
+        absent = false; fail("nomux", now, resume ? RESUME_RETRY_US : RETRY_US); return true;
+      }
       addr = 0;
       for (uint8_t a : ADDRS) {                                // probe with a 4-byte read: the BNO085 logs an empty
         bus->transfers++;                                      // write as "host write too short" and can stop answering
@@ -295,6 +311,7 @@ bool Bno085::step(uint32_t now) {
       }
       if (!addr) {
         justPulsed = false;
+        if (down && imuMiss < 0xFFFF) imuMiss++;
         if (resume && !adopt) {                                // lost while running and it does not answer: an open
           if (!absent) { absent = true; absentSinceUs = now; } // contact looks like this, and the chip runs on behind
           if (now - absentSinceUs < holdUs) { fail("noimu", now, RESUME_RETRY_US); return true; }   // it. Keep looking,
@@ -345,6 +362,13 @@ bool Bno085::step(uint32_t now) {
       if (!pending && phase == RUN && cfgPending) {             // extras switched on / off while running
         if (!sendFeature(now)) return true;
         cfgPending = cfgStep < NFEATURES;
+        nextUs = now + 2000;
+        return true;
+      }
+      if (!pending && phase == RUN && pidPending && !cfgPending) {   // ask why it started (2.7; answered on channel 2)
+        uint8_t p[2] = {SH2_PID_REQ, 0};
+        if (!writePacket(2, p, sizeof p)) { ioError(now); return true; }
+        pidPending = false; pidWanted = true;
         nextUs = now + 2000;
         return true;
       }

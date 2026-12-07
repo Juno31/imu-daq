@@ -12,6 +12,10 @@ hardware: the board simulator (sim_board.py) sends the firmware's lines.
   L8  I2C clock while streaming: 100 / 200 / 400 kHz is sent as #S1 / #S2 / #S4 and read back from @info; a wrong
       value and firmware 2.3 are refused
   L9  an excluded IMU: logged, but no warning line
+  L11 firmware 2.7: where the fault was (nomux / noimu / errs) and the IMU's own reset cause ("@imuid") reach the CSV
+  L12 firmware 2.7 supply monitor: "@stat .. vmin=" and "@vdip" reach the CSV
+  L13 an imu_restart_log.csv with the old columns is kept aside and a new one started; incidents group close rows
+  L14 calibration phase: jig alignment saved and no still hold since = "jig->still"
   L10 firmware 2.6: IMUs that ran on through a Teensy restart ("state=ok kept=1 .. boot=1") are not restarts; the others are
 
     python -m unittest host.tests.test_restart_log -v        (from imu_wireless/; standard library only)
@@ -205,6 +209,71 @@ class Firmware23(Base):
     def test_i2c_clock_needs_24(self):                                  # L8
         with self.assertRaises(RuntimeError):
             self.app.reset({"what": "i2c", "target": "100"})
+
+
+def csv_rows(app):
+    with open(os.path.join(app.data_dir, "imu_restart_log.csv"), encoding="utf-8", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+class FaultLogging(Base):
+    def test_where_and_cause(self):                                     # L11
+        self.sim.lose(1, why="i2c", kept=False, reset_by="self", down_ms=50, extra=" nomux=0 noimu=4 errs=12")
+        self.assertTrue(wait_for(lambda: self.rows("imu_restart", "T7")))
+        self.sim.say("@imuid T7 cause=1 sw=3.2.13")
+        self.assertTrue(wait_for(lambda: self.rows("imu_cause", "T7")))
+        r = [x for x in csv_rows(self.app) if x["target"] == "T7"]
+        back = [x for x in r if x["kind"] == "imu_restart"][0]
+        self.assertEqual((back["nomux"], back["noimu"], back["i2c_errs_down"]), ("0", "4", "12"))
+        cause = [x for x in r if x["kind"] == "imu_cause"][0]
+        self.assertEqual((cause["cause"], cause["imu_reset_cause"]), ("power_on", "1"))
+        self.assertIn("3.2.13", cause["note"])
+        self.assertEqual(self.rows("imu_restart", "T7")[-1].get("imu_cause"), 1)
+        self.assertTrue(self.logged("power-on reset"))
+        self.sim.say("@imuid T1 cause=255 sw=0.0.0")                  # not known: no row
+        time.sleep(0.3)
+        self.assertFalse(self.rows("imu_cause", "T1"))
+
+    def test_supply_monitor(self):                                      # L12
+        self.app._on_text("@stat frame=1 rec=0 up_s=50 vmin=A:3010,B:-")
+        self.app._on_text("@vdip bus=A min_mv=2400 ms=7 n=1")
+        r = [x for x in csv_rows(self.app) if x["kind"] == "vdip"][0]
+        self.assertEqual((r["target"], r["dip_min_mv"], r["dip_ms"]), ("A", "2400", "7"))
+        self.assertEqual((r["vmin_a_mv"], r["vmin_b_mv"]), ("3010", ""))
+        self.assertTrue(self.logged("supply dipped"))
+
+    def test_old_columns_kept_aside_and_incidents(self):                # L13
+        d = self.app.data_dir
+        with open(os.path.join(d, "imu_restart_log.csv"), "w", encoding="utf-8") as f:
+            f.write("time,pc_time_s,kind,target\n2026-12-07 11:00:00,1,teensy_boot,Teensy\n")
+        with self.app.lock:
+            self.app._restart_event("imu_lost", "T1", "i2c")
+            self.app._restart_event("imu_lost", "T7", "i2c")
+            first = self.app._incident
+            self.app._incident_t -= 10                                  # 10 s later: a new incident
+            self.app._restart_event("imu_lost", "T12", "i2c")
+        old = [f for f in os.listdir(d) if f.startswith("imu_restart_log_until_")]
+        self.assertEqual(len(old), 1)
+        rows = csv_rows(self.app)
+        self.assertEqual(list(rows[0].keys()), server.RESTART_COLS)
+        self.assertEqual([r["incident"] for r in rows[:2]], [first, first])
+        self.assertTrue(rows[2]["incident"])
+
+    def test_cal_phase(self):                                           # L14
+        with self.app.lock:
+            self.app.cal_who = {"date": "261207", "subject": "S900"}
+            self.app.spine_cal = None
+            self.assertEqual(self.app._cal_phase(), "no_jig")
+        import recorder
+        sd = recorder.subject_dir(self.app.data_dir, "261207", "S900")
+        os.makedirs(sd, exist_ok=True)
+        recorder.write_json(os.path.join(sd, "jig_alignment.json"), {"when": "2026-12-07T08:36:14.808Z"})
+        with self.app.lock:
+            self.assertEqual(self.app._cal_phase(), "jig->still")
+            self.app.spine_cal = {"when": "2026-12-07T08:49:35.463616Z"}
+            self.assertEqual(self.app._cal_phase(), "calibrated")
+            self.app._restart_event("imu_lost", "T1", "i2c")
+        self.assertEqual(csv_rows(self.app)[-1]["cal_phase"], "calibrated")
 
 
 if __name__ == "__main__":

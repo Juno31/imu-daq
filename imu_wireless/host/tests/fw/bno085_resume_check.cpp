@@ -21,15 +21,20 @@ static SimImu* imuOnRst = nullptr; static int rstPinNo = -1;
 struct SimImu {
   bool hung = false;                      // does not answer at all (needs a reset pulse / power cycle)
   bool enabled = false; uint32_t interval = 0, lastRep = 0;
-  int epoch = 0, hostResets = 0, setFeatures = 0;
+  int epoch = 0, hostResets = 0, setFeatures = 0, pidAsks = 0;
+  uint8_t cause = 1;                      // SH-2 reset cause of its last start: 1 power-on, 2 internal (command), 4 RST pin
   std::deque<std::vector<uint8_t>> q;
   void restart() { epoch++; enabled = false; q.clear();
     q.push_back({24, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19});   // advertisement (cut short)
     q.push_back({5, 0, 1, 0, 1}); }                                                              // reset complete
-  void powerDip() { restart(); hung = false; }
+  void powerDip() { restart(); hung = false; cause = 1; }
   void write(const std::vector<uint8_t>& p) {
     if (p.size() < 5) return;
-    if (p[2] == 1 && p[4] == 1) { hostResets++; restart(); }
+    if (p[2] == 1 && p[4] == 1) { hostResets++; restart(); cause = 2; }
+    if (p[2] == 2 && p[4] == 0xF9) {      // Product ID Request -> Response (SH-2 6.3.2): F8, reset cause, sw 3.2 .. patch 13
+      pidAsks++;
+      q.push_back({20, 0, 2, 0, 0xF8, cause, 3, 2, 0, 0, 0, 0, 0, 0, 0, 0, 13, 0, 0, 0});
+    }
     if (p[2] == 2 && p[4] == 0xFD && p[5] == 0x08) {
       setFeatures++;
       interval = p[9] | p[10] << 8 | p[11] << 16 | (uint32_t)p[12] << 24;
@@ -75,7 +80,7 @@ uint8_t TwoWire::requestFrom(uint8_t addr, uint8_t n) {
 }
 void digitalWrite(int pin, int level) {
   if (pin >= 0 && pin < 64) {
-    if (pinLevel[pin] == HIGH && level == LOW) { rstPulses++; if (pin == rstPinNo && imuOnRst) imuOnRst->powerDip(); }
+    if (pinLevel[pin] == HIGH && level == LOW) { rstPulses++; if (pin == rstPinNo && imuOnRst) { imuOnRst->powerDip(); imuOnRst->cause = 4; } }
     pinLevel[pin] = level;
   }
 }
@@ -91,6 +96,9 @@ static void onState(Bno085& m) {
   events += b;
 }
 
+static int causes = 0;
+static void onCause(Bno085&) { causes++; }
+
 static int fails = 0;
 static void check(bool ok, const char* what) { printf("%s  %s\n", ok ? "ok  " : "FAIL", what); if (!ok) fails++; }
 static void run(Bno085& m, uint32_t us) { for (uint32_t t = 0; t < us; t += 100) { fakeNowUs += 100; m.step(micros()); } }
@@ -105,7 +113,7 @@ struct World {
     for (int& l : pinLevel) l = HIGH;
     imuOnRst = rst ? &sim : nullptr; rstPinNo = rst ? 5 : -1;
     bus.mux.w = &wire; bus.mux.begin();
-    Bno085::resumeFirst = true; Bno085::reportUs = 10000; Bno085::onState = onState;
+    Bno085::resumeFirst = true; Bno085::reportUs = 10000; Bno085::onState = onState; Bno085::onCause = onCause; causes = 0;
     imu.begin(micros(), 1000);
     run(imu, 1000000);
   }
@@ -231,6 +239,37 @@ int main() {
     check(w.imu.holding(), "S20 bus gone for 60 s: the IMU is still waiting un-reset");
     busDown = false; run(w.imu, 1000000);
     check(w.imu.ok() && sim.hostResets == hr && sim.epoch == e && has("ok:kept=1,reset=none "), "S20 bus back: heading kept"); }
+
+  // ---- firmware 2.7 fault logging: where the fault was, and the IMU's own reset cause ----
+  { World w;                                                                    // D1 first start: the cause is asked once
+    check(sim.pidAsks == 1 && w.imu.resetCause == 2 && causes == 1, "D1 after start-up the IMU says why it started (2 = reset command)");
+    check(w.imu.swMajor == 3 && w.imu.swMinor == 2 && w.imu.swPatch == 13, "D1 its software version is read too"); }
+
+  { World w; w.epoch0(); int asks = sim.pidAsks;                                // D2 power dip, bus fine
+    sim.powerDip(); run(w.imu, 1500000);
+    check(has("ok:kept=0,reset=self ") && w.imu.resetCause == 1 && sim.pidAsks == asks + 1, "D2 restarted by itself: cause 1 = power-on reset");
+    check(w.imu.muxMiss == 0 && w.imu.imuMiss == 0, "D2 no failed looks (the bus never failed)"); }
+
+  { World w; w.epoch0(); int asks = sim.pidAsks;                                // D3 whole bus gone (Teensy-mux cable)
+    busDown = true; run(w.imu, 3000000); busDown = false; run(w.imu, 1500000);
+    check(has("ok:kept=1,reset=none ") && w.imu.muxMiss >= 5 && w.imu.imuMiss == 0,
+          "D3 3 s without the bus: counted as 'mux did not answer', not as 'IMU did not answer'");
+    check(sim.pidAsks == asks && w.imu.resetCause == 2, "D3 heading kept: no new Product ID request"); }
+
+  { World w; w.epoch0();                                                        // D4 only the IMU gone (mux-IMU cable)
+    sim.hung = true; run(w.imu, 3000000); sim.hung = false; run(w.imu, 1000000);
+    check(has("ok:kept=1,reset=none ") && w.imu.imuMiss >= 5 && w.imu.muxMiss == 0,
+          "D4 3 s with the mux answering but not the IMU: counted as 'IMU did not answer'"); }
+
+  { World w(true); w.epoch0();                                                  // D5 reset through the RST wire
+    sim.hung = true; run(w.imu, 32000000); sim.hung = false; run(w.imu, 3000000);
+    // the firmware sends the reset command after every RST pulse too, so the IMU's last start is the command (2)
+    check(w.imu.ok() && has("ok:kept=0,reset=host ") && w.imu.resetCause == 2, "D5 reset by the board after 30 s: cause 2 = the reset command"); }
+
+  { World w; w.epoch0();                                                        // D6 counters start again at every loss
+    busDown = true; run(w.imu, 1000000); busDown = false; run(w.imu, 1000000);
+    sim.hung = true; run(w.imu, 1000000); sim.hung = false; run(w.imu, 1000000);
+    check(w.imu.muxMiss == 0 && w.imu.imuMiss >= 2, "D6 the second loss counts only its own looks"); }
 
   printf(fails ? "%d FAILED\n" : "all passed\n", fails);
   return fails ? 1 : 0;

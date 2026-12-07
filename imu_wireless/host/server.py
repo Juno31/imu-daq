@@ -10,6 +10,7 @@ not stop a recording; closing this window does (the PC files are closed, the boa
 import argparse
 import collections
 import csv
+import datetime
 import glob
 import json
 import math
@@ -75,6 +76,13 @@ def same_q0(a, b, tol=1e-4):
 IMU_CAL_TASKS = ("jigcal", "calstill", "calbend", "calrezero")
 # magnetometer comparison: rate in Hz -> the board's "#V" digit and report interval (firmware 2.5)
 MAG_RATES = {0: ("0", 0), 10: ("1", 100000), 50: ("5", 20000), 100: ("9", 10000)}
+# data/imu_restart_log.csv columns. 2.7 added incident .. cal_phase; a file with other columns is kept as
+# imu_restart_log_until_<time>.csv and a new one started (tools/restart_report.py reads both).
+RESTART_COLS = ["time", "pc_time_s", "kind", "target", "cause", "heading_kept", "reset_by", "down_ms", "note",
+                "recording", "i2c_err_a", "i2c_err_b", "link", "fw", "i2c_khz",
+                "incident", "nomux", "noimu", "i2c_errs_down", "imu_reset_cause", "vmin_a_mv", "vmin_b_mv",
+                "dip_min_mv", "dip_ms", "teensy_up_s", "radio_rssi", "cal_phase"]
+RESTART_INCIDENT_S = 3.0     # rows closer than this to the one before belong to the same incident (lab choice)
 
 
 class App:
@@ -186,6 +194,10 @@ class App:
         # data/imu_restart_log.csv, so a session's restarts can be counted afterwards.
         self.restart_log = collections.deque(maxlen=200)
         self.restart_since = time.time()
+        # fault logging (2.7): rows within RESTART_INCIDENT_S of each other share an incident id (the pc time of its
+        # first row); the last seconds of the board's mux supply minimum ("@stat .. vmin=A:mV,B:-")
+        self._incident, self._incident_t = "", 0.0
+        self._vmin_hist = collections.deque(maxlen=8)
         self.pod_pending = {}                             # name -> {t, why}: lost, the firmware looks for it without a reset
         # firmware 2.6: IMUs taken over still running after a Teensy restart (name -> time), and what that restart's
         # marking did to each IMU's start time (name -> (before, after)), so it can be undone for such an IMU
@@ -502,6 +514,8 @@ class App:
                 self.log("ok", f"dongle: radio link to {kv.get('peer')} up (channel {kv.get('ch')}, {kv.get('rssi')} dBm)", "dongle")
                 self.link.send("i")
                 self.link.send("h")
+                with self.lock:
+                    self._restart_event("radio", "link", note="back")
                 if recording:
                     self.rec.event("link", "radio link back")
                 if self.stop_pending:
@@ -511,6 +525,8 @@ class App:
             elif was and not up:
                 with self.lock:
                     self.link_drops += 1
+                    # the body module stopped sending: in the restart log too, so a Teensy power loss has its time
+                    self._restart_event("radio", "link", note="lost")
                 self.log("warn", "dongle: radio link to the body module lost; it reconnects by itself"
                          + (" - the board keeps recording to SD" if recording else ""), "dongle")
                 if recording:
@@ -604,6 +620,12 @@ class App:
                 if head == "reset":
                     self._on_reset(kv)
                     return
+                if head == "imuid":                          # firmware 2.7: an IMU's own reset cause
+                    self._on_imuid((kv.get("_") or [""])[0], kv)
+                    return
+                if head == "vdip":                           # firmware 2.7: a dip of a mux's supply (optional wire)
+                    self._on_vdip(kv)
+                    return
                 if head == "bridge" and "restarting" in (kv.get("_") or []):
                     self.log("warn", "WiFi bridge restarting: the link comes back in a few seconds", "bridge")
                     return
@@ -614,6 +636,10 @@ class App:
                     return
                 if head == "stat":
                     self.stat = dict(kv, t=time.time())
+                    if "vmin" in kv:                              # firmware 2.7: lowest mux supply in this second, mV
+                        v = dict(p.split(":", 1) for p in str(kv["vmin"]).split(",") if ":" in p)
+                        self._vmin_hist.append((time.time(), tuple(int(v[b]) if str(v.get(b, "")).isdigit() else None
+                                                                   for b in ("A", "B"))))
                     self._push_counters()
                     # magnetometer comparison not as set (the board restarted, or the first try was too early): again
                     if (self.mag_us is not None and time.time() - self.mag_sent > 3
@@ -709,6 +735,7 @@ class App:
                     self._mark_started([name], now)
                 return
             why, down = (pend or {}).get("why") or "", kv.get("down_ms") or "?"
+            where_n = {k: kv.get(k, "") for k in ("nomux", "noimu", "errs")}   # firmware 2.7: where the fault was
             if kv.get("kept") == "1" and kv.get("boot") == "1":   # firmware 2.6: the Teensy restarted, this IMU ran on
                 self.boot_kept[name] = now                       # and was taken over without a reset: same heading
                 u = self._boot_undo.pop(name, None)
@@ -721,20 +748,22 @@ class App:
                         recorder.write_json(os.path.join(self.data_dir, "imu_starts.json"), self.imu_started)
                     except OSError:
                         pass
-                self._restart_event("imu_back", name, "boot", kept=True, reset_by="none", down_ms=down)
+                self._restart_event("imu_back", name, "boot", kept=True, reset_by="none", down_ms=down, **where_n)
                 if used:
                     self.log("info", f"{name}: still running after the Teensy restart - taken over without a reset, heading kept", "board")
                 return
             if kv.get("kept") == "1":
-                self._restart_event("imu_back", name, why, kept=True, reset_by="none", down_ms=down)
+                self._restart_event("imu_back", name, why, kept=True, reset_by="none", down_ms=down, **where_n)
                 if used:
-                    self.log("info", f"{name}: back after {down} ms without a reset - heading kept ({self.LOST_WHY.get(why, why or 'lost')})", "board")
+                    self.log("info", f"{name}: back after {down} ms without a reset - heading kept ({self.LOST_WHY.get(why, why or 'lost')})"
+                             + self._where_text(where_n), "board")
                 return
             by = kv.get("reset") or "unknown"
             self._mark_started([name], now)
-            self._restart_event("imu_restart", name, why, kept=False, reset_by=by, down_ms=down)
+            self._restart_event("imu_restart", name, why, kept=False, reset_by=by, down_ms=down, **where_n)
             if used:
-                self.log("warn", f"{name}: restarted after {down} ms ({self.RESET_BY.get(by, by)}) - new heading", "board")
+                self.log("warn", f"{name}: restarted after {down} ms ({self.RESET_BY.get(by, by)}) - new heading"
+                         + self._where_text(where_n), "board")
             return
         why = kv.get("why")
         if st == "lost" and why:                             # firmware 2.4
@@ -753,6 +782,74 @@ class App:
                 self._restart_event("imu_lost", name, "")
         if used:                                             # an excluded IMU may be unplugged: not a fault
             self.log("warn", f"{name}: {st} ({where})", "board")
+
+    @staticmethod
+    def _where_text(w):
+        """' - mux did not answer 3x, IMU did not answer 0x' from a firmware 2.7 come-back line ('' before 2.7)."""
+        if not str(w.get("nomux", "")).isdigit():
+            return ""
+        return f" - looks: mux did not answer {w['nomux']}x, IMU did not answer {w['noimu']}x, I2C errors {w.get('errs') or 0}"
+
+    # SH-2 Product ID Response byte 1 (SH-2 Reference Manual 1000-3625 v1.2, 6.3.2)
+    IMU_CAUSE = {0: "not applicable", 1: "power-on reset (its 3.3 V dropped out and came back)",
+                 2: "internal reset (the reset command)", 3: "watchdog", 4: "external reset (RST pin)", 5: "other"}
+    IMU_CAUSE_SHORT = {0: "na", 1: "power_on", 2: "internal", 3: "watchdog", 4: "rst_pin", 5: "other"}
+
+    def _on_imuid(self, name, kv):
+        """'@imuid T1 cause=N sw=a.b.c' (firmware 2.7, lock held): the BNO085's own reset cause after a start."""
+        try:
+            c = int(kv.get("cause"))
+        except (TypeError, ValueError):
+            return
+        if c == 255:
+            return
+        for e in reversed(self.restart_log):             # also on its newest restart row (in memory: the card)
+            if e["target"] == name and e["kind"] == "imu_restart" and time.time() - e["t"] < 10:
+                e["imu_cause"] = c
+                break
+        self._restart_event("imu_cause", name, self.IMU_CAUSE_SHORT.get(c, str(c)), imu_cause=c,
+                            note=f"{self.IMU_CAUSE.get(c, 'unknown')}; BNO085 software {kv.get('sw', '?')}")
+        if c == 1 and name not in self.excluded:
+            self.log("warn", f"{name}: the IMU says it restarted from a power-on reset: its supply dropped out "
+                             "(power wire / GND / connector of its bus)", "board")
+
+    def _on_vdip(self, kv):
+        """'@vdip bus=A min_mv=N ms=N n=N' (firmware 2.7 with the optional supply wire, lock held)."""
+        bus = kv.get("bus", "?")
+        self._restart_event("vdip", bus, "supply", dip_min_mv=kv.get("min_mv", ""), dip_ms=kv.get("ms", ""),
+                            note=f"mux {bus} supply fell to {kv.get('min_mv')} mV for {kv.get('ms')} ms (relative to the Teensy's 3.3 V)")
+        self.log("warn", f"mux {bus} supply dipped to {kv.get('min_mv')} mV for {kv.get('ms')} ms", "board")
+
+    def _cal_phase(self):
+        """Where the calibration of the active participant stands (lock held): 'jig->still' = jig alignment saved, no
+        still hold since (the pods are being moved from the jig to the body), 'calibrated', 'no_jig', or ''."""
+        if self.rec is not None and not self.rec.closed:
+            return "recording"
+        if not self.cal_who or not self.cal_who.get("subject"):
+            return ""
+        try:
+            d = recorder.subject_dir(self.data_dir, self.cal_who.get("date"), self.cal_who.get("subject"))
+            jig = (recorder.read_json(os.path.join(d, "jig_alignment.json")) or {}).get("when") or ""
+        except Exception:
+            return ""
+        still = (self.spine_cal or {}).get("when") or ""
+        if not jig:
+            return "no_jig"
+
+        def ts(x):
+            try:
+                return datetime.datetime.fromisoformat(str(x).replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                return 0.0
+        return "calibrated" if still and ts(still) >= ts(jig) else "jig->still"
+
+    def _vmin_recent(self, k, secs=3.0):
+        """Lowest mux supply (mV) the board reported for bus k (0 A, 1 B) in the last secs; '' = no wire / old firmware."""
+        now, vals = time.time(), []
+        for t, v in self._vmin_hist:
+            if now - t <= secs + 1.1 and v[k] is not None:
+                vals.append(v[k])
+        return min(vals) if vals else ""
 
     def _boot_mark(self, t, announced=False):
         """The Teensy (re)started at t (lock held): its IMUs started then too, except those firmware 2.6 took over still
@@ -788,29 +885,52 @@ class App:
         data/imu_restart_log.csv, and to the running recording's events.csv."""
         i2c = (self.stat.get("i2c_err") or ",").split(",")
         rec = self.rec if self.rec is not None and not self.rec.closed else None
-        ev = {"t": time.time(), "kind": kind, "target": target, "cause": cause or "",
+        now = time.time()
+        if now - self._incident_t > RESTART_INCIDENT_S or not self._incident:
+            self._incident = time.strftime("%H%M%S", time.localtime(now))
+        self._incident_t = now
+        try:
+            phase = self._cal_phase()
+        except Exception:
+            phase = ""
+        ev = {"t": now, "kind": kind, "target": target, "cause": cause or "",
               "kept": more.get("kept"), "reset_by": more.get("reset_by", ""), "down_ms": more.get("down_ms", ""),
               "note": more.get("note", ""), "recording": rec.rel if rec else "",
               "i2c_a": i2c[0] if len(i2c) > 1 else "", "i2c_b": i2c[1] if len(i2c) > 1 else "",
-              "link": self.link.kind or "", "fw": self.info.get("ver", ""), "khz": str(self.info.get("i2c", ""))[:-3]}
+              "link": self.link.kind or "", "fw": self.info.get("ver", ""), "khz": str(self.info.get("i2c", ""))[:-3],
+              # fault logging (2.7): incident, where the fault was, the IMU's own reset cause, supply, context
+              "incident": self._incident, "nomux": more.get("nomux", ""), "noimu": more.get("noimu", ""),
+              "errs": more.get("errs", ""), "imu_cause": more.get("imu_cause", ""),
+              "vmin_a": self._vmin_recent(0), "vmin_b": self._vmin_recent(1),
+              "dip_min_mv": more.get("dip_min_mv", ""), "dip_ms": more.get("dip_ms", ""),
+              "up_s": self.stat.get("up_s", ""), "rssi": self.dongle.get("rssi", "") if self.link.kind == "dongle" else "",
+              "phase": phase}
         self.restart_log.append(ev)
         try:
             path = os.path.join(self.data_dir, "imu_restart_log.csv")
+            if os.path.exists(path):                     # an older column set: keep that file, start a new one
+                with open(path, encoding="utf-8", newline="") as f:
+                    head = f.readline().strip()
+                if head and head != ",".join(RESTART_COLS):
+                    os.replace(path, os.path.join(self.data_dir, time.strftime("imu_restart_log_until_%Y%m%d_%H%M%S.csv")))
             new = not os.path.exists(path)
             with open(path, "a", newline="", encoding="utf-8") as f:
                 w = csv.writer(f)
                 if new:
-                    w.writerow(["time", "pc_time_s", "kind", "target", "cause", "heading_kept", "reset_by", "down_ms", "note",
-                                "recording", "i2c_err_a", "i2c_err_b", "link", "fw", "i2c_khz"])
+                    w.writerow(RESTART_COLS)
                 w.writerow([time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ev["t"])), f"{ev['t']:.3f}", kind, target, ev["cause"],
                             "" if ev["kept"] is None else int(ev["kept"]), ev["reset_by"], ev["down_ms"], ev["note"],
-                            ev["recording"], ev["i2c_a"], ev["i2c_b"], ev["link"], ev["fw"], ev["khz"]])
+                            ev["recording"], ev["i2c_a"], ev["i2c_b"], ev["link"], ev["fw"], ev["khz"],
+                            ev["incident"], ev["nomux"], ev["noimu"], ev["errs"], ev["imu_cause"], ev["vmin_a"], ev["vmin_b"],
+                            ev["dip_min_mv"], ev["dip_ms"], ev["up_s"], ev["rssi"], ev["phase"]])
         except OSError:
             pass
         if rec and rec.started and kind != "imu_lost":
             text = {"imu_back": f"{target} back without a reset, heading kept ({cause}, {ev['down_ms']} ms)",
                     "imu_restart": f"{target} restarted, new heading ({cause}; reset: {ev['reset_by']}; {ev['down_ms']} ms)",
-                    "teensy_boot": f"Teensy started: {ev['note']}", "bus": f"bus {target}: {ev['note']}"}.get(kind, kind)
+                    "teensy_boot": f"Teensy started: {ev['note']}", "bus": f"bus {target}: {ev['note']}",
+                    "imu_cause": f"{target} reset cause: {ev['note']}", "vdip": ev["note"],
+                    "radio": f"radio link {ev['note']}"}.get(kind, kind)
             try:
                 rec.event("imu_restart" if kind != "imu_back" else "imu_glitch", text)
             except Exception:

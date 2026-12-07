@@ -154,7 +154,7 @@ class Sim:
         self.state[i], self.ok[i] = st, 1 if st == "ok" else 0
         self.say(f"@pod {n} bus={'A' if i < 3 else 'B'} ch={i % 3} addr={'4A' if st in ('ok', 'nostart', 'lost') else '-'} state={st}")
 
-    def lose(self, i, why="i2c", kept=True, reset_by=None, down_ms=60):
+    def lose(self, i, why="i2c", kept=True, reset_by=None, down_ms=60, extra=""):
         """Test hook: IMU i is lost while running and comes back, as firmware 2.4 reports it. kept=True: it was found
         again without a reset (same heading). Else reset_by self / host / unknown. Firmware 2.3 ("fw23"): plain
         'state=lost', then 'state=ok', and the IMU was reset."""
@@ -167,7 +167,7 @@ class Sim:
             else:
                 self.say(f"@pod {n} bus={bus} ch={ch} addr=4A state=lost why={why}")
                 rb = "none" if kept else (reset_by or ("self" if why == "selfreset" else "host"))
-                back = f"@pod {n} bus={bus} ch={ch} addr=4A state=ok kept={int(kept)} reset={rb} down_ms={down_ms}"
+                back = f"@pod {n} bus={bus} ch={ch} addr=4A state=ok kept={int(kept)} reset={rb} down_ms={down_ms}" + extra
 
             def ok():
                 self.state[i], self.ok[i] = "ok", 1

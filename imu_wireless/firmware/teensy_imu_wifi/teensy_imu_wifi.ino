@@ -76,6 +76,17 @@
 //    three (the 2nd 2 min, the 3rd 4 min after the one before), then the bus is left alone until one of its IMUs
 //    runs again. Mux resets and power cycles not while recording (AUTO_RESET_REC 0).
 //  - Teensy restart: IMUs that are still running are taken over without a reset ("@pod .. kept=1 .. boot=1").
+//  FAULT LOGGING (firmware 2.7; it only reports, nothing behaves differently):
+//  - "@pod .. state=ok kept=.. reset=.. down_ms=N nomux=N noimu=N errs=N" (after a loss): looks at which the mux did
+//    not answer (Teensy-to-mux cable / its power), looks at which the mux answered but the IMU did not (mux-to-IMU
+//    cable / the IMU without power), I2C errors while it was down.
+//  - "@imuid T1 cause=N sw=a.b.c" after every start that cost the heading: the BNO085's own reset cause (SH-2 Product
+//    ID Response): 1 power-on reset = its 3.3 V dropped out, 2 internal (reset command), 3 watchdog, 4 RST pin, 5 other.
+//  - optional supply monitor: a wire from mux A's 3.3 V pad to pin 14 (A0), mux B's to pin 15 (A1). Read every loop,
+//    RELATIVE TO THE TEENSY'S OWN 3.3 V (the ADC reference), so it shows the drop over the cable and contacts to the
+//    mux, not a sag of the Teensy's supply itself. "@stat .. vmin=A:3291,B:-" = lowest mV in the last second (- = no
+//    wire: a pin that never read above 2.5 V); "@vdip bus=A min_mv=N ms=N" after every dip below VDIP_PCT % (dips
+//    shorter than one loop, ~0.1-2 ms, can be missed). Not wired = nothing changes.
 //  Bus recovery also runs once per bus at power-up, before Wire.begin(), when SDA is found held low: after a Teensy
 //  reset in the middle of a read, a BNO085 (or the mux) may still be sending a 0 bit and holds SDA low until it gets
 //  the rest of its clocks; no START is possible until then.
@@ -123,7 +134,7 @@
 #define USE_SD 0
 #endif
 #define FW_NAME "teensy_imu_wifi"
-#define FW_VERSION "2.6"
+#define FW_VERSION "2.7"
 #ifndef BUS_PWR_ON
 #define BUS_PWR_ON LOW               // gate level that switches the bus on (P-MOSFET: low)
 #endif
@@ -132,6 +143,15 @@
 #endif
 #ifndef AUTO_RESET
 #define AUTO_RESET 1
+#endif
+#ifndef VMON_A
+#define VMON_A 14                    // A0 <- mux A's 3.3 V pad (optional wire, 2.7; -1 = never read)
+#endif
+#ifndef VMON_B
+#define VMON_B 15                    // A1 <- mux B's 3.3 V pad
+#endif
+#ifndef VDIP_PCT
+#define VDIP_PCT 90                  // a dip = below this % of 3.3 V (lab choice, not a datasheet value)
 #endif
 #ifndef AUTO_RESET_REC
 #define AUTO_RESET_REC 0             // 1 = automatic mux resets / power cycles also while recording
@@ -204,8 +224,9 @@ void podLine(Bno085& m) {
   static const char* const rb[] = {"none", "self", "host", "unknown"};
   if (!strcmp(m.reason, "lost")) say("@pod %s bus=%s ch=%d addr=%s state=lost why=%s", m.name, m.bus->name, m.ch, a, m.lostWhy);
   else if (!strcmp(m.reason, "ok") && m.cameBack)      // boot=1: still running after a Teensy restart, taken over as it was
-    say("@pod %s bus=%s ch=%d addr=%s state=ok kept=%d reset=%s down_ms=%lu%s", m.name, m.bus->name, m.ch, a,
-        m.headingKept ? 1 : 0, rb[m.resetBy & 3], (unsigned long)m.downMs, m.bootKept ? " boot=1" : "");
+    say("@pod %s bus=%s ch=%d addr=%s state=ok kept=%d reset=%s down_ms=%lu nomux=%u noimu=%u errs=%lu%s", m.name, m.bus->name,
+        m.ch, a, m.headingKept ? 1 : 0, rb[m.resetBy & 3], (unsigned long)m.downMs, (unsigned)m.muxMiss, (unsigned)m.imuMiss,
+        (unsigned long)m.downErrs, m.bootKept ? " boot=1" : "");
   else say("@pod %s bus=%s ch=%d addr=%s state=%s", m.name, m.bus->name, m.ch, a, m.reason);
   static const char* const human[][2] = {
     {"ok", "streaming"}, {"nomux", "mux does not answer at 0x70 (or the channel did not switch)"},
@@ -291,6 +312,35 @@ inline void wdtFeed() { WDOG3_CNT = 0xB480A602; }
 const bool dumping = false;
 #endif
 
+// "@imuid T1 cause=1 sw=3.2.13": the BNO085's answer to the Product ID Request after a start (2.7)
+void causeLine(Bno085& m) {
+  say("@imuid %s cause=%u sw=%u.%u.%u", m.name, (unsigned)m.resetCause, (unsigned)m.swMajor, (unsigned)m.swMinor, (unsigned)m.swPatch);
+}
+
+// ---------------- supply monitor (optional wires, 2.7) ----------------
+const int8_t VMON[2] = {VMON_A, VMON_B};
+struct VMon { bool wired = false, inDip = false; uint16_t minWin = 0xFFFF, dipMin = 0xFFFF; uint32_t dipStartMs = 0, dips = 0; };
+VMon vmon[2];
+uint8_t vmonNext = 0;
+void serviceVmon() {
+  int k = vmonNext; vmonNext ^= 1;                         // one pin per loop pass (~10 us each)
+  if (VMON[k] < 0) return;
+  uint16_t mv = (uint32_t)analogRead(VMON[k]) * 3300 / 4095;
+  VMon& v = vmon[k];
+  if (!v.wired) { if (mv < 2500) return; v.wired = true; }   // the pull-down keeps an unwired pin near 0 V
+  if (mv < v.minWin) v.minWin = mv;
+  uint32_t ms = millis();
+  if (!v.inDip) {
+    if (mv < 3300UL * VDIP_PCT / 100) { v.inDip = true; v.dipStartMs = ms; v.dipMin = mv; }
+  } else {
+    if (mv < v.dipMin) v.dipMin = mv;
+    if (mv >= 3300UL * (VDIP_PCT + 3) / 100) {             // back (3 % hysteresis)
+      v.inDip = false; v.dips++;
+      say("@vdip bus=%s min_mv=%u ms=%lu n=%lu", k ? "B" : "A", (unsigned)v.dipMin, (unsigned long)(ms - v.dipStartMs), (unsigned long)v.dips);
+    }
+  }
+}
+
 // ---------------- status ----------------
 uint8_t bootRec[2] = {0xFF, 0xFF}, bootClk[2] = {0, 0};   // power-up bus check: 0xFF = bus was idle, else busRecoverPins()
 void printInfo() {
@@ -306,7 +356,7 @@ void printInfo() {
   // srsr = why the Teensy last started (SRC_SRSR, read at power-up); resume=1: lost IMUs are first looked for without a reset
   // mag_us: interval of the rotation vector + magnetic field reports (0 = magnetometer comparison off, "#V")
   say("@info fw=%s ver=%s frame_us=%lu report_us=%lu extras_us=%lu npods=%d pods=%s sd=%d link_baud=%lu i2c=%lu extras=%d"
-      " imu_rst=%s mux_rst=%d%d bus_pwr=%d%d auto_reset=%d boot_bus=%s fetch=1 srsr=%lX resume=%d mag_us=%lu", FW_NAME, FW_VERSION,
+      " imu_rst=%s mux_rst=%d%d bus_pwr=%d%d auto_reset=%d boot_bus=%s fetch=1 srsr=%lX resume=%d mag_us=%lu diag=1", FW_NAME, FW_VERSION,
       (unsigned long)FRAME_US, (unsigned long)Bno085::reportUs, (unsigned long)Bno085::extrasUs, NIMU, pl, USE_SD ? 1 : 0, (unsigned long)LINK_BAUD, (unsigned long)busA.runHz,
       Bno085::extras ? 1 : 0, rst, MUX_RST[0] >= 0, MUX_RST[1] >= 0, BUS_PWR[0] >= 0, BUS_PWR[1] >= 0, autoReset ? 1 : 0, bb,
       (unsigned long)resetCause, Bno085::resumeFirst ? 1 : 0, (unsigned long)Bno085::magUs);
@@ -339,6 +389,12 @@ void printStat(uint32_t winUs) {
     for (int i = 0; i < NIMU; i++) L += snprintf(b + L, sizeof b - L, "%u", imus[i].magAcc & 3);
   }
   for (int i = 0; i < NIMU; i++) imus[i].rvWin = imus[i].magWin = 0;
+  L += snprintf(b + L, sizeof b - L, " vmin=");                // lowest mux supply in this second, mV (2.7; - = no wire)
+  for (int k = 0; k < 2; k++) {
+    if (vmon[k].wired && vmon[k].minWin != 0xFFFF) L += snprintf(b + L, sizeof b - L, "%s%c:%u", k ? "," : "", 'A' + k, (unsigned)vmon[k].minWin);
+    else L += snprintf(b + L, sizeof b - L, "%s%c:-", k ? "," : "", 'A' + k);
+    vmon[k].minWin = 0xFFFF;
+  }
   say("%s", b);
   maxLoopUs = 0;
 }
@@ -821,6 +877,9 @@ void setup() {
   Bno085::reportUs = REPORT_US;
   Bno085::extrasUs = EXTRAS_US;
   Bno085::onState = podLine;
+  Bno085::onCause = causeLine;
+  analogReadResolution(12); analogReadAveraging(1);         // supply monitor: fast single reads
+  for (int k = 0; k < 2; k++) if (VMON[k] >= 0) pinMode(VMON[k], INPUT_PULLDOWN);
   for (int k = 0; k < 2; k++) if (bootRec[k] != 0xFF) {
     char why[40]; snprintf(why, sizeof why, "clocks:%u,%s", bootClk[k], bootRec[k] == 0 ? "sda-free" : bootRec[k] == 1 ? "sda-stuck" : "scl-stuck");
     resetSay("bus", BUSES[k]->name, bootRec[k] == 0 ? "recovered" : "stuck", "boot", why);
@@ -930,6 +989,7 @@ void loop() {
 #if USE_SD
   dumpService();
 #endif
+  serviceVmon();
   uint32_t now = micros();
   servicePower();
   if (now - statUs >= 1000000) { printStat(now - statUs); statUs = now; serviceAutoReset(); }
