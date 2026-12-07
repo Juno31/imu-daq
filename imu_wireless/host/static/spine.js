@@ -489,6 +489,6 @@ function loop() {
 updateCalUi();
 syncCal();
 if (cal.q0) setMsg(cal.B ? "Loaded the last calibration. Recalibrate if the sensors were moved or restarted." : "Neutral loaded; do step 2.", cal.B ? "" : "");
-initThree().catch((e) => { $("overlay").textContent = "3D view failed: " + e.message; });
+initThree().catch((e) => { $("overlay").textContent = "3D view failed: " + e.message + (/webgl/i.test(e.message) ? ". The browser's graphics (GPU) process is off, usually after it crashed: restart the browser completely (Chrome: type chrome://restart in the address bar), then reload this page." : ""); });
 connect();
 requestAnimationFrame(loop);

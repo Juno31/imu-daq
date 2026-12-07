@@ -109,6 +109,15 @@ class GoPro:
         self._get("/gopro/camera/control/wired_usb?p=1")
         self.usb_ok = True
 
+    def reset_usb(self):
+        """Wired control off and on again. A HERO13 that has been on USB for a while can answer every shutter start
+        with HTTP 500 although its state says idle, ready and USB-controlled (seen 2026-12-07 on three cameras;
+        enabling again without disabling first does not help, this does)."""
+        self._get("/gopro/camera/control/wired_usb?p=0")
+        time.sleep(0.3)
+        self.enable_usb()
+        time.sleep(0.3)
+
     def keep_alive(self):
         self._get("/gopro/camera/keep_alive", timeout=2.0)
 
@@ -233,6 +242,7 @@ class GoProRig:
         self.cfg.setdefault("video", {})    # wanted video settings, applied to every camera that connects
         self.scan_s = 4.0                   # Bluetooth scan length
         self.want = False                   # connect only after the GUI's Connect (or Pair) button
+        self.on_copied = None               # called (trial folder, file name) after each file copied into video/
         threading.Thread(target=self._poller, name="gopro-poll", daemon=True).start()
 
     # ---------------- discovery / polling ----------------
@@ -495,7 +505,15 @@ class GoProRig:
                                   if cur.get(str(sid)) is not None}}
                 r["t_send_unix"] = unix()
                 try:
-                    c.shutter(True)
+                    try:
+                        c.shutter(True)
+                    except urllib.error.HTTPError as e:
+                        if e.code != 500 or not hasattr(c, "reset_usb"):
+                            raise
+                        c.reset_usb()               # the camera refused: wired control off / on, then once more
+                        r["retried"] = "HTTP 500, wired USB control reset"
+                        r["t_send_unix"] = unix()
+                        c.shutter(True)
                     r["t_ack_unix"] = unix()
                     r["ok"] = True
                 except Exception as e:
@@ -518,6 +536,10 @@ class GoProRig:
                 time.sleep(0.05)
             for n in pending:
                 res[n]["ok"], res[n]["error"] = False, "camera did not start encoding"
+            again = [n for n, r in res.items() if r.get("retried") and r["ok"]]
+            if again:
+                self.log("info", f"{', '.join(again)}: refused the start (HTTP 500); started after a reset of the wired "
+                                 "USB control", "gopro")
             bad = [f"{n}: {r.get('error')}" for n, r in res.items() if not r["ok"]]
             if bad:
                 msg = "GoPro start failed - " + "; ".join(bad)
@@ -622,6 +644,11 @@ class GoProRig:
             dl.update(file=fname, done=0, total=0, state="downloading")
             n = cam.download(rel, os.path.join(vdir, fname), lambda d, t: dl.update(done=d, total=t))
             files.append({"file": fname, "sd_path": rel, "bytes": n, "state": "copied"})
+            if self.on_copied:
+                try:
+                    self.on_copied(session_dir, fname)
+                except Exception as e:
+                    self.log("warn", f"{fname}: {_err(e)}", "gopro")
         dl["state"] = "done"
         self._write(session_dir, {"files": {name: files}})
         mb = sum(f["bytes"] for f in files) / 1e6

@@ -206,6 +206,19 @@ class GoProWithRecordings(unittest.TestCase):
         self.assertIn("gopro_start_error", kinds)
         self.imu_ok(d)
 
+    def test_start_refused_until_usb_control_reset(self):
+        """HTTP 500 on the start (camera idle and ready): wired USB control off / on, then the start works."""
+        self.connect(2)
+        self.cams[0].fault = "usb_stale"
+        d, r = self.record()
+        self.assertEqual(sorted(r["video"]), ["cam1", "cam2"])
+        vj = json.load(open(os.path.join(d, "video", "video.json")))
+        self.assertEqual(len([n for n, x in vj["start"].items() if x.get("retried")]), 1)   # only the stale camera
+        self.assertTrue(all(x["ok"] and x.get("t_encoding_unix") for x in vj["start"].values()))
+        kinds = [e["kind"] for e in self.events(d)]
+        self.assertNotIn("gopro_start_error", kinds)
+        self.assertTrue(wait_for(lambda: all((self.app.gopro.downloads.get(n) or {}).get("state") == "done" for n in ("cam1", "cam2"))))
+
     def test_camera_that_hangs_on_start(self):
         self.connect(1)
         self.cams[0].fault = "hang_start"

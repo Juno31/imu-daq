@@ -343,9 +343,15 @@ found from the PC's own address on that network, no setup. Press *Connect* in Se
 - **Review video player** (`/review`, card *Video*): every camera of the trial side by side in one row, each in step with the IMU cursor (play, pause,
   step, speed, drag). Each camera has its own offset; the controls act on the camera picked in *Offset of* or clicked. The offset (IMU time at video time 0, in s) comes from, in
   this order: `video/sync.json` (set by hand here: *−1 frame* / *+1 frame* / type it, *Save offset*; *Reset* removes
-  it), `video/sync_tap.json` (`tools/gopro_sync.py`), else the middle of the timestamp window. A browser that cannot
-  decode the file (HEVC / H.265 without hardware HEVC decoding) gets a message instead; the file plays in any desktop
-  player.
+  it), `video/sync_tap.json` (`tools/gopro_sync.py`), else the middle of the timestamp window. A HERO12 / HERO13
+  records HEVC (H.265) only, which a browser plays only where it accepts a hardware HEVC decoder. Where it does not,
+  the page asks the server for an **H.264 copy** (`host/video_h264.py`): `video/h264/<same name>.mp4`, picture only,
+  the same frames and frame times as the camera's file (at most 1080 lines, a key frame every 0.5 s), made by ffmpeg
+  at low priority while the tile shows the progress, then played instead. The camera's file stays untouched (use it
+  for analysis and `tools/gopro_sync.py`). After the first such request (`settings.json` `"video_h264": true`) the
+  copy is made right after every download, so it is ready when the trial is opened. ffmpeg: `IMU_FFMPEG`, an `ffmpeg`
+  on the PATH, or the Python package `imageio-ffmpeg` (in `requirements.txt`; installed with pip on first use when
+  missing, which needs internet once).
 - **Without a camera:** `start.bat --sim --sim-gopro 2` adds two simulated cameras (`host/sim_gopro.py`);
   `--sim-gopro-mp4 FILE` makes them record a real MP4 (to try the player).
 
