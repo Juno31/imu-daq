@@ -645,8 +645,15 @@
       const txt = e.kind === "imu_lost" ? `${e.target} lost: ${RS_WHY[e.cause] || e.cause}`
         : e.kind === "imu_back" ? `${e.target} back, heading kept (${e.down_ms} ms)`
         : e.kind === "imu_restart" ? `${e.target} restarted: ${RS_BY[e.reset_by] || e.reset_by} (${e.down_ms} ms)`
-        : e.kind === "teensy_boot" ? `Teensy started: ${e.note}` : `bus ${e.target}: ${e.note}`;
-      return `<li class="${e.kind === "imu_back" ? "" : "warn"}"><span class="t">${tm}</span>${esc(txt)}${e.recording ? " · rec" : ""}</li>`;
+        : e.kind === "teensy_boot" ? `Teensy started: ${e.note}`
+        : e.kind === "imu_cause" ? `${e.target} says: ${e.note}`
+        : e.kind === "vdip" ? e.note
+        : e.kind === "radio" ? `radio link ${e.note}` : `bus ${e.target}: ${e.note}`;
+      // firmware 2.7: where the fault was while it was down (mux not answering = Teensy-mux cable; IMU not answering = its own cable)
+      const wh = (e.nomux !== "" && e.nomux != null && (e.kind === "imu_back" || e.kind === "imu_restart"))
+        ? ` · mux silent ${e.nomux}x, IMU silent ${e.noimu}x` : "";
+      const ok = e.kind === "imu_back" || e.kind === "radio" || (e.kind === "imu_cause" && e.imu_cause !== 1);
+      return `<li class="${ok ? "" : "warn"}"><span class="t">${tm}</span>${esc(txt + wh)}${e.recording ? " · rec" : ""}</li>`;
     }).join("") : `<li class="t">none since the GUI started</li>`;
     if ($("rsLog").dataset.h !== lh) { $("rsLog").dataset.h = lh; $("rsLog").innerHTML = lh; }
   }

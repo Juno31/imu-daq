@@ -31,6 +31,13 @@
 //   - its mux does not answer: the bus is the problem, the IMU is never reset for that, however long it lasts.
 //   - it answers but sends no reports: Set Feature is sent up to 3 times (0.3 s apart) before the reset.
 //   - I2C errors while it is being looked for: looked for again (until holdUs after the loss), no reset.
+// WHERE THE FAULT IS (firmware 2.7, logging only, nothing behaves differently): while an IMU is down it counts the
+// looks at which its mux did not answer (muxMiss: the cable / power from the Teensy to the mux, or the mux), the looks
+// at which the mux answered but the IMU did not (imuMiss: the mux-to-IMU cable, or the IMU had no power) and the I2C
+// errors (downErrs). After every start that was not a heading-kept come-back it asks the BNO085 why it last started:
+// Product ID Request 0xF9 -> Product ID Response 0xF8, byte 1 = reset cause, 1 power-on reset (its supply dropped and
+// came back), 2 internal system reset (e.g. the reset command), 3 watchdog, 4 external reset (RST pin), 5 other
+// (SH-2 Reference Manual 1000-3625 v1.2, 6.3.1 / 6.3.2; SH-2 control channel = SHTP channel 2).
 // AT POWER-UP OF THE TEENSY (begin) every IMU is first looked for the same way: a BNO085 that kept its supply while
 // the Teensy restarted (watchdog, "#T", upload, a dip that only the Teensy felt) is still sending its reports and is
 // taken over as it is - same heading ("kept=1 ... boot=1"). One that shows its reset message or sends nothing within
@@ -91,6 +98,14 @@ public:
   static bool resumeFirst;              // look for a lost IMU without resetting it first (2.4; 0 = always reset, as 2.3)
   static uint32_t holdUs;               // an IMU that does not answer (its mux does) is reset only after this long (2.6)
   bool bootKept = false;                // the "ok" now reported: taken over still running after a Teensy restart
+  // where the fault was (2.7): since the last loss, looks at which the mux did not answer / the mux answered but the
+  // IMU did not, and I2C errors. Valid in the come-back "ok" (cameBack).
+  uint16_t muxMiss = 0, imuMiss = 0;
+  uint32_t downErrs = 0;
+  // the BNO085's own answer to "why did you last start" (SH-2 Product ID Response, 2.7): 0xFF = not known yet
+  uint8_t resetCause = 0xFF, swMajor = 0, swMinor = 0;
+  uint16_t swPatch = 0;
+  static void (*onCause)(Bno085&);      // called when its reset cause arrives (the .ino prints "@imuid ...")
   // its heading may still be the old one: lost (or just powered up) and not reset since. Bus-level resets wait for it.
   bool holding() const { return (resume || resuming) && rstNow == RST_NONE; }
   // start-up diagnostics of the last attempt (printed by 's')
@@ -137,6 +152,8 @@ private:
   uint8_t errRun = 0, tries = 0, duds = 0;
   uint8_t cfgStep = 0;                  // which Set Feature command is next (GRV, accelerometer, gyroscope, RV, field)
   bool cfgPending = false;              // RUN: Set Feature commands still to send
+  bool pidPending = false;              // RUN: Product ID Request still to send (2.7)
+  bool pidWanted = false;               // ... sent: the next Product ID Response is its answer
   bool sendFeature(uint32_t now);
 public:
   static const uint8_t NFEATURES = 5;   // Set Feature commands per configuration

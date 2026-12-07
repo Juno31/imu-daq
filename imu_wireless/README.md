@@ -65,6 +65,26 @@ How the Teensy firmware runs the IMUs (`bno085.cpp`, `pca9546a.h`):
   `data/imu_restart_log.csv` (and to a running recording's `events.csv`); only `kept=0` counts as a restart for the
   calibration. The Teensy's own starts are logged with the cause (`@info srsr=`, the i.MX RT1060 `SRC_SRSR` register).
   Checked on the PC against a simulated bus: `host/tests/test_fw_bno085_resume.py`.
+- **Fault logging (firmware 2.7, reports only):** to find *where* a fault is, not just that it happened.
+  - Come-back lines carry `nomux=N noimu=N errs=N`: looks at which the mux did not answer (Teensy → mux cable / its
+    power, or the mux), looks at which the mux answered but the IMU did not (mux → IMU cable, or the IMU without
+    power), I2C errors while it was down.
+  - After every start that cost the heading the firmware asks the BNO085 why it started (SH-2 Product ID Request
+    `0xF9` → Response `0xF8`, byte 1; SH-2 Reference Manual 1000-3625 v1.2, 6.3.1 / 6.3.2): `@imuid T7 cause=1` =
+    **power-on reset** (its 3.3 V dropped out), 2 internal (the reset command), 3 watchdog, 4 RST pin, 5 other.
+  - Optional supply monitor: one wire from mux A's 3.3 V pad to pin 14 (A0), mux B's to pin 15 (A1). Measured every
+    loop *relative to the Teensy's own 3.3 V* (the ADC reference), so it shows the drop over that bus's cable and
+    contacts. `@stat … vmin=A:3291,B:-` (lowest mV per second, `-` = no wire) and `@vdip bus=A min_mv=… ms=…` for
+    every dip below 90 % (dips shorter than one loop pass can be missed). Without the wires nothing changes.
+  - The GUI server adds to `data/imu_restart_log.csv`: `incident` (rows within 3 s), `nomux`, `noimu`,
+    `i2c_errs_down`, `imu_reset_cause`, `vmin_a_mv` / `vmin_b_mv`, `dip_min_mv` / `dip_ms`, `teensy_up_s` (so a
+    Teensy start can be placed at its real time), `radio_rssi`, and `cal_phase` (`jig->still` = jig alignment
+    saved and no still hold since, `calibrated`, `recording`). Radio link lost / back rows timestamp a body-module
+    power loss. A log with the old columns is kept as `imu_restart_log_until_<time>.csv`.
+  - `python tools/restart_report.py [--day 2026-12-08] [--list] [--csv out.csv]` groups the rows into incidents and
+    names each one: `teensy_power`, `bus_power` (2+ IMUs of a bus restarted by themselves = their shared power / GND
+    path), `imu_power`, `mux_unreachable`, `imu_unreachable`, `data_contact` (heading kept: SDA / SCL), `supply_dip`,
+    with counts per calibration phase and per IMU.
 - **I2C clock test:** `#S1` / `#S2` / `#S4` (GUI: *I2C clock while streaming* in the IMU restarts card) set the
   streaming clock to 100 / 200 / 400 kHz until the next power-up. A test for the wiring, not a setting to record
   with: at 100 kHz the six IMUs no longer fit the 10 ms frame (see *I2C budget*).
