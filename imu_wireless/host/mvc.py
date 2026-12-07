@@ -47,17 +47,46 @@ KINDS = ("MVC", "RVC")
 # noise floor / resting offset, e.g. for (EMG - rest) / (MVC - rest)). Duration: a lab default, no cited source.
 REST_TEST = {"key": "rest", "kind": "REST", "name": "Resting EMG baseline (offset)", "muscles": "all sensors", "reps": 1,
              "hold_s": 10.0, "rest_s": 0.0, "note": "Relaxed and still in the calibration posture; no talking or movement"}
-# Editable in the GUI. The three tests are the lab's protocol (user, 2026-12-04): RVC and MVC of erector spinae +
-# multifidus, MVC of the obliques. Postures in "note" and reps / hold / rest are lab defaults with no cited source.
+# Editable in the GUI. The five tests are the lab's protocol (user, 2026-12-04; obliques RVC added and the obliques MVC
+# split into left and right, 2026-12-07): RVC of erector spinae + multifidus and of the obliques, MVC of erector
+# spinae + multifidus, of the left obliques and of the right obliques. Postures in "note" and reps / hold / rest are
+# lab defaults with no cited source.
 # The MVC reference of a sensor is the largest value over all MVC tests (Vera-Garcia et al. 2010, JEK 20:10-16).
 DEFAULT_PROTOCOL = [
     {"key": "esmfrvc", "kind": "RVC", "name": "Erector spinae + multifidus", "muscles": "erector spinae, multifidus",
      "reps": 3, "hold_s": 5.0, "rest_s": 60.0, "note": "Submaximal reference hold; set the posture used by the lab protocol"},
+    {"key": "oblrvc", "kind": "RVC", "name": "Obliques", "muscles": "external / internal obliques",
+     "reps": 3, "hold_s": 5.0, "rest_s": 60.0, "note": "Submaximal reference hold for the obliques; set the posture used by the lab protocol"},
     {"key": "esmf", "kind": "MVC", "name": "Erector spinae + multifidus", "muscles": "erector spinae, multifidus",
      "reps": 3, "hold_s": 5.0, "rest_s": 60.0, "note": "Maximal resisted trunk extension; set the posture used by the lab protocol"},
-    {"key": "obl", "kind": "MVC", "name": "Obliques", "muscles": "external / internal obliques",
-     "reps": 3, "hold_s": 5.0, "rest_s": 60.0, "note": "Maximal resisted trunk effort for the obliques; set the posture used by the lab protocol"},
+    {"key": "obll", "kind": "MVC", "name": "Obliques, left", "muscles": "left external / internal obliques",
+     "reps": 3, "hold_s": 5.0, "rest_s": 60.0, "note": "Maximal resisted trunk effort for the left obliques; set the posture used by the lab protocol"},
+    {"key": "oblr", "kind": "MVC", "name": "Obliques, right", "muscles": "right external / internal obliques",
+     "reps": 3, "hold_s": 5.0, "rest_s": 60.0, "note": "Maximal resisted trunk effort for the right obliques; set the posture used by the lab protocol"},
 ]
+# settings.json "mvc" "rev": 2 = the protocol has the obliques RVC and the left / right obliques MVC. A protocol saved
+# before that (no rev) is brought up once by upgrade_protocol(); later edits (also removing these tests) are kept.
+PROTOCOL_REV = 2
+
+
+def upgrade_protocol(rows):
+    """A protocol saved before rev 2: the one obliques MVC ("obl") becomes left and right (its reps / hold / rest
+    kept), and the obliques RVC is added after the last RVC test. Reps already recorded as "obl" stay valid: the MVC
+    reference is the largest value over all MVC tests found in the participant's folder."""
+    by = {t["key"]: t for t in DEFAULT_PROTOCOL}
+    out = []
+    for r in rows:
+        if str(r.get("key")) == "obl" and str(r.get("kind", "MVC")).upper() == "MVC":
+            keep = {k: r[k] for k in ("reps", "hold_s", "rest_s") if k in r}
+            out += [dict(by["obll"], **keep), dict(by["oblr"], **keep)]
+        else:
+            out.append(r)
+    if not any(str(r.get("key")) == "oblrvc" for r in out):
+        at = max([i for i, r in enumerate(out) if str(r.get("kind", "")).upper() == "RVC"], default=-1) + 1
+        out.insert(at, dict(by["oblrvc"]))
+    return out
+
+
 # The first default (before 2026-12-04 16:50 KST): a saved protocol with exactly these keys is replaced by the one above.
 OLD_DEFAULT_KEYS = {"ext", "flex", "bendl", "bendr", "sorensen"}
 # manual = 1 (default, user 2026-12-04): an MVC / RVC rep is recorded from Start to Stop, both pressed by the operator
@@ -320,6 +349,8 @@ class MvcRunner:
             saved = cfg.get("protocol")
             if saved and {str(r.get("key")) for r in saved} == OLD_DEFAULT_KEYS:
                 saved = None                             # untouched first default -> the lab's protocol
+            if saved and int(cfg.get("rev") or 1) < PROTOCOL_REV:
+                saved = upgrade_protocol(saved)
             self.protocol = check_protocol(saved or DEFAULT_PROTOCOL)
         except ValueError:
             self.protocol = check_protocol(DEFAULT_PROTOCOL)
@@ -339,7 +370,7 @@ class MvcRunner:
         return self.run is not None
 
     def cfg(self):
-        return {"protocol": self.protocol, "params": self.params}
+        return {"protocol": self.protocol, "params": self.params, "rev": PROTOCOL_REV}
 
     def set_cfg(self, body):
         if self.active:

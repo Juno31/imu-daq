@@ -328,15 +328,46 @@ class Mvc(unittest.TestCase):
         self.assertEqual([e["detail"] for e in d["events"]], ["get ready", "start", "stop"])
 
     def test_default_protocol(self):
-        """M9: the lab's three tests by default; an untouched first default in settings is replaced."""
+        """M9: the lab's five tests by default; an untouched first default in settings is replaced; a protocol saved
+        before the obliques RVC / left-right split (no "rev") is brought up once and later edits are kept."""
+        keys = ["esmfrvc", "oblrvc", "esmf", "obll", "oblr"]
         p = mvc.check_protocol(mvc.DEFAULT_PROTOCOL)
-        self.assertEqual([(t["kind"], t["key"]) for t in p], [("RVC", "esmfrvc"), ("MVC", "esmf"), ("MVC", "obl")])
+        self.assertEqual([(t["kind"], t["key"]) for t in p],
+                         [("RVC", "esmfrvc"), ("RVC", "oblrvc"), ("MVC", "esmf"), ("MVC", "obll"), ("MVC", "oblr")])
+        self.assertEqual([t["reps"] for t in p], [3] * 5)
+        new = lambda cfg: mvc.MvcRunner(self.app.emg, self.app.data_dir, lambda *a: None, cfg)   # noqa: E731
         old = [{"key": k, "kind": "MVC", "name": k} for k in mvc.OLD_DEFAULT_KEYS]
-        run = mvc.MvcRunner(self.app.emg, self.app.data_dir, lambda *a: None, {"protocol": old})
-        self.assertEqual([t["key"] for t in run.protocol], ["esmfrvc", "esmf", "obl"])
+        self.assertEqual([t["key"] for t in new({"protocol": old}).protocol], keys)
         mine = [{"key": "ext", "kind": "MVC", "name": "Extension"}]
-        run = mvc.MvcRunner(self.app.emg, self.app.data_dir, lambda *a: None, {"protocol": mine})
-        self.assertEqual([t["key"] for t in run.protocol], ["ext"], "an edited protocol is kept")
+        self.assertEqual([t["key"] for t in new({"protocol": mine, "rev": 2}).protocol], ["ext"], "an edited protocol is kept")
+        # saved three-test protocol (before rev 2) with edited reps / hold of the obliques MVC
+        prev = [{"key": "esmfrvc", "kind": "RVC", "name": "Erector spinae + multifidus"},
+                {"key": "esmf", "kind": "MVC", "name": "Erector spinae + multifidus"},
+                {"key": "obl", "kind": "MVC", "name": "Obliques", "reps": 4, "hold_s": 6, "rest_s": 90}]
+        run = new({"protocol": prev})
+        self.assertEqual([t["key"] for t in run.protocol], keys)
+        self.assertEqual([(t["reps"], t["hold_s"], t["rest_s"]) for t in run.protocol[3:]], [(4, 6.0, 90.0)] * 2)
+        self.assertEqual(run.protocol[1]["reps"], 3)
+        self.assertEqual(run.cfg()["rev"], mvc.PROTOCOL_REV)
+        # once at rev 2, removing the new tests sticks
+        self.assertEqual([t["key"] for t in new({"protocol": prev[:2], "rev": 2}).protocol], ["esmfrvc", "esmf"])
+
+    def test_obliques_references(self):
+        """M10: left / right obliques MVC and an old "obl" rep all feed the MVC maximum; each RVC test has its own mean."""
+        def rep(kind, test, n, vals):
+            return {"kind": kind, "test": test, "name": test, "rep": n, "rel": f"{test}{n}",
+                    "result": {"sensors": {k: {"value_mV": v} for k, v in vals.items()}}}
+        items = [rep("MVC", "obll", 1, {"EOL": 0.9, "EOR": 0.2}), rep("MVC", "oblr", 1, {"EOL": 0.3, "EOR": 0.8}),
+                 rep("MVC", "obl", 1, {"EOL": 0.5, "EOR": 0.85}), rep("MVC", "esmf", 1, {"EOL": 0.1, "EOR": 0.1})]
+        items += [rep("RVC", "oblrvc", i, {"EOL": v, "EOR": v / 2}) for i, v in enumerate((0.10, 0.12, 0.14), 1)]
+        items += [rep("RVC", "esmfrvc", 1, {"EOL": 0.02, "EOR": 0.02})]
+        ref = mvc.references(items)
+        s = ref["sensors"]
+        self.assertEqual((s["EOL"]["mvc_mV"], s["EOL"]["mvc_from"]["test"]), (0.9, "obll"))
+        self.assertEqual((s["EOR"]["mvc_mV"], s["EOR"]["mvc_from"]["test"]), (0.85, "obl"))
+        self.assertEqual(s["EOL"]["rvc"]["oblrvc"], {"mean_mV": 0.12, "n": 3})
+        self.assertEqual(s["EOL"]["rvc"]["esmfrvc"]["n"], 1)
+        self.assertEqual(sorted(ref["tests"]), ["MVC:esmf", "MVC:obl", "MVC:obll", "MVC:oblr", "RVC:esmfrvc", "RVC:oblrvc"])
 
     def test_review_emg_time_and_values(self):
         """R2: EMG time in Review = emg.json sample-0 time mapped through imu.csv pc_time_s (fastest arrival);
