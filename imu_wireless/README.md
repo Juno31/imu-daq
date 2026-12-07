@@ -439,6 +439,16 @@ external start / stop is the hardware Trigger Module). Tested so far against the
 
 - **The SD card always has every frame.** When frames go missing on the link, the GUI fetches the SD file after
   *Stop* and fills the gaps (option in ⚙ Settings → IMU recording, on by default; or *Fetch SD* per recording).
+- **All SD copies of a session at once.** In *Data review*, each session (date · participant) in the recordings list has
+  **Fetch all SD · n**: it downloads the SD file of every board recording of that session that has no copy in its folder
+  yet (task trials, calibration holds, jig recordings), oldest first, one after the other, and skips the ones already
+  there. The button shows the progress and becomes *Cancel*; a recording cannot start while it runs. Each copy is
+  checked against the frames that arrived over the link (`summary.json` → `sd_check`: common frames, time stamp and
+  quaternion mismatches, frames missing in the SD file itself) before the gaps are filled. A file that holds another
+  recording under the same number (card cleared or swapped since) is not used: it is kept as `wrong_sd_TRIALnnn.CSV`
+  and reported. The result under the session head lists fetched / already here / failed, frames filled and still
+  missing, and the reason for every failure. No firmware change (uses `#Fnnn`, firmware 2.3 or newer).
+  `tests/test_sd_fetch_all.py`.
   *Fetch SD* works for any recording whose file is still on the card, not only the newest: the PC asks for the file
   by its number (`#F007` → `TRIAL007.CSV`, the name in `summary.json`). This needs firmware 2.3 (`@info … fetch=1`).
   With older firmware the PC falls back to `D`, which sends only the last closed file. Every board recording makes
