@@ -159,3 +159,6 @@ body:not([data-route="record"]) .shell > .layout { grid-column: 1; }
 .hbar.hold .hb-prog .bar i { background: var(--ok); }
 .hbar .hb-prog .mono { width: 62px; text-align: right; white-space: nowrap; }
 .hbar .btn { flex: none; }
+.hbar .hb-x { flex: none; width: 28px; height: 28px; border: 0; border-radius: 8px; background: transparent; color: var(--text-2); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.hbar .hb-x:hover { background: var(--surface-2); color: var(--text); }
+.rzrow .rzmsg.link { cursor: pointer; text-decoration: underline; }
