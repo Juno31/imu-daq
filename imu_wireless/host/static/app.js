@@ -173,14 +173,18 @@
     singleleg: FIG([12, 3.5], '<path d="M12 6v7M12 13v8M12 13l4 2.5-.6 4M12 8l-4 3M12 8l4 3"/>'),
   };
   const taskIcon = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${TASK_ICONS[k] || FIG([12, 4], '<path d="M12 6.5V14M12 14l-3 7M12 14l3 7M12 9l-4 2M12 9l4 2"/>')}</svg>`;
+  // Trials each task needs before step 4 counts as finished (2026-12-07, user: "after having all tasks with 3 trials
+  // each recorded, make task recording step finished"): 3, or a task's own "trials" in tasks.json.
+  const trialsNeeded = (t) => (Number.isInteger(t.trials) && t.trials >= 0 ? t.trials : 3);
+  let TRIALS_DONE = {};                                     // task key -> saved trials of the participant on screen
   function renderTaskGrid() {
     const g = $("taskGrid"), cur = $("taskSel").value, dis = $("taskSel").disabled;
-    const sig = JSON.stringify([TASKS.map((t) => t.key), cur, dis]);
+    const sig = JSON.stringify([TASKS.map((t) => [t.key, TRIALS_DONE[t.key] || 0]), cur, dis]);
     if (g.dataset.sig === sig) return;
     const hadFocus = g.contains(document.activeElement);
     g.dataset.sig = sig;
     g.innerHTML = TASKS.map((t) => `<button type="button" class="tpick${t.key === cur ? " on" : ""}" role="radio" aria-checked="${t.key === cur}" ` +
-      `tabindex="${t.key === cur ? 0 : -1}" data-task="${esc(t.key)}"${dis ? " disabled" : ""} title="${esc(t.name)}${t.method ? " · " + esc(t.method) : ""}">` +
+      `tabindex="${t.key === cur ? 0 : -1}" data-task="${esc(t.key)}"${dis ? " disabled" : ""} title="${esc(t.name)} · ${TRIALS_DONE[t.key] || 0}/${trialsNeeded(t)} trials recorded${t.method ? " · " + esc(t.method) : ""}">` +
       `${taskIcon(t.key)}<span>${esc(t.name.replace(/\s*\(.*\)\s*$/, ""))}</span></button>`).join("");
     if (hadFocus) { const b = g.querySelector(".tpick.on"); if (b) b.focus(); }
   }
@@ -209,6 +213,7 @@
     const want = LS.get("task", TASKS[0] && TASKS[0].key);
     if ([...$("taskSel").options].some((o) => o.value === want)) $("taskSel").value = want;
     updateWho();
+    markTasksDone();
   }
   async function refreshTrial() {
     if (S && S.rec) return;
@@ -1617,6 +1622,20 @@
     if (!j) return;
     FILES = j.sessions || [];
     renderFiles();
+    markTasksDone();
+  }
+  // Step 4 is finished once every task of tasks.json has its trials saved for the date and participant on screen.
+  // A trial counts once (by its number); calibration, MVC / RVC and other participants' recordings do not count.
+  function markTasksDone() {
+    const w = who(), day = dateId(w.date), sub = cleanId(w.subject), seen = {};
+    for (const s of FILES) {
+      const d = String(s.date || "").replace(/-/g, "");
+      if ((d.length === 8 ? d.slice(2) : d) !== day || s.subject !== sub || !TASKS.some((t) => t.key === s.task)) continue;
+      (seen[s.task] = seen[s.task] || new Set()).add(String(s.trial_n));
+    }
+    TRIALS_DONE = Object.fromEntries(Object.entries(seen).map(([k, v]) => [k, v.size]));
+    markFlow("record", TASKS.length > 0 && TASKS.every((t) => (TRIALS_DONE[t.key] || 0) >= trialsNeeded(t)));
+    renderTaskGrid();
   }
   $("btnRefreshFiles").onclick = loadFiles;
   $("btnOpenData").onclick = () => tryApi("/api/open", {});
