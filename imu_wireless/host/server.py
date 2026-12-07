@@ -111,6 +111,9 @@ class App:
         self.settings = {"auto_fill": s.get("auto_fill", True), "last_kind": s.get("last_kind"),
                          "last_addr": s.get("last_addr"), "auto_connect": s.get("auto_connect", True),
                          "record_extras": s.get("record_extras", True), "auto_rezero": s.get("auto_rezero", True),
+                         # heading check after an IMU restart: started with the bar's Start button (user, 2026-12-07:
+                         # "make it a manual start"); True = it starts by itself as soon as an IMU is flagged
+                         "rezero_auto_start": bool(s.get("rezero_auto_start", False)),
                          # Settings > IMU recording > Record IMU. Off: trials record EMG / video only; the board is
                          # not connected, checked, calibrated or recorded (2026-12-06, user: "occasions when IMU
                          # recording is unnecessary", the same kind of switch as Record EMG)
@@ -127,6 +130,7 @@ class App:
         self.beep = {"n": 0, "kind": None, "t": None, "boot": round(time.time(), 3)}   # newest tone asked of the GUI
         self.beep_rec = None                              # [n, kind, Recording, played] of that tone
         self.imu_off_link = None                          # (kind, addr) of the link closed when Record IMU went off
+        self.rezero_arm = None                 # PC time of the Start press: the still stand counts from there
         self.rezero_lock = threading.Lock()   # the live check (loop) and the "Re-zero heading now" button
         # GoPros on the USB cable (gopro.py, the IMU DAQ GUI's module): started before and stopped after every trial
         # (not six-face jig trials). Their settings live in settings.json "gopro" (Settings drawer).
@@ -1777,6 +1781,16 @@ class App:
     REZERO_SETTLE_S = 2.0          # wait after a restart before using an IMU's quaternions
     REZERO_WIN_S = 3.0             # still stand used (same as the still hold's window)
     REZERO_POLL_S = 0.25           # how often the live stream is checked (the bar moves in these steps)
+    REZERO_ARM_S = 20.0            # after Start: give up when nobody stood still for 3 s within this time
+
+    def rezero_start(self):
+        """The bar's Start button: the 3 s still stand begins now (frames from before the press are not used)."""
+        if not self.cal_stale():
+            raise RuntimeError("no IMU restarted since this calibration: nothing to restore")
+        if not self.link.connected:
+            raise RuntimeError("the board is not connected")
+        self.rezero_arm = time.time()
+        return {"ok": True, "t": self.rezero_arm}
 
     def _auto_rezero_loop(self):
         while True:
@@ -1821,15 +1835,23 @@ class App:
         stale = self.cal_stale()
         cal = self.spine_cal or {}
         if not stale:
+            self.rezero_arm = None
             return {"state": "idle", "last": self.rezero_live.get("last"), "msg": "no IMU restarted since this calibration"}
         if not cal.get("align"):
             return {"state": "unavailable", "stale": stale, "msg": "this calibration has no jig alignment"}
-        if not manual and not self.settings.get("auto_rezero", True):
-            return {"state": "off", "stale": stale}
-        if not manual and (not self.link.connected or (self.rec is not None and not self.rec.closed) or self.mvc.active or self.dump):
-            rec_on = self.rec is not None and not self.rec.closed
-            return {"state": "paused", "stale": stale, "recording": rec_on,
-                    "msg": "waits until the recording has stopped" if rec_on else "waits until the board is connected and idle"}
+        arm, auto = self.rezero_arm, bool(self.settings.get("rezero_auto_start", False))
+        rec_on = self.rec is not None and not self.rec.closed
+        if not manual and (not self.link.connected or self.mvc.active or self.dump):
+            return {"state": "paused", "stale": stale, "recording": False, "msg": "waits until the board is connected and idle"}
+        if not manual and arm is None and (not auto or rec_on):
+            # waits for the Start press (while a trial records also with the automatic start: the participant is moving)
+            return {"state": "ready", "stale": stale, "recording": rec_on, "expired": bool(getattr(self, "rezero_expired", False)),
+                    "msg": "press Start when the participant stands still"}
+        if not manual and arm is not None and time.time() - arm > self.REZERO_ARM_S:
+            self.rezero_arm, self.rezero_expired = None, True
+            return {"state": "ready", "stale": stale, "recording": rec_on, "expired": True,
+                    "msg": "not still for 3 s: press Start again"}
+        self.rezero_expired = False
         base = {"state": "waiting", "stale": stale, "need_s": W, "still_s": 0.0}
         if manual and not self.link.connected:
             return dict(base, why="nodata", msg="the board is not connected")
@@ -1837,6 +1859,8 @@ class App:
             used = self.used
         names = [n for n in cal["q0"] if n in used]
         settle = max(self.imu_started.get(n, 0) for n in stale) + self.REZERO_SETTLE_S
+        if not manual and arm is not None:
+            settle = max(settle, arm)                  # the stand counts from the Start press
         with self.lock:
             hist = list(self.board_hist)
             rows = [r for _, r in self.frames]
@@ -1914,6 +1938,7 @@ class App:
             return dict(info, why="hold", msg=f"standing still: {max(0.0, W - got):.0f} s to go")
         res.update(moved_deg=round(worst, 2), window_s=[0, W])
         out = self._apply_rezero(res, "live (button)" if manual else "live")
+        self.rezero_arm = None
         self.rezero_live = {"state": "done", "last": dict(out["result"], when=time.time())}
         return dict(self.rezero_live, out=out)
 
@@ -2360,15 +2385,17 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/settings":
                 if "record_imu" in b:                  # Settings drawer: Record IMU (off: EMG / video only)
                     APP.set_record_imu(b["record_imu"])
-                for k in ("auto_fill", "auto_connect", "record_extras", "auto_rezero", "beep"):
+                for k in ("auto_fill", "auto_connect", "record_extras", "auto_rezero", "rezero_auto_start", "beep"):
                     if k in b:
                         APP.settings[k] = bool(b[k])
-                save_settings({k: APP.settings[k] for k in ("auto_fill", "auto_connect", "record_extras", "auto_rezero", "beep")})
+                save_settings({k: APP.settings[k] for k in ("auto_fill", "auto_connect", "record_extras", "auto_rezero", "rezero_auto_start", "beep")})
                 return self._json({"ok": True, "settings": APP.settings})
             if path == "/api/spine_cal":
                 return self._json(APP.set_spine_cal(b))
             if path == "/api/spine_cal/select":
                 return self._json(APP.select_cal(b))
+            if path == "/api/spine_cal/rezero_start":     # the heading bar's Start: the 3 s still stand begins now
+                return self._json(APP.rezero_start())
             if path == "/api/spine_cal/rezero_now":       # "Re-zero heading now": last 3 s of the live stream
                 st = APP._auto_rezero_step(manual=True)
                 return self._json(dict(st["out"], when=st["last"]["when"]))

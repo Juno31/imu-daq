@@ -447,7 +447,7 @@
   $("optFill").onchange = () => tryApi("/api/settings", { auto_fill: $("optFill").checked });
   $("optAuto").onchange = () => tryApi("/api/settings", { auto_connect: $("optAuto").checked });
   $("optExtras").onchange = () => tryApi("/api/settings", { record_extras: $("optExtras").checked });
-  $("optRezero").onchange = () => tryApi("/api/settings", { auto_rezero: $("optRezero").checked });
+  $("optRezero").onchange = () => tryApi("/api/settings", { rezero_auto_start: $("optRezero").checked });
 
   // ---------------- start / stop beep ----------------
   // The server asks for a tone when a recording starts and when Stop arrives (stream message "b", server.py _beep);
@@ -658,7 +658,7 @@
     $("linkTable").innerHTML = rows.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join("");
     $("linkNote").textContent = l.error && !l.connected ? l.error : "";
     $("linkNote").title = $("linkNote").textContent;
-    $("optRezero").checked = S.settings.auto_rezero !== false;
+    $("optRezero").checked = !!S.settings.rezero_auto_start;
     $("optFill").checked = !!S.settings.auto_fill; $("optAuto").checked = !!S.settings.auto_connect; { const known = "record_extras" in S.settings;   // missing: the server still runs older code (restart it)
       $("optExtras").checked = known && !!S.settings.record_extras; $("optExtras").disabled = !known;
       $("optExtras").parentElement.title = known ? "" : "The server runs older code that does not know this option: close the IMU Wireless server window and open IMU Record again."; }
@@ -1776,7 +1776,7 @@
     $("calAlign").className = "cap " + (c.q0 && !c.align ? "warn" : "");
     markFlow("cal-still", still); markFlow("cal-bend", bend);
     const h = $("spineHint");
-    h.textContent = stale ? "jig alignment lost: IMU restarted" : CAL_STALE.length ? "IMU restarted: stand still 3 s"
+    h.textContent = stale ? "jig alignment lost: IMU restarted" : CAL_STALE.length ? "IMU restarted: 3 s still stand"
       : bend ? "calibrated" : still ? "forward bend missing" : "not calibrated";
     h.className = "hint " + (bend && !CAL_STALE.length ? "" : "warn");
   }
@@ -1841,7 +1841,7 @@
       return;
     }
     if (imuOff()) { toast("IMU recording is off (Settings · IMU recording): the IMU calibration is skipped", true); return; }
-    if (kind === "bend" && CAL && CAL.q0 && CAL_STALE.length) { toast(`${CAL_STALE.join(", ")} restarted: have the participant stand still for 3 s first (bar at the top)`, true); return; }
+    if (kind === "bend" && CAL && CAL.q0 && CAL_STALE.length) { toast(`${CAL_STALE.join(", ")} restarted: do the 3 s still stand first (Start in the bar at the top)`, true); return; }
     if (kind === "bend" && !(CAL && CAL.q0)) { toast("Do the still hold first", true); return; }
     if (S && S.rec) { toast(`Stop the running recording (${S.rec.name}) first`, true); return; }
     if (!(S && S.link && S.link.connected) || S.state !== "idle") { toast("No board connected (step 1)", true); return; }
@@ -1881,15 +1881,17 @@
           : why === "spread" ? `The other IMUs disagree by ${nf(rz.spread_deg, 1)}° in heading (limit 3°): stand without twisting.`
           : why === "starting" ? "The IMU is starting…" : "No live data from the board.";
         if (why === "posture" || why === "spread") btn = "Use this posture";
+      } else if (rz.state === "ready") {
+        text = (rz.expired ? "Not still for 3 s. " : "") + (rz.recording
+          ? "This trial keeps recording. After Stop (or now, if the participant stands still): press Start, stand still 3 s. This trial is corrected from the restart on."
+          : "Participant stands still, upright. Then press Start: 3 s still stand.");
+        btn = "Start 3 s stand";
       } else if (rz.state === "paused") {
-        text = rz.recording ? "This trial keeps recording. After Stop: stand still for 3 s, and this trial is corrected from the restart on."
-          : "Waiting for the board.";
-        if (rz.recording) btn = "Re-zero now";
+        text = "Waiting for the board.";
       } else if (rz.state === "unavailable") {
         cls = "bad"; keep = "";
         text = "This calibration has no jig alignment, so the heading cannot be restored: do the jig alignment, still hold and forward bend.";
-      } else if (rz.state === "off") { text = "Participant stands still, upright, for 3 s. Then press Re-zero now."; btn = "Re-zero now"; }
-      else text = rz.state === "error" ? String(rz.msg || "") : "Participant stands still, upright, for 3 s.";
+      } else text = rz.state === "error" ? String(rz.msg || "") : "Participant stands still, upright, for 3 s.";
     } else if (jl.imus.length) {
       cls = jl.stage === "in_cal" ? "bad" : "warn";
       title = `${jl.imus.join(", ")} restarted ${jl.stage === "in_cal" ? "before the still hold" : "after the jig alignment"}`;
@@ -1914,6 +1916,12 @@
   // new offset from the restart on: align_after_restart), and applies a posture outside the gate with a warning.
   let rezeroBusy = false;
   async function rezeroNow() {
+    if ((S.rezero || {}).state === "ready") {      // Start: the 3 s still stand begins now; the bar fills and finishes by itself
+      audioOn();
+      const j = await api("/api/spine_cal/rezero_start", {}).catch((e) => ({ failed: e.message }));
+      if (j.failed) toast("Not started: " + j.failed, true);
+      return;
+    }
     rezeroBusy = true; renderHeading();
     const j = await api("/api/spine_cal/rezero_now", {}).catch((e) => ({ failed: e.message }));
     rezeroBusy = false;
@@ -1927,7 +1935,7 @@
     const txt = !c.q0 ? "Heading: no spine calibration for this participant yet (step 3)."
       : CAL_JIGLOST.length && (S && S.spine_cal_jig_lost || {}).stage === "in_cal" ? `Heading: ${CAL_JIGLOST.join(", ")} lost the jig alignment (bar at the top).`
       : !st.length ? "Heading OK: no IMU restarted since the calibration."
-      : `Heading: ${st.join(", ")} restarted. Stand still for 3 s (bar at the top).`;
+      : `Heading: ${st.join(", ")} restarted. Press Start in the bar at the top (3 s still stand).`;
     const m = $("recRezeroMsg");
     if (m.textContent !== txt) { m.textContent = txt; m.title = txt; }
     m.classList.toggle("warn", st.length > 0 || CAL_JIGLOST.length > 0);

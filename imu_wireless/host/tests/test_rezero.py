@@ -275,6 +275,7 @@ class TestAutoRezero(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.app = server.App(os.path.join(self.tmp, "data"))
         self.app.link.connected = True
+        self.app.settings["rezero_auto_start"] = True          # these classes test the check itself; H9 tests the Start press
         self.S = Scene()
         app, S = self.app, self.S
         app.names = list(NAMES)
@@ -336,11 +337,11 @@ class TestAutoRezero(unittest.TestCase):
 
     def test_a4_gates(self):
         self.feed(lambda i: self.S.true(95), {"T12": 120.0})
-        self.app.settings["auto_rezero"] = False
-        self.assertEqual(self.app._auto_rezero_step()["state"], "off")
-        self.app.settings["auto_rezero"] = True
+        self.app.settings["rezero_auto_start"] = False
+        self.assertEqual(self.app._auto_rezero_step()["state"], "ready")
+        self.app.settings["rezero_auto_start"] = True
         self.app.rec = type("R", (), {"closed": False})()
-        self.assertEqual(self.app._auto_rezero_step()["state"], "paused")
+        self.assertEqual(self.app._auto_rezero_step()["state"], "ready")     # a trial records: waits for Start
         self.app.rec = None
         self.feed(lambda i: self.S.true(95), {n: 50.0 + 17 * k for k, n in enumerate(NAMES)})
         st = self.app._auto_rezero_step()
@@ -638,6 +639,39 @@ class TestHeadingCheck(TestAutoRezero):
         self.assertEqual(app.cal_jig_lost(), {"imus": ["S2"], "stage": "in_cal"})
         print(f"H8 every IMU restarted before the still hold: yaw spread after the standing offset {spread:.2e} deg, relative error "
               f"{rel:.2e} deg; 6 deg housing twist -> {e5:.2f} deg; x axis 70 deg off horizontal -> stays lost")
+
+    def test_h9_manual_start(self):
+        """H9 (user, 2026-12-07: "make it a manual start"): by default nothing is applied until Start is pressed
+        (state "ready"); the stand counts from the press, so a participant who stood still before it gains nothing;
+        3 s after the press it is applied; with nobody still for 20 s the press expires; Start also works while a
+        trial records."""
+        app = self.app
+        app.settings["rezero_auto_start"] = False
+        restart = {"T12": 120.0}
+        self.feed(lambda i: self.S.true(95), restart)
+        st = app._auto_rezero_step()
+        self.assertEqual((st["state"], app.cal_stale()), ("ready", ["T12"]))
+        app.rezero_start()                                      # pressed now: the 4 s of stillness before it do not count
+        st = app._auto_rezero_step()
+        self.assertEqual((st["state"], app.cal_stale()), ("waiting", ["T12"]), st)
+        app.rezero_arm = time.time() - 1.5                      # 1.5 s after the press
+        st = app._auto_rezero_step()
+        self.assertEqual((st["state"], st["why"]), ("waiting", "hold"), st)
+        self.assertTrue(1.0 <= st["still_s"] <= 1.5, st)
+        app.rezero_arm = time.time() - 3.2
+        app.rec = type("R", (), {"closed": False, "dir": self.tmp, "t0": time.time() - 60})()   # also while a trial records
+        st = app._auto_rezero_step()
+        app.rec = None
+        self.assertEqual((st["state"], app.cal_stale(), app.rezero_arm), ("done", [], None), st)
+        # expiry
+        self.feed(lambda i: self.S.true(95 + 8 * np.sin(i / 10)), {"T7": 50.0})
+        app.rezero_arm = time.time() - 21
+        st = app._auto_rezero_step()
+        self.assertEqual((st["state"], st["expired"], app.rezero_arm), ("ready", True, None))
+        app.imu_started["T7"] = 0
+        with self.assertRaisesRegex(RuntimeError, "nothing to restore"):
+            app.rezero_start()
+        print("H9 manual start: ready until Start; counts from the press; applied 3 s after it (also while recording); expires after 20 s")
 
     def test_h7_tone(self):
         self.feed(lambda i: self.S.true(95), {"T12": 120.0})

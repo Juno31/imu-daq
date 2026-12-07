@@ -362,7 +362,7 @@
         <h2><span class="subn">a</span> Jig alignment <span class="pill" id="jigPill">NOT DONE</span></h2>
         <p class="cap">All IMUs sit in the jig with the <b>same orientation</b>, jig still on a level table. The capture averages
           each IMU's quaternion and compares it with the reference IMU. With the game rotation vector the heading is set
-          when an IMU starts: an IMU that restarts <b>before the still hold</b> loses this alignment; the still hold then takes its heading from the standing posture (less exact). After the still hold a restart is repaired by a 3 s still stand.</p>
+          when an IMU starts: an IMU that restarts <b>before the still hold</b> loses this alignment; the still hold then takes its heading from the standing posture (less exact). After the still hold a restart is repaired by a 3 s still stand (Start in the bar at the top).</p>
         <div class="calrow">
           <label class="inl">Reference<select id="jigRef"></select></label>
           <div class="seg" id="jigSecs" title="Capture duration">
@@ -580,7 +580,7 @@
     <p class="cap warn" id="imuOffCap" hidden>IMU recording is off: trials record EMG / video only, and the board is not connected.</p>
     <label class="switch" title="Adds ax ay az (m/s&#178;) and gx gy gz (rad/s) per IMU to imu.csv and the SD copy. Jig trials always record them. 50 Hz with firmware 2.2; summary.json rates_hz shows the rates each IMU reached."><input type="checkbox" id="optExtras"><span></span> Record accelerometer + gyroscope in every trial</label>
     <label class="switch"><input type="checkbox" id="optFill"><span></span> Fill missing frames from the SD copy after Stop</label>
-    <label class="switch" title="After an IMU restart the bar at the top asks the participant to stand still, upright: after 3 s the heading is restored by itself (posture within 15° of the still hold). Off: press Re-zero now in that bar."><input type="checkbox" id="optRezero"><span></span> Restore a restarted IMU's heading automatically (3 s still stand)</label>
+    <label class="switch" title="Off (default): after an IMU restart the bar at the top waits for its Start button, then takes a 3 s still stand. On: the still stand starts by itself as soon as an IMU is flagged (not while a trial records)."><input type="checkbox" id="optRezero"><span></span> Start the 3 s still stand by itself after an IMU restart</label>
     <label class="switch"><input type="checkbox" id="optAuto"><span></span> Reconnect to the last board when the server starts</label>
     <div class="row beeprow">
       <label class="switch" title="This PC's speakers sound a high tone when a recording starts and a low tone when it is stopped: task trials, calibration and jig recordings. events.csv gets a beep_start / beep_stop row with the time each tone began."><input type="checkbox" id="optBeep"><span></span> Beep when a recording starts and stops</label>
