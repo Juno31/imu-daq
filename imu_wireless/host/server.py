@@ -111,6 +111,9 @@ class App:
         self.settings = {"auto_fill": s.get("auto_fill", True), "last_kind": s.get("last_kind"),
                          "last_addr": s.get("last_addr"), "auto_connect": s.get("auto_connect", True),
                          "record_extras": s.get("record_extras", True), "auto_rezero": s.get("auto_rezero", True),
+                         # heading check after an IMU restart: started with the bar's Start button (user, 2026-12-07:
+                         # "make it a manual start"); True = it starts by itself as soon as an IMU is flagged
+                         "rezero_auto_start": bool(s.get("rezero_auto_start", False)),
                          # Settings > IMU recording > Record IMU. Off: trials record EMG / video only; the board is
                          # not connected, checked, calibrated or recorded (2026-12-06, user: "occasions when IMU
                          # recording is unnecessary", the same kind of switch as Record EMG)
@@ -127,6 +130,7 @@ class App:
         self.beep = {"n": 0, "kind": None, "t": None, "boot": round(time.time(), 3)}   # newest tone asked of the GUI
         self.beep_rec = None                              # [n, kind, Recording, played] of that tone
         self.imu_off_link = None                          # (kind, addr) of the link closed when Record IMU went off
+        self.rezero_arm = None                 # PC time of the Start press: the still stand counts from there
         self.rezero_lock = threading.Lock()   # the live check (loop) and the "Re-zero heading now" button
         # GoPros on the USB cable (gopro.py, the IMU DAQ GUI's module): started before and stopped after every trial
         # (not six-face jig trials). Their settings live in settings.json "gopro" (Settings drawer).
@@ -1476,6 +1480,7 @@ class App:
                 "last_dump": getattr(self, "last_dump", None), "stop_pending": self.stop_pending,
                 "last_summary": self.last_summary, "data_dir": self.data_dir, "settings": self.settings,
                 "spine_cal_rev": self.spine_cal_rev, "spine_cal_stale": self.cal_stale(), "spine_cal_who": self.cal_who,
+                "spine_cal_jig_lost": self.cal_jig_lost(),
                 "rezero": self.rezero_live,
                 "extras": self.extras_on, "gopro": self.gopro.snapshot(), "emg": self.emg.snapshot(),
                 "mvc": self.mvc.snapshot(),
@@ -1575,26 +1580,66 @@ class App:
         d = recorder.subject_dir(self.data_dir, self.cal_who.get("date"), self.cal_who.get("subject")) if self.cal_who else None
         return {"ok": True, "rev": self.spine_cal_rev, "cal": self.spine_cal, "who": self.cal_who,
                 "jig_alignment": recorder.read_json(os.path.join(d, "jig_alignment.json")) if d else None,
-                "stale": self.cal_stale()}
+                "stale": self.cal_stale(), "jig_lost": self.cal_jig_lost()}
+
+    @staticmethod
+    def _ts(s):
+        """ISO time -> seconds, or None."""
+        import datetime
+        try:
+            return datetime.datetime.fromisoformat(str(s).replace("Z", "+00:00")).timestamp()
+        except (ValueError, TypeError):
+            return None
 
     def cal_stale(self):
-        """IMUs of the active calibration that started again after it (or after the jig alignment it uses)."""
-        import datetime
+        """IMUs of the active calibration that started again after it and whose heading a still stand can restore
+        (the still hold was taken before the restart). Those of cal_jig_lost are not in it."""
         c = self.spine_cal or {}
         if not c.get("q0"):
             return []
-
-        def ts(s):
-            try:
-                return datetime.datetime.fromisoformat(str(s).replace("Z", "+00:00")).timestamp()
-            except ValueError:
-                return None
+        ts = self._ts
         times = [t for t in (ts(c.get("when")), ts(c.get("align_when"))) if t]
         if not times:
             return []
         t0 = min(times)
         per = c.get("align_when_imu") or {}            # heading re-zeroed later for these IMUs (cal_from_recording "rezero")
-        return [n for n in c["q0"] if n not in self.excluded and self.imu_started.get(n, 0) > max([t0] + [t for t in [ts(per.get(n))] if t]) + 2]
+        lost = set(c.get("jig_lost") or [])
+        return [n for n in c["q0"] if n not in self.excluded and n not in lost
+                and self.imu_started.get(n, 0) > max([t0] + [t for t in [ts(per.get(n))] if t]) + 2]
+
+    def _jig_file(self):
+        """The active participant's jig alignment (re-read when the file changes)."""
+        if not self.cal_who or not self.cal_who.get("subject"):
+            return None
+        p = os.path.join(recorder.subject_dir(self.data_dir, self.cal_who.get("date"), self.cal_who.get("subject")), "jig_alignment.json")
+        try:
+            m = os.path.getmtime(p)
+        except OSError:
+            return None
+        c = getattr(self, "_jig_cache", None)
+        if not c or c[0] != (p, m):
+            c = self._jig_cache = ((p, m), recorder.read_json(p))
+        return c[1]
+
+    def cal_jig_lost(self):
+        """IMUs whose heading no still stand can restore: they restarted after the jig alignment and before the still
+        hold that uses it, so there is no posture with a known heading to compare with. {"imus": [...], "stage"}:
+        stage "before_still" = the jig alignment is newer than the still hold (or there is none yet): capture the jig
+        alignment again before the IMUs go on the participant; "in_cal" = the still hold was already taken with it."""
+        c = self.spine_cal or {}
+        jig = self._jig_file()
+        t_jig = self._ts((jig or {}).get("when"))
+        if jig and t_jig and not (c.get("q0") and c.get("align") and c.get("align_when") == jig.get("when")):
+            names = [n for n in (jig.get("imus") or {}) if n not in self.excluded and n in self.used]
+            return {"imus": [n for n in names if self.imu_started.get(n, 0) > t_jig + 2], "stage": "before_still"}
+        if jig and t_jig and c.get("q0") and "jig_lost" not in c:
+            # a still hold taken by the GUI before 2026-12-07 (it did not check): IMUs that restarted between the jig
+            # alignment and that still hold. Recording the still hold again takes their heading from the standing posture.
+            t_old = self._ts(c.get("when"))
+            if t_old:
+                return {"imus": [n for n in c["q0"] if n not in self.excluded and t_jig + 2 < self.imu_started.get(n, 0) <= t_old + 2],
+                        "stage": "before_still"}
+        return {"imus": [n for n in (c.get("jig_lost") or []) if n not in self.excluded], "stage": "in_cal"}
 
     def set_spine_cal(self, body):
         old = self.spine_cal or {}
@@ -1625,14 +1670,66 @@ class App:
             d = recorder.subject_dir(self.data_dir, self.cal_who.get("date"), self.cal_who.get("subject"))
             jig = recorder.read_json(os.path.join(d, "jig_alignment.json"))
             align = {n: v["q_world_offset"] for n, v in ((jig or {}).get("imus") or {}).items()}
+            # IMUs that restarted after this jig alignment: their jig offset no longer fits.
+            #   keep = re-zeroed since (same jig, still hold older than the restart): that offset is kept
+            #   todo = not re-zeroed yet, but there is a still hold from before the restart: this recording IS a still
+            #          stand in the still-hold posture, so it re-zeroes them first (against the old still hold)
+            #   lost = no still hold from before the restart: nothing to compare with -> jig alignment again
+            # (Before 2026-12-07 a new still hold went back to the jig offsets for all of them and the automatic
+            # re-zero then compared the stand with that same still hold: 0 deg, warning cleared, heading wrong.)
+            t_jig, t_rec = self._ts((jig or {}).get("when")), self._trial_t0(folder)
+            same_jig = bool(align and cal.get("q0") and cal.get("align") and cal.get("align_when") == (jig or {}).get("when"))
+            per, t_old = (cal.get("align_when_imu") or {}) if same_jig else {}, self._ts(cal.get("when"))
+            lost_old, legacy = set(cal.get("jig_lost") or []), "jig_lost" not in cal
+            keep, todo, lost = [], [], []
+            for n in (names if align and t_jig else []):
+                st = self.imu_started.get(n, 0)
+                if st <= t_jig + 2 or n not in align:
+                    continue
+                if t_rec is not None and st > t_rec:
+                    raise RuntimeError(f"{n} restarted during this still hold: record it again")
+                base = same_jig and n in cal["q0"] and n not in lost_old
+                after_old = t_old is not None and st > t_old + 2      # restarted after the still hold in use
+                rez = (self._ts(per.get(n)) or 0) > st                # re-zeroed since that restart
+                if base and rez and (after_old or not legacy):
+                    keep.append(n)
+                elif base and after_old:
+                    todo.append(n)
+                else:
+                    lost.append(n)
+            rz = None
+            if todo:
+                rz = spinecal.rezero_from_recording(folder, dict(cal), todo)
+                self._apply_rezero(rz, rel)
+                cal = dict(self.spine_cal or {})
+            for n in keep + todo:
+                align[n] = cal["align"][n]
             res = spinecal.still_from_recording(folder, names, align)
+            # lost: jig alignment first, standing posture second (user, 2026-12-07). Their heading is taken from this
+            # still hold: yaw set equal to the other IMUs' (spinecal.standing_headings). What that cannot do stays lost.
+            standing = {}
+            if lost:
+                sh = spinecal.standing_headings(res["q0"], align, lost)
+                align, standing, lost = sh["align"], sh["imus"], sh["failed"]
+                res["q0"] = sh["q0"]
+                now_iso = spinecal.iso_utc(time.time())
+                cal["align_when_imu"] = dict((cal.get("align_when_imu") or {}) if same_jig else {}, **{n: now_iso for n in standing})
+            cal["heading_standing"] = sorted(set(cal.get("heading_standing") or [] if same_jig else []) - set(todo) | set(standing))
             meta = recorder.read_json(os.path.join(folder, "session.json")) or {}
             when = spinecal.iso_utc(os.path.getmtime(os.path.join(folder, "summary.json")))   # end of that recording
-            cal.update(q0=res["q0"], B=None, align=align or None, align_when=(jig or {}).get("when"),
+            cal.update(q0=res["q0"], B=None, align=align or None, align_when=(jig or {}).get("when"), jig_lost=lost,
                        when=when, source={"still": rel, "still_window_s": res["window_s"], "still_moved_deg": res["moved_deg"]},
                        map=cal.get("map") or {n: n for n in names})
             out = self.set_spine_cal(cal)
+            res.update(rezeroed=({n: rz["imus"][n]["heading_deg"] for n in todo} if rz else {}), heading_kept=keep, jig_lost=lost,
+                       standing={n: v["yaw_offset_deg"] for n, v in standing.items()})
+            if standing:
+                self.log("warn", "jig alignment lost for " + ", ".join(standing) + " (restarted before this still hold): heading taken "
+                                 "from the standing posture, yaw offset " + ", ".join(f"{n} {v['yaw_offset_deg']:+.1f} deg" for n, v in standing.items()))
             self.log("ok", f"still hold from {rel}: largest movement {res['moved_deg']:.1f} deg ({meta.get('task_name') or ''})")
+            if lost:
+                self.log("warn", f"{', '.join(lost)} restarted between the jig alignment and this still hold and its x axis is not "
+                                 "near horizontal, so the standing posture gives no heading: capture the jig alignment again")
         else:
             if not cal.get("q0"):
                 raise RuntimeError("do the still hold first")
@@ -1673,27 +1770,54 @@ class App:
                  + f"; tilt mismatch {res['tilt_mismatch_deg']:.1f} deg; {len(fixed)} trial(s) updated")
         return dict(out, result=res)
 
-    # ---------------- automatic heading re-zero (live) ----------------
+    # ---------------- heading check: automatic re-zero from a still stand (live) ----------------
+    # One path after an IMU restart (2026-12-07): the GUI shows "stand still" with a bar that fills while every IMU is
+    # still; after REZERO_WIN_S the heading is restored and a tone sounds. The jig alignment, still hold and forward
+    # bend are kept. rezero_live is the state the GUI draws:
+    #   state  off | idle | waiting | paused | unavailable | done | error
+    #   why    (waiting) starting | nodata | moving | hold | posture | spread
+    #   still_s / need_s  how long everyone has been still / how long is needed (the bar)
     AUTO_REZERO_THREAD = True      # tests call _auto_rezero_step themselves
     REZERO_SETTLE_S = 2.0          # wait after a restart before using an IMU's quaternions
     REZERO_WIN_S = 3.0             # still stand used (same as the still hold's window)
+    REZERO_POLL_S = 0.25           # how often the live stream is checked (the bar moves in these steps)
+    REZERO_ARM_S = 20.0            # after Start: give up when nobody stood still for 3 s within this time
+
+    def rezero_start(self):
+        """The bar's Start button: the 3 s still stand begins now (frames from before the press are not used)."""
+        if not self.cal_stale():
+            raise RuntimeError("no IMU restarted since this calibration: nothing to restore")
+        if not self.link.connected:
+            raise RuntimeError("the board is not connected")
+        self.rezero_arm = time.time()
+        return {"ok": True, "t": self.rezero_arm}
 
     def _auto_rezero_loop(self):
         while True:
-            time.sleep(1.0)
+            time.sleep(self.REZERO_POLL_S)
             try:
                 st = self._auto_rezero_step()
-                st.pop("out", None)
+                out = st.pop("out", None)
                 self.rezero_live = st
+                if out is not None:
+                    self._tone("rezero")
             except Exception as e:  # noqa: BLE001 - keep the loop alive
                 self.rezero_live = {"state": "error", "msg": str(e)}
 
+    def _tone(self, kind):
+        """A tone that belongs to no recording (heading restored): asked of the GUI like the start / stop tones."""
+        if not self.settings.get("beep", True):
+            return
+        with self.lock:
+            self.beep = dict(self.beep, n=self.beep["n"] + 1, kind=kind, t=time.time())
+            self.beep_rec = None
+
     def _auto_rezero_step(self, manual=False):
         """One check: when IMUs restarted after the calibration and nothing else runs, re-zero them from the last
-        3 s of the live stream if every IMU was still and the posture matches the still hold (tilt under 3 deg).
-        manual (the "Re-zero heading now" button, also while a trial records): same 3 s of the live stream, but a
-        reason not to re-zero is raised as an error, and a posture off by 3 deg or more is applied with a warning
-        (as the 5 s recording does)."""
+        3 s of the live stream if every IMU was still and the posture is close to the still hold (tilt under
+        spinecal.REZERO_TILT_WARN_DEG, the IMUs that did not restart agree in heading).
+        manual (the "Use this posture" button, also while a trial records): same 3 s of the live stream, but a
+        reason not to re-zero is raised as an error, and a posture outside the gate is applied with a warning."""
         with self.rezero_lock:
             st = self._rezero_check(manual)
         if manual and st.get("state") != "done":
@@ -1703,49 +1827,63 @@ class App:
     def _rezero_check(self, manual):
         import numpy as np
         import spinecal
+        W = self.REZERO_WIN_S
         if not self.imu_on:                            # Record IMU off: no live stream to re-zero from
             if manual:
                 raise RuntimeError("IMU recording is off (Settings, IMU recording)")
             return {"state": "off"}
-        if not manual and not self.settings.get("auto_rezero", True):
-            return {"state": "off"}
         stale = self.cal_stale()
         cal = self.spine_cal or {}
         if not stale:
+            self.rezero_arm = None
             return {"state": "idle", "last": self.rezero_live.get("last"), "msg": "no IMU restarted since this calibration"}
         if not cal.get("align"):
             return {"state": "unavailable", "stale": stale, "msg": "this calibration has no jig alignment"}
-        if not manual and (not self.link.connected or (self.rec is not None and not self.rec.closed) or self.mvc.active or self.dump):
-            return {"state": "paused", "stale": stale, "msg": "waits until nothing is recording"}
+        arm, auto = self.rezero_arm, bool(self.settings.get("rezero_auto_start", False))
+        rec_on = self.rec is not None and not self.rec.closed
+        if not manual and (not self.link.connected or self.mvc.active or self.dump):
+            return {"state": "paused", "stale": stale, "recording": False, "msg": "waits until the board is connected and idle"}
+        if not manual and arm is None and (not auto or rec_on):
+            # waits for the Start press (while a trial records also with the automatic start: the participant is moving)
+            return {"state": "ready", "stale": stale, "recording": rec_on, "expired": bool(getattr(self, "rezero_expired", False)),
+                    "msg": "press Start when the participant stands still"}
+        if not manual and arm is not None and time.time() - arm > self.REZERO_ARM_S:
+            self.rezero_arm, self.rezero_expired = None, True
+            return {"state": "ready", "stale": stale, "recording": rec_on, "expired": True,
+                    "msg": "not still for 3 s: press Start again"}
+        self.rezero_expired = False
+        base = {"state": "waiting", "stale": stale, "need_s": W, "still_s": 0.0}
         if manual and not self.link.connected:
-            return {"state": "waiting", "stale": stale, "msg": "the board is not connected"}
+            return dict(base, why="nodata", msg="the board is not connected")
         with self.lock:
             used = self.used
         names = [n for n in cal["q0"] if n in used]
         settle = max(self.imu_started.get(n, 0) for n in stale) + self.REZERO_SETTLE_S
+        if not manual and arm is not None:
+            settle = max(settle, arm)                  # the stand counts from the Start press
         with self.lock:
             hist = list(self.board_hist)
             rows = [r for _, r in self.frames]
         now = time.time()
-        if now < settle + self.REZERO_WIN_S:
-            return {"state": "waiting", "stale": stale,
-                    "msg": "IMU starting" + (f": try again in {settle + self.REZERO_WIN_S - now:.0f} s" if manual else "")}
+        if now < settle:
+            return dict(base, why="starting", msg="IMU starting" + (f": try again in {settle + W - now:.0f} s" if manual else ""))
         if not rows or not hist or now - hist[-1][0] > 1.0:
-            return {"state": "waiting", "stale": stale, "msg": "no live data"}
+            return dict(base, why="nodata", msg="no live data")
         # board time of the newest frame <-> PC time: keep frames of the last REZERO_WIN_S, all after the settle time
         pc_last, t_last = hist[-1][0], hist[-1][2]
-        t_min = t_last - self.REZERO_WIN_S * 1e6
-        t_settle = t_last - (pc_last - settle) * 1e6
+        t_from = max(t_last - W * 1e6, t_last - (pc_last - settle) * 1e6)
         idx = {n: used.index(n) for n in names}
-        Q = {n: [] for n in names}
+        T, Q = [], {n: [] for n in names}
         for r in rows:
-            if r[0] < max(t_min, t_settle):
+            if r[0] < t_from:
                 continue
+            T.append(r[0])
             for n, k in idx.items():
                 ok = r[3 + 6 * k]
                 Q[n].append(r[5 + 6 * k:9 + 6 * k] if ok else [np.nan] * 4)
-        if min(len(v) for v in Q.values()) < 20:
-            return {"state": "waiting", "stale": stale, "msg": "collecting"}
+        if len(T) < 20:
+            return dict(base, why="starting" if now < settle + W else "nodata", msg="IMU starting" if now < settle + W else "collecting")
+        T = (t_last - np.asarray(T, float)) / 1e6      # age of each frame [s]
         al = cal["align"]
         Qa = {}
         for n, v in Q.items():
@@ -1753,22 +1891,54 @@ class App:
             if n in al:
                 q = spinecal.qmul(spinecal.qconj(np.asarray(al[n], float)), q)
             Qa[n] = q
-        means, worst = {}, 0.0
-        for n, q in Qa.items():
-            q = q[np.isfinite(q).all(axis=1)]
-            if len(q) < 0.8 * len(Qa[n]):
-                return {"state": "waiting", "stale": stale, "msg": f"{n} not running"}
-            m = spinecal.qmean(q)
-            worst = max(worst, float(np.degrees(np.linalg.norm(spinecal.rotvec(spinecal.qmul(q, spinecal.qconj(m))), axis=1)).max()))
-            means[n] = m
-        if worst > spinecal.STILL_MAX_DEG:
-            return {"state": "waiting", "stale": stale, "msg": f"moving ({worst:.1f}°): stand still in the still-hold posture"}
+
+        def stand(age):
+            """Frames of the last `age` s -> (means, largest movement [deg]) or the IMU that is not running."""
+            sel = T <= age
+            means, worst = {}, 0.0
+            for n, q in Qa.items():
+                q = q[sel]
+                good = q[np.isfinite(q).all(axis=1)]
+                if len(good) < 0.8 * len(q) or len(good) < 10:
+                    return n, None
+                m = spinecal.qmean(good)
+                worst = max(worst, float(np.degrees(np.linalg.norm(spinecal.rotvec(spinecal.qmul(good, spinecal.qconj(m))), axis=1)).max()))
+                means[n] = m
+            return means, worst
+        # how long has everyone been still? the longest stretch up to now (0.5 s steps) that stays inside the limit
+        span = float(T.max())
+        got, means, worst = 0.0, None, None
+        for age in [a for a in np.arange(0.5, W + 0.01, 0.5) if a <= span + 0.26]:
+            m, w = stand(age)
+            if w is None:
+                if age <= 0.5:
+                    return dict(base, why="nodata", msg=f"{m} not running")
+                break
+            if w > spinecal.STILL_MAX_DEG:
+                if got == 0.0:
+                    worst = w
+                break
+            got, means, worst = float(min(age, W)), m, w
+        if means is None:
+            return dict(base, why="moving", moved_deg=round(worst or 0.0, 1),
+                        msg=f"moving ({worst or 0.0:.1f}°): stand still, upright")
         res = spinecal.rezero_headings(means, cal["q0"], al, stale)
+        info = dict(base, still_s=round(got, 2), posture_deg=res["tilt_mismatch_deg"], posture_imu=res["tilt_mismatch_imu"],
+                    spread_deg=res["reference_spread_deg"])
+        full = got >= W - 1e-6 and now >= settle + W
         if not res["ok"] and not manual:
-            return {"state": "waiting", "stale": stale, "posture_deg": res["tilt_mismatch_deg"],
-                    "msg": f"posture differs from the still hold by {res['tilt_mismatch_deg']:.1f}° (needs under {spinecal.REZERO_TILT_WARN_DEG:.0f}°): stand as in the still hold"}
-        res.update(moved_deg=round(worst, 2), window_s=[0, self.REZERO_WIN_S])
+            if res["tilt_mismatch_deg"] >= spinecal.REZERO_TILT_WARN_DEG:
+                return dict(info, why="posture", msg=f"{res['tilt_mismatch_imu']} is tilted {res['tilt_mismatch_deg']:.0f}° away from the still hold "
+                                                    f"(needs under {spinecal.REZERO_TILT_WARN_DEG:.0f}°): stand upright as in the still hold")
+            return dict(info, why="spread", msg=f"the IMUs that did not restart differ by {res['reference_spread_deg']:.1f}° in heading "
+                                                f"(needs under {spinecal.REZERO_SPREAD_WARN_DEG:.0f}°): stand without twisting, as in the still hold")
+        if not full:
+            if manual:
+                return dict(info, why="hold", msg=f"still for {got:.1f} s of {W:.0f} s: keep standing still and try again")
+            return dict(info, why="hold", msg=f"standing still: {max(0.0, W - got):.0f} s to go")
+        res.update(moved_deg=round(worst, 2), window_s=[0, W])
         out = self._apply_rezero(res, "live (button)" if manual else "live")
+        self.rezero_arm = None
         self.rezero_live = {"state": "done", "last": dict(out["result"], when=time.time())}
         return dict(self.rezero_live, out=out)
 
@@ -2215,15 +2385,17 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/settings":
                 if "record_imu" in b:                  # Settings drawer: Record IMU (off: EMG / video only)
                     APP.set_record_imu(b["record_imu"])
-                for k in ("auto_fill", "auto_connect", "record_extras", "auto_rezero", "beep"):
+                for k in ("auto_fill", "auto_connect", "record_extras", "auto_rezero", "rezero_auto_start", "beep"):
                     if k in b:
                         APP.settings[k] = bool(b[k])
-                save_settings({k: APP.settings[k] for k in ("auto_fill", "auto_connect", "record_extras", "auto_rezero", "beep")})
+                save_settings({k: APP.settings[k] for k in ("auto_fill", "auto_connect", "record_extras", "auto_rezero", "rezero_auto_start", "beep")})
                 return self._json({"ok": True, "settings": APP.settings})
             if path == "/api/spine_cal":
                 return self._json(APP.set_spine_cal(b))
             if path == "/api/spine_cal/select":
                 return self._json(APP.select_cal(b))
+            if path == "/api/spine_cal/rezero_start":     # the heading bar's Start: the 3 s still stand begins now
+                return self._json(APP.rezero_start())
             if path == "/api/spine_cal/rezero_now":       # "Re-zero heading now": last 3 s of the live stream
                 st = APP._auto_rezero_step(manual=True)
                 return self._json(dict(st["out"], when=st["last"]["when"]))

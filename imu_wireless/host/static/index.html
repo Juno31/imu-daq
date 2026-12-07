@@ -49,6 +49,14 @@
 </header>
 
 <div id="banners"></div>
+<!-- Heading check (after an IMU restart): one bar on every page, drawn over the page so nothing moves. app.js renderHeading -->
+<div id="headingBar" class="hbar hidden" role="status" aria-live="polite">
+  <i class="ic ic-target hb-ic" id="hbIcon" aria-hidden="true"></i>
+  <div class="hb-txt"><b id="hbTitle"></b><span id="hbText"></span><span class="hb-keep" id="hbKeep"></span></div>
+  <div class="hb-prog" id="hbProg"><div class="bar"><i id="hbBar"></i></div><span class="mono" id="hbLeft"></span></div>
+  <button class="btn small" id="hbNow"></button>
+  <button class="hb-x" id="hbClose" aria-label="Close" title="Close this bar. It comes back when another IMU restarts; the Heading line in Task recording opens it again."><i class="ic ic-x" aria-hidden="true"></i></button>
+</div>
 
 <div class="shell">
 <!-- Spine rendering (Task recording only, screens >= 1280 px: under the devices + trial setup column) -->
@@ -355,7 +363,7 @@
         <h2><span class="subn">a</span> Jig alignment <span class="pill" id="jigPill">NOT DONE</span></h2>
         <p class="cap">All IMUs sit in the jig with the <b>same orientation</b>, jig still on a level table. The capture averages
           each IMU's quaternion and compares it with the reference IMU. With the game rotation vector the heading is set
-          when an IMU starts: <b>do not restart the IMUs</b> between this capture and the recordings.</p>
+          when an IMU starts: an IMU that restarts <b>before the still hold</b> loses this alignment; the still hold then takes its heading from the standing posture (less exact). After the still hold a restart is repaired by a 3 s still stand (Start in the bar at the top).</p>
         <div class="calrow">
           <label class="inl">Reference<select id="jigRef"></select></label>
           <div class="seg" id="jigSecs" title="Capture duration">
@@ -367,13 +375,6 @@
       </section>
       <section class="card stepcard" id="calStep">
         <h2><span class="subn">b</span> Still hold <span class="hint">&nbsp;IMUs on the participant</span><span class="pill" id="calPill">NOT DONE</span></h2>
-        <div class="calstale hidden" id="calStale">
-          <div id="calStaleMsg"></div>
-          <div id="rezeroLive" class="mono"></div>
-          <div class="calrow">
-            <button class="btn calbtn" id="btnRezeroNowCal" title="Uses the last 3 s of the live stream: no recording is saved"><i class="ic ic-rec" aria-hidden="true"></i>Re-zero heading now (last 3 s)</button><button class="btn calbtn" id="btnRezero" title="The participant stands still in the still-hold posture for 5 s, sensors stay on: only the restarted IMUs' headings are reset"><i class="ic ic-rec" aria-hidden="true"></i>Re-zero heading (5 s still stand)</button>
-          </div>
-        </div>
         <div class="calres" id="rezeroRes"></div>
         <p class="cap">The participant stands upright, looking ahead, arms relaxed and still. The recording stops by itself
           after the chosen time and is saved (<span class="mono">&lt;subject&gt;_calstill_trialNN</span>); its stillest 3 s
@@ -455,7 +456,7 @@
           <p class="cap taskinfo" id="taskInfo"></p>
           <div class="takepath mono" id="takePath" title="Where the next trial is saved"></div>
           <p class="cap mono" id="stSdLine"></p>
-          <div class="rzrow imu-only" id="recRezero"><span class="cap rzmsg" id="recRezeroMsg"></span><button class="btn small" id="btnRezeroNow" title="After an IMU restart: uses the last 3 s of the live stream (participant standing still in the still-hold posture, sensors stay on). Works while a trial records: that trial keeps the old heading before the restart and gets the new one from the restart on."><i class="ic ic-rec" aria-hidden="true"></i>Re-zero heading now</button></div>
+          <div class="rzrow imu-only" id="recRezero"><span class="cap rzmsg" id="recRezeroMsg"></span></div>
           <div class="camstrip" id="camStrip" title="GoPro cameras over USB: started before and stopped after each trial (Settings → GoPro cameras)"></div>
         </div>
       </div>
@@ -580,7 +581,7 @@
     <p class="cap warn" id="imuOffCap" hidden>IMU recording is off: trials record EMG / video only, and the board is not connected.</p>
     <label class="switch" title="Adds ax ay az (m/s&#178;) and gx gy gz (rad/s) per IMU to imu.csv and the SD copy. Jig trials always record them. 50 Hz with firmware 2.2; summary.json rates_hz shows the rates each IMU reached."><input type="checkbox" id="optExtras"><span></span> Record accelerometer + gyroscope in every trial</label>
     <label class="switch"><input type="checkbox" id="optFill"><span></span> Fill missing frames from the SD copy after Stop</label>
-    <label class="switch" title="After an IMU restart, reset its heading by itself as soon as the participant stands still in the still-hold posture (tilt within 3° of the still hold)"><input type="checkbox" id="optRezero"><span></span> Re-zero a restarted IMU's heading automatically</label>
+    <label class="switch" title="Off (default): after an IMU restart the bar at the top waits for its Start button, then takes a 3 s still stand. On: the still stand starts by itself as soon as an IMU is flagged (not while a trial records)."><input type="checkbox" id="optRezero"><span></span> Start the 3 s still stand by itself after an IMU restart</label>
     <label class="switch"><input type="checkbox" id="optAuto"><span></span> Reconnect to the last board when the server starts</label>
     <div class="row beeprow">
       <label class="switch" title="This PC's speakers sound a high tone when a recording starts and a low tone when it is stopped: task trials, calibration and jig recordings. events.csv gets a beep_start / beep_stop row with the time each tone began."><input type="checkbox" id="optBeep"><span></span> Beep when a recording starts and stops</label>
