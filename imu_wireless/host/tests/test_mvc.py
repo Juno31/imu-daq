@@ -329,11 +329,12 @@ class Mvc(unittest.TestCase):
 
     def test_default_protocol(self):
         """M9: the lab's five tests by default; an untouched first default in settings is replaced; a protocol saved
-        before the obliques RVC / left-right split (no "rev") is brought up once and later edits are kept."""
-        keys = ["esmfrvc", "oblrvc", "esmf", "obll", "oblr"]
+        before the obliques RVC / left-right split (no "rev") or in the earlier order (rev 2) is brought up once and
+        later edits are kept."""
+        keys = ["oblrvc", "esmfrvc", "oblr", "obll", "esmf"]
         p = mvc.check_protocol(mvc.DEFAULT_PROTOCOL)
         self.assertEqual([(t["kind"], t["key"]) for t in p],
-                         [("RVC", "esmfrvc"), ("RVC", "oblrvc"), ("MVC", "esmf"), ("MVC", "obll"), ("MVC", "oblr")])
+                         [("RVC", "oblrvc"), ("RVC", "esmfrvc"), ("MVC", "oblr"), ("MVC", "obll"), ("MVC", "esmf")])
         self.assertEqual([t["reps"] for t in p], [3] * 5)
         new = lambda cfg: mvc.MvcRunner(self.app.emg, self.app.data_dir, lambda *a: None, cfg)   # noqa: E731
         old = [{"key": k, "kind": "MVC", "name": k} for k in mvc.OLD_DEFAULT_KEYS]
@@ -346,11 +347,20 @@ class Mvc(unittest.TestCase):
                 {"key": "obl", "kind": "MVC", "name": "Obliques", "reps": 4, "hold_s": 6, "rest_s": 90}]
         run = new({"protocol": prev})
         self.assertEqual([t["key"] for t in run.protocol], keys)
-        self.assertEqual([(t["reps"], t["hold_s"], t["rest_s"]) for t in run.protocol[3:]], [(4, 6.0, 90.0)] * 2)
-        self.assertEqual(run.protocol[1]["reps"], 3)
+        self.assertEqual([(t["reps"], t["hold_s"], t["rest_s"]) for t in run.protocol[2:4]], [(4, 6.0, 90.0)] * 2)
+        self.assertEqual(run.protocol[0]["reps"], 3)
         self.assertEqual(run.cfg()["rev"], mvc.PROTOCOL_REV)
         # once at rev 2, removing the new tests sticks
         self.assertEqual([t["key"] for t in new({"protocol": prev[:2], "rev": 2}).protocol], ["esmfrvc", "esmf"])
+        # rev 2 (the order before 2026-12-07) -> the lab's order; edited values and tests added by hand are kept
+        r2 = [dict(t) for k in ("esmfrvc", "oblrvc", "esmf", "obll", "oblr") for t in mvc.DEFAULT_PROTOCOL if t["key"] == k]
+        r2[4]["reps"] = 5
+        r2.insert(1, {"key": "ext", "kind": "MVC", "name": "Extension"})
+        run = new({"protocol": r2, "rev": 2})
+        self.assertEqual([t["key"] for t in run.protocol], keys + ["ext"])
+        self.assertEqual(run.protocol[2]["reps"], 5)
+        # at rev 3 the saved order is left alone
+        self.assertEqual([t["key"] for t in new({"protocol": r2, "rev": 3}).protocol], [t["key"] for t in r2])
 
     def test_obliques_references(self):
         """M10: left / right obliques MVC and an old "obl" rep all feed the MVC maximum; each RVC test has its own mean."""
