@@ -263,10 +263,10 @@ void printInfo() {
   char rst[8]; for (int i = 0; i < NIMU; i++) rst[i] = imus[i].hasRst() ? '1' : '0'; rst[NIMU] = 0;
   // srsr = why the Teensy last started (SRC_SRSR, read at power-up); resume=1: lost IMUs are first looked for without a reset
   say("@info fw=%s ver=%s frame_us=%lu report_us=%lu extras_us=%lu npods=%d pods=%s sd=%d link_baud=%lu i2c=%lu extras=%d"
-      " imu_rst=%s mux_rst=%d%d bus_pwr=%d%d auto_reset=%d boot_bus=%s fetch=1 srsr=%lX resume=%d hold_s=%lu", FW_NAME, FW_VERSION,
+      " imu_rst=%s mux_rst=%d%d bus_pwr=%d%d auto_reset=%d boot_bus=%s fetch=1 srsr=%lX resume=%d", FW_NAME, FW_VERSION,
       (unsigned long)FRAME_US, (unsigned long)Bno085::reportUs, (unsigned long)Bno085::extrasUs, NIMU, pl, USE_SD ? 1 : 0, (unsigned long)LINK_BAUD, (unsigned long)busA.runHz,
       Bno085::extras ? 1 : 0, rst, MUX_RST[0] >= 0, MUX_RST[1] >= 0, BUS_PWR[0] >= 0, BUS_PWR[1] >= 0, autoReset ? 1 : 0, bb,
-      (unsigned long)resetCause, Bno085::resumeFirst ? 1 : 0, (unsigned long)(Bno085::holdUs / 1000000));
+      (unsigned long)resetCause, Bno085::resumeFirst ? 1 : 0);
 }
 
 void printStat(uint32_t winUs) {
