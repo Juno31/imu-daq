@@ -1,8 +1,17 @@
-# IMU Wireless — six IMUs on a Teensy, live over WiFi
+# IMU Wireless — six spine IMUs on a Teensy, live over a radio link, with Delsys EMG and GoPro video
 
-An IMU-only version of the IMU DAQ GUI: no NI-DAQ, no EMG. The Teensy 4.1 reads six Adafruit BNO085 through two
-Adafruit PCA9546A muxes at 100 Hz and records every frame to its SD card. A XIAO ESP32-S3 on the Teensy's Serial2 sends the frames over WiFi to
-the PC, where the GUI plots them live and starts and stops the recordings.
+The wireless system of this repository ([overview](../README.md)), without the NI DAQ of the wired one. The Teensy 4.1
+reads six Adafruit BNO085 (T1 T7 T12 L3 L5 S2) through two Adafruit PCA9546A muxes at 100 Hz and records every frame to
+its SD card. A XIAO ESP32-S3 on the Teensy's Serial2 sends the frames to the PC over WiFi, or over ESP-NOW to a USB
+dongle. The GUI on the PC plots them live, starts and stops the recordings, and with each trial it can also record
+**Delsys Trigno EMG** (Trigno SDK) and **GoPro video** (USB), all from the same Start / Stop.
+
+**Contents:** [Wiring](#wiring) · [Firmware](#firmware-once-per-board-arduino-ide-2) ([hardware reset](#hardware-reset),
+[after an IMU restart](#after-an-imu-restart-heading-check), [USB dongle](#usb-dongle-esp-now), [I2C budget](#i2c-budget-six-imus)) ·
+[Run the GUI](#run-the-gui) ([connection check](#connection-check-step-1), [spine view](#spine-view),
+[what a recording contains](#what-a-recording-contains), [Settings](#settings--in-the-top-bar-key-s),
+[magnetometer comparison](#magnetometer-comparison-firmware-25), [GoPro](#gopro-cameras-usb), [Delsys EMG](#delsys-emg-trigno-sdk),
+[when the WiFi drops](#when-the-wifi-drops)) · [Tools](#command-line-tools) · [Link protocol](#link-protocol)
 
 ```
  6 × BNO085 ── STEMMA QT ── Mux A (Wire1) / Mux B (Wire) ── Teensy 4.1 ── SD card (full copy of every recording)
@@ -44,7 +53,9 @@ Pin-level drawing: [hardware/wiring.html](hardware/wiring.html) (regenerate with
 ## Firmware (once per board, Arduino IDE 2)
 
 **Teensy 4.1:** board *Teensy 4.1*, USB Type *Serial* (Teensy package tested 1.62.0). No library to install.
-Upload `firmware/teensy_imu_wifi/teensy_imu_wifi.ino` (version 2.3, written for the Adafruit PCA9546A + BNO085).
+Upload `firmware/teensy_imu_wifi/teensy_imu_wifi.ino` (version 2.7, written for the Adafruit PCA9546A + BNO085).
+The GUI shows the version the board runs (Settings → IMU recording); features marked *firmware 2.x* below need at
+least that version on the board.
 
 How the Teensy firmware runs the IMUs (`bno085.cpp`, `pca9546a.h`):
 - **One state machine per IMU:** switch the mux channel (the mux register is read back to check it switched), find
@@ -144,7 +155,8 @@ most drastic. Wiring: second drawing in `hardware/wiring.html`.
   Refused while recording. Tested on the hardware: every IMU and both muxes, 3 times each, all freed (3-8 clocks).
 - **While recording** (or sending an SD file) the firmware refuses a reset unless forced (`#!Pa`); the GUI asks first.
 - Every reset is answered with `@reset what=… target=… event=… by=user|auto|boot`, listed in the card and the event log.
-- A reset restarts the IMU's game rotation vector (a new heading; tilt stays referenced to gravity). With the sensors still on the participant, the GUI **re-zeroes the heading by itself** (Settings: *Re-zero a restarted IMU's heading automatically*, on by default): 2 s after the restart, as soon as every IMU has been still for 3 s (live stream, nothing recording) and the posture is within 3° of the still hold, the restarted IMUs get new heading offsets (the banner says what it waits for). **Re-zero heading now** (Task recording, and Calibration) does it on demand from the last 3 s of the live stream, also while a trial records: if a posture differs by 3° or more it still applies, with a warning. A trial that was running when the IMU restarted keeps the old offset before the restart and gets `align_after_restart` {imu: {pc_s, align}} in its `spine_cal.json`; Review uses the new offset from that moment on. **Calibration → Re-zero heading** does the same from a recording: a 5 s still stand in the still-hold posture (`<subject>_calrezero_trialNN`) gives each restarted IMU a new heading offset against the IMUs that did not restart; the still hold, forward bend and mounting are kept, and trials recorded since the restart get the new offset in their `spine_cal.json` (old one kept as `align_before_rezero`). It shows the tilt left between the stand and the still hold (under 3° is good). When **every** IMU restarted there is no IMU left as the heading reference: each IMU's heading is then set so the stand matches its own still hold (result `mode: "all"`). The participant is taken as facing the way they faced in the still hold; a real turn becomes one heading shared by all IMUs, which cancels in the joint angles, kyphosis / lordosis and the forward-bend axes. Limits: the calibration must have a jig alignment, and a twist between sensors that differs from the still hold goes into the heading degree for degree (with every IMU restarted, for every pair of sensors). Otherwise capture the **jig alignment** again and redo the still hold and forward bend.
+- A reset restarts the IMU's game rotation vector (a new heading; tilt stays referenced to gravity). What the GUI
+  does about it: [After an IMU restart](#after-an-imu-restart-heading-check).
 
 **XIAO ESP32-S3:** Boards Manager **esp32 by Espressif** (tested 3.3.5), board *XIAO_ESP32S3*, *USB CDC On Boot: Enabled*.
 
@@ -161,6 +173,38 @@ With arduino-cli:
 arduino-cli compile --upload -p COM5 --fqbn teensy:avr:teensy41:usb=serial firmware/teensy_imu_wifi
 arduino-cli compile --upload -p COM6 --fqbn esp32:esp32:XIAO_ESP32S3:USBMode=hwcdc,CDCOnBoot=default firmware/esp32_wifi_bridge
 ```
+
+### After an IMU restart (heading check)
+
+The game rotation vector has no magnetometer, so its heading is set when the BNO085 starts. An IMU that restarts after
+the calibration has a new heading; its tilt is still right. The GUI repairs this from a short still stand, without the
+jig (`host/spinecal.py`, `server.py` *heading check*, `tests/test_rezero.py`):
+
+- **Heading bar:** when an IMU restarted since the calibration, a bar at the top of every page names it. *Start*, then
+  the participant stands still and upright; the bar fills while every IMU is still, and after **3 s** the restarted
+  IMUs get new heading offsets and a tone sounds. The still stand starts 2 s after the restart at the earliest, and
+  when nobody stood still within 20 s of *Start* it asks for *Start* again. With *Settings → Start the 3 s still stand
+  by itself after an IMU restart* (off by default) no *Start* press is needed, except while a trial records.
+- **Posture gate:** the stand is used when every IMU is within **15°** of its still-hold tilt and the IMUs that did
+  not restart agree within **3°** in heading. Outside that the bar says which IMU and angle block it; *Use this
+  posture* applies it anyway, with a warning. Both limits are lab thresholds without a literature source: a tilt
+  about one horizontal axis leaves the heading exact, a tilt about two axes costs at most 1.0° of heading at 15°
+  (test H1 in `tests/test_rezero.py`).
+- **What is kept:** the jig alignment, the still hold and the forward bend. A trial that was running when the IMU
+  restarted keeps the old offset before the restart and gets `align_after_restart` in its `spine_cal.json`; Review
+  uses the new offset from that moment on.
+- **Every IMU restarted:** there is no IMU left as the heading reference. Each IMU's heading is then set so the stand
+  matches its own still hold. The participant is taken as facing the way they faced in the still hold; a real turn
+  becomes one heading shared by all IMUs, which cancels in the joint angles.
+- **Restart between the jig alignment and the still hold:** that IMU's jig alignment is lost. The still hold then
+  sets its heading from the standing posture (its yaw equal to the other IMUs' yaw; less exact, and a housing twisted
+  about the vertical goes into the heading degree for degree). For the exact alignment capture the jig alignment
+  again.
+- **Assumption and limit:** the twist between the restarted IMU and the others is the same as in the still hold; a
+  difference goes into the heading degree for degree. The calibration must have a jig alignment.
+- The bar's × closes it with one click; it comes back when another IMU restarts more than 15 s later
+  (`static/headingbar.js`). An IMU that only lost contact and kept running (`kept=1`, firmware 2.4) needs none of
+  this. Not yet checked on hardware: the standing-posture heading against a valid jig alignment.
 
 ### USB dongle (ESP-NOW)
 
@@ -267,10 +311,10 @@ spine panel (left, wide screens), the live IMU cards, Saved recordings (right) a
 
 | Step | What you do |
 |---|---|
-| **1 · Connect & check** | Bridges announce themselves every second and are listed; click *Connect*, or type the address (`192.168.4.1` on the bridge's own network). *Connect USB* uses the Teensy's cable instead (same protocol). The **connection check** (below) shows every wire live. Recording options and GoPro cameras: *Settings*. |
+| **1 · Connect & check** | Bridges announce themselves every second and are listed; click *Connect*, or type the address (`192.168.4.1` on the bridge's own network). *Connect USB* uses the Teensy's cable instead (same protocol). The [connection check](#connection-check-step-1) shows every wire live. Recording options and GoPro cameras: *Settings*. |
 | **2 · Session & participant** | One page, one form, one **Save**: test date, subject ID, name, group, age, sex, height, weight and notes → one record `data/<date>/<subject>/session_record.json` (and a row in `participants.xlsx`; BMI is calculated on saving). The height scales the spine model. Older records with more fields (times, location, team, health items) stay readable, and those fields are kept when such a record is saved again. |
 | **3 · Calibration** | **Per participant, in two groups.** **IMU** (with the live IMU signals): **a · jig alignment** (all IMUs in the jig, same orientation: tilt and heading against a reference IMU → `jig_alignment.json`), then on the body **b · still hold** (key `C`: records 5 / 10 / 20 s, stops by itself, saved as `<subject>_calstill_trialNN`) and **c · forward bend** (key `B` to start and stop, saved as `<subject>_calbend_trialNN`) → the spine calibration saved with every trial (`spine_cal.json`). There is no separate Static task any more; earlier recordings can be picked under *Use an earlier recording*. The IMU calibration recordings (a–c and the heading re-zero) are IMU only: they never start the Trigno base, so an EMG problem cannot warn during or block them. **EMG** (with the live EMG signals): **d · EMG offset**, a 5 / 10 / 20 s resting baseline (relaxed, still), saved under `mvc_rvc/<subject>_rest_repNN` → `rest_mV` per sensor in `normalization.json`. |
-| **4 · Task recording** | Live signals first: slim status and trial header, all IMUs and the EMG traces below. task (from `tasks.json`) and trial, **Space** = start / stop, **M** = marker, **Z** = zero the display. |
+| **4 · Task recording** | Live signals first: slim status and trial header, all IMUs and the EMG traces below. task (from `tasks.json`) and trial, **Space** = start / stop, **M** = marker, **Z** = zero the display. The step counts as done once every task has 3 saved trials for this date and participant (or a task's own `"trials"` in `tasks.json`); each task button's tooltip shows the count. |
 | **5 · MVC / RVC** | **After the task trials. EMG only (Delsys), no IMU board.** Pick a test from the editable protocol (default, lab protocol: in this order: RVC obliques, RVC erector spinae + multifidus, MVC obliques right, MVC obliques left, MVC erector spinae + multifidus; 3 reps each), the live EMG is the main view (live view starts on entering, ready / contract phases shaded on the traces); *Start rep* (**Space**) begins the EMG recording and *Stop rep* (**Space**) ends it: nothing starts or stops by itself, and all sensors' traces fit on one screen. The whole recording counts as the contraction (for an RVC, start once the hold is steady and stop before release). A rest timer follows as a guide. Per rep and sensor: MVC = peak RMS in a moving 0.5 s window inside the hold, RVC = RMS over the recording without its first and last 0.5 s. References: MVC = the largest over all MVC tests, RVC = mean of the reps (untick a rep to leave it out) → `data/<date>/<subject>/mvc_rvc/normalization.json / .csv`, written into every task trial of the participant with EMG after each rep (`emg_normalization.json`). Method and sources: *Method and sources* on the page, `host/mvc.py`. |
 | **6 · Data review** | `/review`, the IMU DAQ GUI's Review page: each IMU's angles (and acc / gyro), events, 3D replay with the **key spine angles** at the cursor (6-IMU set: flexion / lateral bend / axial rotation of upper thorax T1–T7, lower thorax T7–T12, upper lumbar T12–L3 and lower lumbar L3–L5, each upper sensor relative to the lower one and 0 in the still hold; **kyphosis** T1–T12 and **lordosis** T12–S2 as the sagittal angle between the two sensors' surfaces, standing curvature included when the calibration has a jig alignment, otherwise shown as Δ from the still hold; *Angles CSV* saves every frame), the GoPro video in step with the cursor (and *Fetch video* for a video still on the camera), the EMG-only recordings too (EMG offset, MVC and RVC reps from `mvc_rvc/`, tagged *EMG only*), and for trials with EMG the **EMG** card (raw envelope / 100 ms RMS / % of the MVC reference, time from `emg_sync_tap.json` or the PC clock). |
 
@@ -286,6 +330,32 @@ start just opens the browser.
 
 Tests (no hardware, standard library only): `python -m unittest discover -s host/tests -v` from `imu_wireless/`.
 They feed packets built as the firmware builds them through the link parser into the server and check `imu.csv`.
+
+### Connection check (step 1)
+
+A live drawing of the body module (`static/connections.js`): Teensy, bridge, both muxes and every IMU with its wires,
+each part OK or with the fault found (`@scan` / `@pod` lines of the firmware), a *Check first* list, and a reset
+button on each problem. Cards on the same page: **Hardware reset**, **IMU restarts** (per IMU: restarts, heading kept
+or lost, I2C errors; the log is `data/imu_restart_log.csv`) and the **USB dongle**.
+
+**Exclude an IMU:** click an IMU (or its problem card), then *Exclude*; *Include* brings it back (saved in
+`settings.json` → `excluded_imus`). An excluded IMU is drawn dimmed, is not counted (`IMU 5 / 5 OK · 1 excluded`),
+raises no warning, is not in the live views, the spine view or the heading check, and has no columns in `imu.csv`
+(`session.json` → `excluded_imus`). The Teensy still writes it to the SD file. Not while a recording runs; a
+recording with every IMU excluded is refused. A Delsys sensor slot that is paired on the base but not used is excluded in Settings → Delsys EMG (*Exclude* / *Include* in the sensor list).
+
+**IMU cards** (Task recording, Calibration): the 3D board and roll / pitch / yaw show the jig-aligned orientation
+(`conj(offset) · q`) once a jig alignment exists, so boards that sit parallel read the same; the header says which
+frame is shown. Display only, the recorded quaternions are unchanged.
+
+### Spine view
+
+The 3D spine model (Task recording panel, the Spine page, and the *Spine model* card in Data review) is posed from
+the calibrated IMUs. *IMU trails* draws each sensor's path in its own colour (live: the last 400 poses; Review: the
+3 s before the cursor, at most 120 poses). *Global axes* shows the X / Y / Z triad of the frame the model moves in: fixed at the
+calibration, vertical = gravity, left-right = the forward-bend axis. The letters are the sensors' own axes in the
+still hold, snapped to the nearest anatomical direction. The frame does not follow the body, and its heading comes
+from the jig alignment, not from north.
 
 ### What a recording contains
 
@@ -365,7 +435,7 @@ heading is good enough to use: steel and electronics bend the field indoors, by 
 ### GoPro cameras (USB)
 
 `host/gopro.py` is the IMU DAQ GUI's module (`host/gopro.py` at the repository root), USB only here. HERO9 Black and
-newer (Open GoPro; written for the HERO13 Black, tested so far against the simulator `host/sim_gopro.py`). On each camera: *Preferences → Connections → USB Connection → GoPro
+newer (Open GoPro; written for the HERO13 Black; used with three cameras on 2026-12-07, when a start refused with HTTP 500 led to the retry in `gopro.py`; tested against the simulator `host/sim_gopro.py`). On each camera: *Preferences → Connections → USB Connection → GoPro
 Connect*, and *Auto Power Down → Never*: over USB a camera cannot be switched on or woken up. Each camera on USB-C is
 its own network adapter; the camera is at `172.2X.1YZ.51:8080` (X Y Z = last three digits of its serial number) and is
 found from the PC's own address on that network, no setup. Press *Connect* in Settings once per session.
@@ -416,7 +486,7 @@ found from the PC's own address on that network, no setup. Press *Connect* in Se
 (Delsys: "a license-free server which delivers digital samples over a TCP/IP connection",
 [delsys.com/support/trigno-sdk](https://delsys.com/support/trigno-sdk/); protocol from the *Trigno SDK User's Guide*
 MAN-025-3-5). EMGworks is not used and cannot be started from here: Delsys documents no remote control for it (its only
-external start / stop is the hardware Trigger Module). Tested so far against the simulator `host/sim_delsys.py` only.
+external start / stop is the hardware Trigger Module). Used with the lab's Trigno Control Utility 3.5.9 (rates and command timing below were measured on the lab PC, 2026-12-04) and tested against the simulator `host/sim_delsys.py`.
 
 - **Setup:** close EMGworks (the guide does not say whether both can use the base at once), start the Trigno Control
   Utility (installed with EMGworks, or standalone from the SDK page), pair the sensors there, then Settings → Delsys EMG
@@ -477,6 +547,23 @@ external start / stop is the hardware Trigger Module). Tested so far against the
 - **A recording keeps going if the link is lost.** The GUI reconnects by itself. If *Stop* is pressed while the
   link is down, the PC files are closed and the board is told to stop as soon as the link is back.
 - No SD card: recordings are saved on the PC only (the GUI warns).
+
+## Command-line tools
+
+Run from `imu_wireless/`. The tools with options list them with `--help`; the two hardware tests take the Teensy's COM port
+(`python tools/i2c_cable_test.py COM5`; close the GUI first) and explain themselves at the top of the file.
+
+| Tool | Use |
+|---|---|
+| `tools/gopro_sync.py` | video ↔ IMU offset from a tap (`video/sync_tap.json`); `--summary` over many trials |
+| `tools/emg_sync.py` | EMG ↔ IMU offset from a tap (`emg_sync_tap.json`); `--summary` over many trials |
+| `tools/emg_hwcheck.py` | records a few EMG trials with the Trigno base, without the IMU board, and checks them |
+| `tools/restart_report.py` | groups `data/imu_restart_log.csv` into incidents and names the likely cause of each |
+| `tools/hw_recover_test.py` | on the real Teensy over USB: leaves each IMU and mux stuck mid-byte (`#J`) and checks the bus recovery (`#R`, automatic, at boot) |
+| `tools/i2c_cable_test.py` | on the real Teensy over USB: 400 kHz streaming (rates, I2C errors, drop-outs), 5 start-ups at 100 kHz, one bus recovery per bus; compare known-good wiring with new cables |
+| `tools/themes/` | generates and validates the GUI colour themes (`static/themes.css`) |
+| `host/sensor_correction.py` | accelerometer / gyroscope correction from a six-face jig calibration (`imu_corrected.csv`) |
+| `host/mag_compare.py` | magnetometer comparison of a trial (`mag_compare.json`) |
 
 ## Link protocol
 
