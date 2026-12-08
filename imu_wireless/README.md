@@ -361,6 +361,9 @@ from the jig alignment, not from north.
 
 `data/<date>/<subject>/<subject>_<task>_trialNN/`
 
+Every column and JSON key with its unit, frame, rate, clock and the code line that writes it:
+[docs/data_dictionary.md](../docs/data_dictionary.md) (table form: [data_dictionary.csv](../docs/data_dictionary.csv)).
+
 | File | Content |
 |---|---|
 | `imu.csv` | every frame that arrived over the link: `frame, t_us` (Teensy clock), `pc_time_s`, per IMU `ok, fresh, w, x, y, z`, then per IMU `age_us`; with accelerometer + gyroscope on (option *Record accelerometer + gyroscope in every trial*, default on) then per IMU `ax, ay, az` (m/s², with gravity), `gx, gy, gz` (rad/s), `acc_new, gyr_new` (1 = a new 50 Hz sample on this frame; other frames repeat the last one) |
@@ -557,6 +560,7 @@ Run from `imu_wireless/`. The tools with options list them with `--help`; the tw
 |---|---|
 | `tools/gopro_sync.py` | video ↔ IMU offset from a tap (`video/sync_tap.json`); `--summary` over many trials |
 | `tools/emg_sync.py` | EMG ↔ IMU offset from a tap (`emg_sync_tap.json`); `--summary` over many trials |
+| `tools/data_dictionary.py` | keeps `docs/data_dictionary.csv` / `.md` tied to the code (`--update`, `--check`) and compares them with recordings (`--data data`) |
 | `tools/emg_hwcheck.py` | records a few EMG trials with the Trigno base, without the IMU board, and checks them |
 | `tools/restart_report.py` | groups `data/imu_restart_log.csv` into incidents and names the likely cause of each |
 | `tools/hw_recover_test.py` | on the real Teensy over USB: leaves each IMU and mux stuck mid-byte (`#J`) and checks the bus recovery (`#R`, automatic, at boot) |
