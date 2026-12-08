@@ -35,7 +35,7 @@ The generator names 25.6 × 22.7 mm as `MEASURED_X/Y`. These match Adafruit's pr
 
 ## Relationship to the integration schematic
 
-The local `architecture.html` and the supplied frozen brief describe seven SparkFun BNO086 sensors in 54 × 34 × 13 mm pods. This STL instead has eight bare-Adafruit PCB pockets. It can serve as a separate Adafruit bench fixture, but **does not validate the frozen pod/plank assembly**. The `brace_v4.scad` and `cal_kit_v4.scad` files referenced in the brief were not present in this workspace, so their geometry was not inspected.
+The local `docs/architecture.html` and the supplied frozen brief describe seven SparkFun BNO086 sensors in 54 × 34 × 13 mm pods. This STL instead has eight bare-Adafruit PCB pockets. It can serve as a separate Adafruit bench fixture, but **does not validate the frozen pod/plank assembly**. The `brace_v4.scad` and `cal_kit_v4.scad` files referenced in the brief were not present in this workspace, so their geometry was not inspected.
 
 ## Required checks before approval
 
@@ -52,6 +52,6 @@ The local `architecture.html` and the supplied frozen brief describe seven Spark
 - [Official Eagle PCB repository](https://github.com/adafruit/Adafruit-BNO08x-PCB)
 - [Product listing](https://www.adafruit.com/product/4754)
 - Local originals: `../../dimension/adafruit_bno085/`; download provenance: `../../dimension/sources.json`.
-- Local design: `../imu_jig.py`, `../imu_jig.stl`; integration context: `../../../architecture.html`.
+- Local design: `../imu_jig.py`, `../imu_jig.stl`; integration context: `../../../docs/architecture.html`.
 
 Reproduce from the project root with `python hardware/jig/validate_fit.py`. This writes validation outputs only, not the production STL.
