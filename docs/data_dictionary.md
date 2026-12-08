@@ -137,6 +137,8 @@ describes them together. For JSON files the top-level keys are listed, with nest
 
 <!-- BEGIN GENERATED TABLES (tools/data_dictionary.py --update) -->
 
+### 6.1 IMU Wireless (`imu_wireless/data/`)
+
 #### `imu.csv`
 
 | Field | Type | Unit | Meaning | Rate / time base | Written by | Basis |
@@ -491,6 +493,179 @@ describes them together. For JSON files the top-level keys are listed, with nest
 | Field | Type | Unit | Meaning | Rate / time base | Written by | Basis |
 |---|---|---|---|---|---|---|
 | `(copies)` | object |  | The last saved session form and the last saved spine calibration, used by the GUI to prefill; not part of any recording. |  | [server.py:2125](../imu_wireless/host/server.py#L2125) | code+data |
+
+### 6.2 IMU DAQ, wired (`data/`)
+
+#### `imu.csv`
+
+| Field | Type | Unit | Meaning | Rate / time base | Written by | Basis |
+|---|---|---|---|---|---|---|
+| `frame` | int | count | Frame number sent by the board. The counter restarts at 0 when a recording starts; a jump = frames that did not arrive (summary.json missing_frames). With the SYNC line, DAQ pulse k is frame k. | frame period = session.json firmware.frame_us | [session.py:105](../host/session.py#L105)<br>[imu_daq.ino:29](../firmware/imu_daq/imu_daq.ino#L29)<br>[imu_daq.ino:30](../firmware/imu_daq/imu_daq.ino#L30) | code+data |
+| `t_us` | int | us | Board clock (micros) at the frame tick = the rising edge of that frame's SYNC pulse. Zero = board power-up. The 32-bit counter of the board is continued by the PC, so the column does not wrap. | board clock | [session.py:7](../host/session.py#L7)<br>[imu_daq.ino:47](../firmware/imu_daq/imu_daq.ino#L47)<br>[teensy_spine_imu.ino:25](../firmware/teensy_spine_imu/teensy_spine_imu.ino#L25) | code+data |
+| `<IMU>_ok`<br>`<IMU>_fresh` | int 0 / 1 | flag | ok: the IMU was found and is running. fresh: this frame carries a quaternion that is new since the previous frame; 0 = the previous value is repeated. &lt;IMU&gt; is the IMU name of that recording (session.json firmware.pods). | every frame | [session.py:107](../host/session.py#L107)<br>[session.py:341](../host/session.py#L341)<br>[imu_daq.ino:46](../firmware/imu_daq/imu_daq.ino#L46) | code+data |
+| `<IMU>_w`<br>`<IMU>_x`<br>`<IMU>_y`<br>`<IMU>_z` | float (5 decimals) | unit quaternion | Orientation quaternion of the BNO08x, w first: game rotation vector (accelerometer + gyroscope, relative heading) unless session.json orientation_mode is 'rv' (rotation vector, with magnetometer). The direction of the rotation (sensor to world) was checked on wireless data only, not again on wired recordings. | new value when &lt;IMU&gt;_fresh = 1 | [session.py:107](../host/session.py#L107)<br>[server.py:553](../host/server.py#L553)<br>[imu_daq.ino:34](../firmware/imu_daq/imu_daq.ino#L34) | code+data |
+| `<IMU>_age_us` | int | us | Only with the SID Lab brace firmware (teensy_spine_imu) or a recording made through the DAQ data line: how old that IMU's quaternion was at the frame edge. These recordings have no accelerometer / gyroscope / magnetometer columns. | every frame | [session.py:111](../host/session.py#L111)<br>[teensy_spine_imu.ino:25](../firmware/teensy_spine_imu/teensy_spine_imu.ino#L25) | code+data |
+| `<IMU>_acc_new`<br>`<IMU>_gyr_new`<br>`<IMU>_mag_new` | int 0 / 1 | flag | Only when the firmware reports sensors (session.json firmware.sensors contains 'acc'): 1 = that sensor delivered a new sample since the previous frame. The value columns repeat the last sample otherwise. | every frame | [session.py:81](../host/session.py#L81)<br>[imu_daq.ino:49](../firmware/imu_daq/imu_daq.ino#L49)<br>[server.py:555](../host/server.py#L555) | code+data |
+| `<IMU>_ax`<br>`<IMU>_ay`<br>`<IMU>_az` | float (4 decimals) | m/s^2 | Calibrated accelerometer of the BNO08x in sensor axes, gravity included. | new value when &lt;IMU&gt;_acc_new = 1 (firmware.sensor_ms) | [session.py:81](../host/session.py#L81)<br>[imu_daq.ino:39](../firmware/imu_daq/imu_daq.ino#L39)<br>[imu_daq.ino:392](../firmware/imu_daq/imu_daq.ino#L392) | code+data |
+| `<IMU>_gx`<br>`<IMU>_gy`<br>`<IMU>_gz` | float (4 decimals) | rad/s | Calibrated gyroscope of the BNO08x in sensor axes. | new value when &lt;IMU&gt;_gyr_new = 1 (firmware.sensor_ms) | [session.py:81](../host/session.py#L81)<br>[imu_daq.ino:40](../firmware/imu_daq/imu_daq.ino#L40)<br>[imu_daq.ino:392](../firmware/imu_daq/imu_daq.ino#L392) | code+data |
+| `<IMU>_mx`<br>`<IMU>_my`<br>`<IMU>_mz`<br>`<IMU>_mag_acc` | float (2 decimals); mag_acc int 0-3 | uT; mag_acc: status | Calibrated magnetometer of the BNO08x in sensor axes and its calibration status (0 to 3, 3 = best). | new value when &lt;IMU&gt;_mag_new = 1 (firmware.mag_ms) | [session.py:81](../host/session.py#L81)<br>[imu_daq.ino:41](../firmware/imu_daq/imu_daq.ino#L41)<br>[imu_daq.ino:49](../firmware/imu_daq/imu_daq.ino#L49) | code+data |
+
+#### `imu_synced.csv`
+
+| Field | Type | Unit | Meaning | Rate / time base | Written by | Basis |
+|---|---|---|---|---|---|---|
+| `(all imu.csv columns)` |  |  | imu.csv with the two time columns below inserted after t_us. This is the file to analyse. |  | [session.py:381](../host/session.py#L381) | code+data |
+| `pc_unix_s` | float (6 decimals) | s, Unix epoch | PC clock time of the frame: a + b * t_us, the line fitted through the ping round trips of this recording (clock_sync.csv; fit quality in summary.json clock_sync). Missing when the recording has no pings. | PC clock | [session.py:362](../host/session.py#L362)<br>[clocksync.py:6](../host/clocksync.py#L6) | code+data |
+| `daq_time_s` | float (6 decimals) | s | NI-DAQ time of the frame's SYNC edge, counted from the first DAQ sample: the same clock as emg.csv daq_time_s. Empty for a frame without a pulse; the column is missing when no DAQ was recorded or no pulse could be matched (summary.json daq_sync). | DAQ sample clock (daq_meta.json rate_hz) | [session.py:375](../host/session.py#L375)<br>[daq.py:325](../host/daq.py#L325)<br>[sidlab_link.py:245](../host/sidlab_link.py#L245) | code+data |
+
+#### `imu_live.csv`
+
+| Field | Type | Unit | Meaning | Rate / time base | Written by | Basis |
+|---|---|---|---|---|---|---|
+| `(all imu.csv columns)` |  |  | Only when the Teensy SD copy was used: the frames (and samples) as they arrived over USB, kept under this name after imu.csv / imu_samples.csv were written again from the SD file. |  | [session.py:232](../host/session.py#L232) | code+data |
+
+#### `imu_sd.csv`
+
+| Field | Type | Unit | Meaning | Rate / time base | Written by | Basis |
+|---|---|---|---|---|---|---|
+| `F` | text |  | The file copied from the Teensy SD card, as written by the firmware: every frame line starts with the letter F (sample lines start with S). |  | [server.py:714](../host/server.py#L714)<br>[teensy_spine_imu.ino:380](../firmware/teensy_spine_imu/teensy_spine_imu.ino#L380) | code+data |
+| `(all imu.csv columns)` |  |  | Same columns as imu.csv. t_us is the board's 32-bit counter as written on the card (not continued past a wrap). |  | [teensy_spine_imu.ino:380](../firmware/teensy_spine_imu/teensy_spine_imu.ino#L380)<br>[session.py:220](../host/session.py#L220) | code+data |
+
+#### `imu_samples.csv`
+
+| Field | Type | Unit | Meaning | Rate / time base | Written by | Basis |
+|---|---|---|---|---|---|---|
+| `t_us`<br>`pod`<br>`sensor` | int; text; text | us | One row per sensor sample (firmware that sends S lines): board time of the sample, IMU name, sensor (quat, acc, gyr, mag). | one row per sample | [session.py:186](../host/session.py#L186)<br>[session.py:176](../host/session.py#L176) | code+data |
+| `seq`<br>`status` | int 0-255; int | count; status | seq: the IMU's 8-bit sequence number of that report; a gap = samples the IMU made that did not arrive (summary.json samples.lost). status: the status value the firmware sent with the sample. |  | [session.py:186](../host/session.py#L186)<br>[session.py:193](../host/session.py#L193) | code+data |
+| `v0`<br>`v1`<br>`v2`<br>`v3` | float (5 decimals) | as the sensor | The sample: quaternion w, x, y, z, or x, y, z of the accelerometer / gyroscope / magnetometer (v3 empty). |  | [session.py:186](../host/session.py#L186)<br>[session.py:187](../host/session.py#L187) | code+data |
+
+#### `imu_daq.csv`
+
+| Field | Type | Unit | Meaning | Rate / time base | Written by | Basis |
+|---|---|---|---|---|---|---|
+| `frame`<br>`t_us` | int | count; us | One row per IMU packet read on the DAQ digital line P0.0 (SID Lab brace firmware): frame number and 32-bit board time inside the packet. | one row per packet | [sidlab_link.py:176](../host/sidlab_link.py#L176)<br>[server.py:834](../host/server.py#L834) | code+data |
+| `daq_t_s`<br>`frame_t_s`<br>`late_ms` | float | s; s; ms | daq_t_s: DAQ time of the packet's first start bit. frame_t_s: the frame time on the DAQ clock, from a line fitted between t_us and the packet times (earliest 20 %). late_ms: how much later than that the packet went out. | DAQ clock | [sidlab_link.py:176](../host/sidlab_link.py#L176)<br>[sidlab_link.py:155](../host/sidlab_link.py#L155) | code+data |
+| `<IMU>_ok`<br>`<IMU>_fresh`<br>`<IMU>_w`<br>`<IMU>_x`<br>`<IMU>_y`<br>`<IMU>_z`<br>`<IMU>_age_us` | as imu.csv |  | As in imu.csv, decoded from the packet. |  | [sidlab_link.py:176](../host/sidlab_link.py#L176)<br>[sidlab_link.py:179](../host/sidlab_link.py#L179) | code+data |
+
+#### `daq_raw.f32`
+
+| Field | Type | Unit | Meaning | Rate / time base | Written by | Basis |
+|---|---|---|---|---|---|---|
+| `(whole file)` | binary, float32 | V | NI-DAQ samples without a header: n_samples x n_channels, one sample of every channel after the other, channels in the order of daq_meta.json 'channels' (SYNC first, then the EMG inputs). Read: numpy.fromfile(path, 'float32').reshape(-1, n_channels). | daq_meta.json rate_hz | [daq.py:149](../host/daq.py#L149)<br>[daq.py:243](../host/daq.py#L243) | code+data |
+
+#### `daq_meta.json`
+
+| Field | Type | Unit | Meaning | Rate / time base | Written by | Basis |
+|---|---|---|---|---|---|---|
+| `device`<br>`channels`<br>`rate_hz`<br>`range_v`<br>`terminal`<br>`n_samples`<br>`dtype`<br>`layout`<br>`file`<br>`error` | text / list / number | Hz; V | How daq_raw.f32 was recorded: NI device, channel list in file order, sample rate, input range (+-V), terminal configuration (RSE or DIFF), samples written, storage format, file name, error text. |  | [daq.py:241](../host/daq.py#L241) | code+data |
+| `pc_start_s` | float | s | PC time at which the DAQ task was started (same PC clock as the events). | PC clock | [daq.py:243](../host/daq.py#L243) | code+data |
+| `channel_labels` | list of objects |  | Per channel: chan, name, muscle, side, group, from the channel map in channels.py at the time of the recording (the map changed between sessions, so read it from this file, not from the current code). |  | [daq.py:245](../host/daq.py#L245)<br>[channels.py:16](../host/channels.py#L16) | code+data |
+| `data_line` | object |  | Only when the IMU data line was recorded: line, rate_hz of the digital sampling, baud, packets, bad_checksums, error, file (imu_daq.csv). |  | [daq.py:247](../host/daq.py#L247) | code+data |
+
+#### `daq_pulses.csv`
+
+| Field | Type | Unit | Meaning | Rate / time base | Written by | Basis |
+|---|---|---|---|---|---|---|
+| `pulse`<br>`rise_s`<br>`width_ms` | int; float; float | count; s; ms | Every SYNC pulse the DAQ saw: running number, time of the rising edge from the first DAQ sample, width. imu_daq firmware: 3 ms = frame 0, 1 ms = every other frame. SID Lab firmware: the width codes the frame number. | one row per pulse | [session.py:388](../host/session.py#L388)<br>[imu_daq.ino:22](../firmware/imu_daq/imu_daq.ino#L22)<br>[imu_daq.md:200](../docs/imu_daq.md#L200) | code+data |
+
+#### `emg.csv`
+
+| Field | Type | Unit | Meaning | Rate / time base | Written by | Basis |
+|---|---|---|---|---|---|---|
+| `sample`<br>`daq_time_s` | int; float (6 decimals) | count; s | DAQ sample number and its time, sample / rate_hz: the same clock as imu_synced.csv daq_time_s. | daq_meta.json rate_hz | [emg_export.py:56](../host/emg_export.py#L56) | code+data |
+| `imu_frame` | int | count | The IMU frame whose SYNC pulse came last at or before this sample; -1 before frame 0. Join with imu_synced.csv frame. The column is missing when the frames have no DAQ time. |  | [emg_export.py:61](../host/emg_export.py#L61) | code+data |
+| `SYNC_V`<br>`<SENSOR>_V` | float (6 decimals) | V | Every DAQ channel in volts at the DAQ input, no filtering: the SYNC line and the EMG inputs (MyoWare 2 sensors), named after daq_meta.json channel_labels name (EMG1.. or EMG01..). Muscle and side of each channel: channel_labels. Which MyoWare 2 output (raw, rectified or envelope) was wired is not written in any file of the recording. | daq_meta.json rate_hz | [emg_export.py:48](../host/emg_export.py#L48)<br>[emg_export.py:63](../host/emg_export.py#L63)<br>[README.md:14](../README.md#L14) | code+data |
+
+#### `clock_sync.csv`
+
+| Field | Type | Unit | Meaning | Rate / time base | Written by | Basis |
+|---|---|---|---|---|---|---|
+| `token`<br>`pc_send_unix_s`<br>`pc_recv_unix_s`<br>`rtt_ms`<br>`board_t_us` | int; float; float; float; int | -; s; s; ms; us | One row per ping: its number, PC time sent and answered, round-trip time, and the board clock in the answer. The board time is taken as the middle of the round trip; the fastest third of the pings gives the fit used for pc_unix_s. | PC clock and board clock | [session.py:123](../host/session.py#L123)<br>[clocksync.py:5](../host/clocksync.py#L5) | code+data |
+
+#### `events.csv`
+
+| Field | Type | Unit | Meaning | Rate / time base | Written by | Basis |
+|---|---|---|---|---|---|---|
+| `pc_unix_s`<br>`pc_time` | float (6 decimals); text | s, Unix epoch; local time | PC time of the event, as a number and as local date and time with milliseconds. | PC clock | [session.py:120](../host/session.py#L120)<br>[session.py:201](../host/session.py#L201) | code+data |
+| `board_t_us`<br>`frame`<br>`type`<br>`detail` | int or empty; int or empty; text; text | us; count | Board time and frame of the event where the board reported them, the event type (rows below) and its text. |  | [session.py:120](../host/session.py#L120) | code+data |
+| `type = start`<br>`stop` |  |  | The board's answer to start / stop (frame 0 at start; the frame count at stop), or the first frame seen and the stop of the frame clock with the SID Lab firmware. |  | [server.py:281](../host/server.py#L281)<br>[server.py:286](../host/server.py#L286) | code+data |
+| `type = marker`<br>`spine_cal` |  |  | marker: the operator's marker with its text. spine_cal: the Spine view calibration was changed during the recording (detail = the sensor map). |  | [server.py:526](../host/server.py#L526)<br>[server.py:1009](../host/server.py#L1009) | code+data |
+| `type = board_<KIND>`<br>`board_error` |  |  | An event line of the board about one IMU (for example board_stall, board_restarted, board_found) or an error line of the board. |  | [server.py:299](../host/server.py#L299)<br>[server.py:303](../host/server.py#L303) | code+data |
+| `type = daq_error`<br>`daq_missing`<br>`abort` |  |  | DAQ problems during the recording and a recording that was aborted (detail = the reason). |  | [server.py:599](../host/server.py#L599)<br>[server.py:613](../host/server.py#L613)<br>[server.py:764](../host/server.py#L764) | code+data |
+| `type = gopro_start`<br>`gopro_stop` |  |  | The GoPro cameras that started / stopped (detail = their names). Request times are in video/video.json. |  | [server.py:581](../host/server.py#L581)<br>[server.py:760](../host/server.py#L760) | code+data |
+
+#### `session.json`
+
+| Field | Type | Unit | Meaning | Rate / time base | Written by | Basis |
+|---|---|---|---|---|---|---|
+| `subject`<br>`date`<br>`task`<br>`task_name`<br>`trial`<br>`notes`<br>`height_cm`<br>`subject_id`<br>`label` | text / int / number | height_cm: cm | What the operator entered: subject, date id (yymmdd), task key and name (host/static/tasks.json), trial number, notes, body height; subject_id (subNN) and label (folder name without the subject) are added by the recorder. |  | [app.js:1827](../host/static/app.js#L1827)<br>[session.py:95](../host/session.py#L95) | code+data |
+| `app_version`<br>`port`<br>`board_link`<br>`pc_start_unix_s` | text; text; text; float | pc_start_unix_s: s, Unix epoch | Host program version, serial port, how the board was read (usb, or daq = through the DAQ data line only), PC time when Start was pressed. |  | [server.py:550](../host/server.py#L550)<br>[server.py:551](../host/server.py#L551) | code+data |
+| `firmware` | object |  | The board's own description at connection (@HELLO line): fw (imu_daq, teensy_spine_imu, ...), ver, board, frame_us (frame period), report_ms, sensor_ms, mag_ms, quat, sensors, pods (IMU names in column order), sync pulse widths and more, depending on the firmware. |  | [server.py:550](../host/server.py#L550)<br>[imu_daq.ino:50](../firmware/imu_daq/imu_daq.ino#L50) | code+data |
+| `orientation_mode`<br>`orientation_mode_name` | text |  | Which quaternion the IMUs sent: game (game rotation vector) or rv (rotation vector with magnetometer), and the same in words. |  | [server.py:553](../host/server.py#L553)<br>[server.py:45](../host/server.py#L45) | code+data |
+| `daq_config` | object |  | DAQ settings at Start: enabled, device, sync_chan, extra_chans (EMG inputs), rate, range, terminal, require, data_line. |  | [server.py:552](../host/server.py#L552) | code+data |
+| `calibration_session`<br>`calibration_when`<br>`kind`<br>`calibration_seconds` | text / number | s | calibration_session / _when: the static calibration this trial relies on (copied as calibration.json). kind = static_calibration and calibration_seconds: only in a static calibration recording. |  | [server.py:569](../host/server.py#L569)<br>[server.py:657](../host/server.py#L657) | code+data |
+| `gopro`<br>`emgcal` | object |  | gopro: per camera serial, model, ok, settings (when cameras were used). emgcal: kind, target, seconds of an EMG normalization recording (task emg_...), sent by the EMG page. |  | [server.py:582](../host/server.py#L582)<br>[emg.js:544](../host/static/emg.js#L544) | code+data |
+
+#### `summary.json`
+
+| Field | Type | Unit | Meaning | Rate / time base | Written by | Basis |
+|---|---|---|---|---|---|---|
+| `session`<br>`started`<br>`frames_received`<br>`first_frame`<br>`last_frame`<br>`missing_frames`<br>`markers`<br>`frame_us`<br>`frames_sent_by_board`<br>`board_stop` | text / int / object | frame_us: us | Quality report written at Stop: folder name, local start time, frames written, first and last frame number, missing frames (jumps in the frame number), markers, frame period, the frame count the board reported, and the board's whole stop message. |  | [session.py:286](../host/session.py#L286)<br>[session.py:292](../host/session.py#L292) | code+data |
+| `duration_s`<br>`rate_hz`<br>`frame_interval_ms` | float; float; object | s; Hz; ms | From t_us of imu.csv: last minus first, (frames - 1) / duration, and mean / sd / min / max of the frame interval with the number of intervals over twice the period. | board clock | [session.py:326](../host/session.py#L326)<br>[session.py:330](../host/session.py#L330) | code+data |
+| `pods`<br>`sensor_rates` | object per IMU | %; frames; Hz | pods: found, fresh_pct (share of frames with a new quaternion), longest_gap_frames. sensor_rates (firmware with sensors): quat_hz, acc_hz, gyr_hz, mag_hz = new samples per second, their *_new_pct, mag_accuracy_last. |  | [session.py:341](../host/session.py#L341)<br>[session.py:356](../host/session.py#L356) | code+data |
+| `clock_sync` | object | ms; ppm | The board-to-PC clock fit of this recording: n pings, rtt_ms_median, rtt_ms_min, drift_ppm, resid_ms, uncertainty_ms (half the median round trip of the pings used); or error when there were no pings. |  | [session.py:363](../host/session.py#L363)<br>[clocksync.py:57](../host/clocksync.py#L57) | code+data |
+| `daq_sync` | object | ms | How the SYNC pulses were matched to the frames: pulses_total, frames, frames_without_pulse, extra_pulses, interval_ms, ok (true = every frame has its pulse), reason when not, method (frame-coded SYNC or data-line packets), board_vs_daq (drift_ppm and residual of board time against DAQ time). |  | [session.py:369](../host/session.py#L369)<br>[daq.py:327](../host/daq.py#L327)<br>[sidlab_link.py:248](../host/sidlab_link.py#L248)<br>[daq.py:367](../host/daq.py#L367) | code+data |
+| `daq`<br>`emg_csv`<br>`emg_csv_error` | object; text |  | daq: copy of daq_meta.json. emg_csv: name of the EMG table written (emg.csv), or the error that prevented it. |  | [session.py:383](../host/session.py#L383)<br>[session.py:395](../host/session.py#L395) | code+data |
+| `i2c_buses`<br>`samples`<br>`samples_dropped_by_board` | object; object; int | ms; Hz | Teensy firmware: per I2C bus avg_ms, max_ms and over8 (frames over 8 ms) while recording. samples (firmware with S lines): per IMU and sensor n, lost, received_pct, hz. samples_dropped_by_board: the board's own count. |  | [session.py:303](../host/session.py#L303)<br>[session.py:312](../host/session.py#L312)<br>[session.py:314](../host/session.py#L314) | code+data |
+| `dir`<br>`sd_card`<br>`daq_data_line`<br>`aborted` | text; object; object; text |  | dir: folder path on the recording PC. sd_card: the Teensy SD copy (file, lines, frames, used). daq_data_line: packets, bad_checksums, missing_frames, late_packets of imu_daq.csv. aborted: the reason, when the recording did not end with Stop. |  | [server.py:785](../host/server.py#L785)<br>[server.py:787](../host/server.py#L787)<br>[server.py:789](../host/server.py#L789)<br>[server.py:792](../host/server.py#L792) | code |
+
+#### `spine_cal.json`
+
+| Field | Type | Unit | Meaning | Rate / time base | Written by | Basis |
+|---|---|---|---|---|---|---|
+| `q0`<br>`B`<br>`map`<br>`when`<br>`height_cm` | object / list / text / number | height_cm: cm | The Spine view calibration at the time of the recording: q0 = each IMU's quaternion in the neutral posture, B = body axes from the forward bend (X left, Z up, Y posterior), map = which IMU is which spine level, when, body height. |  | [server.py:1075](../host/server.py#L1075)<br>[app.js:1463](../host/static/app.js#L1463) | code+data |
+
+#### `calibration.json`
+
+| Field | Type | Unit | Meaning | Rate / time base | Written by | Basis |
+|---|---|---|---|---|---|---|
+| `kind`<br>`session`<br>`subject`<br>`when`<br>`seconds`<br>`frames`<br>`limits`<br>`imus`<br>`emg`<br>`problems`<br>`ok` | text / number / object |  | Result of the static calibration (standing still): per IMU the mean quaternion, movement during the hold, tilt, gyroscope bias and noise, accelerometer noise, magnetic field; per EMG channel rest RMS (rms_mv), baseline drift and offset in mV, and whether the input copies SYNC (floating). limits: 3 deg movement, 3 deg/s gyroscope noise (lab thresholds). Copied into every later trial. |  | [calibration.py:44](../host/calibration.py#L44)<br>[calibration.py:21](../host/calibration.py#L21)<br>[server.py:568](../host/server.py#L568) | code+data |
+
+#### `setup_check.json`
+
+| Field | Type | Unit | Meaning | Rate / time base | Written by | Basis |
+|---|---|---|---|---|---|---|
+| `imu`<br>`emg`<br>`imu_segments`<br>`saved`<br>`date`<br>`subject` | object / text |  | The operator's attachment and data-quality checklists for the IMUs and the EMG, the IMU-to-segment assignment, and when it was saved. Copied into every later trial. |  | [workflow.js:429](../host/static/workflow.js#L429)<br>[expinfo.py:52](../host/expinfo.py#L52) | code+data |
+
+#### `session_info.json, participant.json, jig_alignment.json`
+
+| Field | Type | Unit | Meaning | Rate / time base | Written by | Basis |
+|---|---|---|---|---|---|---|
+| `(whole file)` | JSON |  | Experiment information saved per date and subject and copied into every later trial: who ran the session, the participant's details (personal data: never copy into documents or git), the IMU quaternions in the jig. None of the wired recordings on the lab PC (2026-12-08) holds these files. |  | [expinfo.py:18](../host/expinfo.py#L18)<br>[server.py:565](../host/server.py#L565) | code |
+
+#### `emg_norm.json`
+
+| Field | Type | Unit | Meaning | Rate / time base | Written by | Basis |
+|---|---|---|---|---|---|---|
+| `(whole file)` | JSON |  | EMG normalization of the subject (rest, MVC / RVC values from the EMG page), copied into every later trial; processing.band_hz names the band-pass used. None of the wired recordings on the lab PC (2026-12-08) holds this file. |  | [emgnorm.py:167](../host/emgnorm.py#L167)<br>[server.py:562](../host/server.py#L562) | code |
+
+#### `video/video.json`
+
+| Field | Type | Unit | Meaning | Rate / time base | Written by | Basis |
+|---|---|---|---|---|---|---|
+| `note`<br>`start`<br>`stop`<br>`files` | text; object; object; object | s, Unix epoch | GoPro recording: per camera the PC times of the start and stop requests and the downloaded files. The times are PC clock; the frame-accurate offset needs the sync LED. | PC clock | [gopro.py:600](../host/gopro.py#L600)<br>[gopro.py:609](../host/gopro.py#L609) | code+data |
+
+#### `video/<trial>_<CAM>.mp4`
+
+| Field | Type | Unit | Meaning | Rate / time base | Written by | Basis |
+|---|---|---|---|---|---|---|
+| `(whole file)` | MP4 |  | The video of one camera, downloaded after Stop. |  | [gopro.py:600](../host/gopro.py#L600) | code+data |
+
+#### `data/calibration_last.json, data/spine_cal_last.json, data/expinfo_last.json`
+
+| Field | Type | Unit | Meaning | Rate / time base | Written by | Basis |
+|---|---|---|---|---|---|---|
+| `(whole file)` | JSON |  | State of the GUI in the data root, not part of a recording: the last static calibration, Spine view calibration and session information. |  | [server.py:681](../host/server.py#L681)<br>[server.py:1005](../host/server.py#L1005)<br>[expinfo.py:19](../host/expinfo.py#L19) | code+data |
 
 <!-- END GENERATED TABLES -->
 

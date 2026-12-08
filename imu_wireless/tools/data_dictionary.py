@@ -11,7 +11,13 @@ separated by " | "). This script finds those lines, so the dictionary can cite f
   python tools/data_dictionary.py --data <folder>   compare with recordings (the data folder, or one trial): every
                                                     csv column, every top-level JSON key and every events.csv kind
                                                     found must be in the dictionary; lists the dictionary rows
-                                                    that no file there shows
+                                                    that no file there shows. Add  --system wired  for a folder
+                                                    of the wired system (the top-level data/).
+  python tools/data_dictionary.py --xlsx            write docs/data_dictionary.xlsx from the csv (needs openpyxl)
+  python tools/data_dictionary.py --index <folder> --out <file.csv>   [--system wired]
+                                                    one row per recording found in the data folder (what it holds,
+                                                    length, lost frames, EMG). The result names subjects' ids:
+                                                    keep it out of git.
 
 Field names use placeholders: <IMU> <UP> <LO> <JOINT> <TEST> <CAM> <KIND> <PAIR> (letters and digits) and <SENSOR>
 (any text). Standard library only.
@@ -27,9 +33,12 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CSV_PATH = os.path.join(ROOT, "docs", "data_dictionary.csv")
 MD_PATH = os.path.join(ROOT, "docs", "data_dictionary.md")
-COLS = ["file", "field", "type", "unit", "description", "rate_or_time_base", "source", "source_lines", "basis"]
+COLS = ["system", "file", "field", "type", "unit", "description", "rate_or_time_base", "source", "source_lines", "basis"]
 BEGIN, END = "<!-- BEGIN GENERATED TABLES (tools/data_dictionary.py --update) -->", "<!-- END GENERATED TABLES -->"
+XLSX_PATH = os.path.join(ROOT, "docs", "data_dictionary.xlsx")
 ALL_OF = {"(all imu.csv columns)": "imu.csv", "(all source columns)": "imu.csv"}
+SYSTEMS = [("wireless", "IMU Wireless", "imu_wireless/data/"), ("wired", "IMU DAQ, wired", "data/")]
+KIND = re.compile(r"(kind|type) = ")       # events.csv rows that describe values of the kind / type column
 
 
 def read_rows():
@@ -77,11 +86,11 @@ def resolve(rows):
     for r in rows:
         r["_src"] = []
         if not sources(r):
-            bad.append(f"{r['file']} / {r['field']}: no source")
+            bad.append(f"{r['system']} {r['file']} / {r['field']}: no source")
         for path, text in sources(r):
             n = find_line(path, text)
             if n is None:
-                bad.append(f"{r['file']} / {r['field']}: not found in {path}: {text!r}")
+                bad.append(f"{r['system']} {r['file']} / {r['field']}: not found in {path}: {text!r}")
             else:
                 r["_src"].append((path, n))
         r["_lines"] = "; ".join(f"{p}:{n}" for p, n in r["_src"])
@@ -94,6 +103,14 @@ def _cell(s):
 
 
 def tables(rows):
+    out = []
+    for k, (sysn, title, root) in enumerate(SYSTEMS, 1):
+        out += ["", f"### 6.{k} {title} (`{root}`)"]
+        out += _tables([r for r in rows if r["system"] == sysn])
+    return "\n".join(out) + "\n"
+
+
+def _tables(rows):
     out, files = [], []
     for r in rows:
         if r["file"] not in files:
@@ -107,7 +124,7 @@ def tables(rows):
             field = "<br>".join(f"`{x.strip()}`" for x in r["field"].split(", "))
             out.append(f"| {field} | {_cell(r['type'])} | {_cell(r['unit'])} | {_cell(r['description'])} | "
                        f"{_cell(r['rate_or_time_base'])} | {src} | {r['basis']} |")
-    return "\n".join(out) + "\n"
+    return out
 
 
 def md_with(rows):
@@ -136,7 +153,7 @@ def fields_of(rows, fn):
             continue
         if r["field"] in ALL_OF:
             out += fields_of(rows, ALL_OF[r["field"]])
-        elif not r["field"].startswith("kind = "):
+        elif not KIND.match(r["field"]):
             out += [(pattern(x), r) for x in r["field"].split(", ")]
     return out
 
@@ -156,9 +173,20 @@ def keys_of(rows, fn):
     return out
 
 
-def dict_file(path, emg_names):
+WIRED_FILES = {"imu_samples_live.csv": "imu_samples.csv", "video.json": "video/video.json"}
+WIRED_FILES.update({n: "session_info.json, participant.json, jig_alignment.json"
+                    for n in ("session_info.json", "participant.json", "jig_alignment.json")})
+WIRED_FILES.update({n: "data/calibration_last.json, data/spine_cal_last.json, data/expinfo_last.json"
+                    for n in ("calibration_last.json", "spine_cal_last.json", "expinfo_last.json")})
+
+
+def dict_file(path, emg_names, system="wireless"):
     """Dictionary file name for a file found on disk, or None when the dictionary does not cover it."""
     base, parent = os.path.basename(path), os.path.basename(os.path.dirname(path))
+    if system == "wired":
+        if base.lower().endswith(".mp4"):
+            return "video/<trial>_<CAM>.mp4"
+        return WIRED_FILES.get(base, base)
     if base in emg_names:
         return emg_names[base]
     if re.fullmatch(r"sd_TRIAL\d+\.CSV", base):
@@ -180,11 +208,17 @@ def dict_file(path, emg_names):
     return base
 
 
-def check_data(rows, folder):
+def kinds_of(rows):
+    """[(regex, row)] of the events.csv kind / type values the dictionary names."""
+    return [(pattern(v), r) for r in rows if r["file"] == "events.csv" and KIND.match(r["field"])
+            for v in KIND.sub("", r["field"], 1).split(",")]
+
+
+def check_data(rows, folder, system="wireless"):
+    rows = [r for r in rows if r["system"] == system]
     known = {r["file"] for r in rows}
     seen, unknown, files, skipped = set(), {}, {}, {}
-    kinds = {v.strip(): r for r in rows if r["file"] == "events.csv" and r["field"].startswith("kind = ")
-             for v in r["field"][7:].split(",")}
+    kinds, kcol = kinds_of(rows), "type" if system == "wired" else "kind"
     for d, _sub, names in os.walk(folder):
         emg = {}
         if "emg.json" in names:
@@ -196,7 +230,7 @@ def check_data(rows, folder):
                 pass
         for nm in names:
             p = os.path.join(d, nm)
-            fn = dict_file(p, emg)
+            fn = dict_file(p, emg, system)
             low = nm.lower()
             if fn not in known and low.endswith(".txt"):       # the operator's own notes
                 continue
@@ -212,7 +246,7 @@ def check_data(rows, folder):
                 with open(p, newline="", encoding="utf-8", errors="replace") as f:
                     rd = csv.reader(f)
                     head = next(rd, [])
-                    ki = head.index("kind") if fn == "events.csv" and "kind" in head else None
+                    ki = head.index(kcol) if fn == "events.csv" and kcol in head else None
                     vals = {r[ki] for r in rd if len(r) > ki} if ki is not None else set()   # only events.csv is read to its end
                 pats = fields_of(rows, fn)
                 for h in head:
@@ -224,10 +258,11 @@ def check_data(rows, folder):
                         if fn != hit["file"]:                                     # counted for "(all imu.csv columns)" too
                             seen.update((r["file"], r["field"]) for r in rows if r["file"] == fn and r["field"] in ALL_OF)
                 for v in vals:
-                    if v in kinds:
-                        seen.add((kinds[v]["file"], kinds[v]["field"]))
+                    hit = next((r for rx, r in kinds if rx.match(v)), None)
+                    if hit is not None:
+                        seen.add((hit["file"], hit["field"]))
                     else:
-                        unknown.setdefault(f"events.csv: kind {v}", p)
+                        unknown.setdefault(f"events.csv: {kcol} {v}", p)
             else:
                 try:
                     with open(p, encoding="utf-8") as f:
@@ -248,11 +283,118 @@ def check_data(rows, folder):
     return {"files": files, "unknown": unknown, "not_seen": not_seen, "skipped": skipped}
 
 
+# ---------------- docs/data_dictionary.xlsx ----------------
+def write_xlsx(rows, path=XLSX_PATH):
+    """The csv as a workbook: one sheet per system (frozen header, filter, wrapped text) and a sheet of the files."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    head = ["File", "Field", "Type", "Unit", "Meaning", "Rate / time base", "Written by (file:line)", "Basis"]
+    widths = [24, 34, 18, 16, 90, 34, 44, 11]
+    wb = Workbook()
+    wb.remove(wb.active)
+
+    def sheet(title, header, body, wd):
+        ws = wb.create_sheet(title)
+        ws.append(header)
+        for c in ws[1]:
+            c.font, c.fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", start_color="333333")
+        for line in body:
+            ws.append(line)
+        for row in ws.iter_rows(min_row=1):
+            for c in row:
+                c.alignment = Alignment(wrap_text=True, vertical="top")
+        for k, w in enumerate(wd):
+            ws.column_dimensions[chr(65 + k)].width = w
+        ws.freeze_panes = "C2"
+        ws.auto_filter.ref = ws.dimensions
+
+    for sysn, title, _root in SYSTEMS:
+        sheet(title.replace(",", ""), head,
+              [[r["file"], r["field"].replace(", ", "\n"), r["type"], r["unit"], r["description"], r["rate_or_time_base"],
+                r["_lines"].replace("; ", "\n"), r["basis"]] for r in rows if r["system"] == sysn], widths)
+    files = []
+    for r in rows:
+        key = (r["system"], r["file"])
+        if key not in [f[:2] for f in files]:
+            files.append((r["system"], r["file"], sum(1 for x in rows if (x["system"], x["file"]) == key)))
+    sheet("Files", ["System", "File", "Dictionary rows"], [list(f) for f in files], [12, 60, 16])
+    sheet("Read me", ["Data dictionary of the recordings"], [
+        ["Generated from docs/data_dictionary.csv by imu_wireless/tools/data_dictionary.py --xlsx. Edit the csv, not this file."],
+        ["Explanations (folder layout, clocks, checks on real data, what is not established): docs/data_dictionary.md."],
+        ["Basis: code = read from the code that writes the value; code+data = also seen in real recordings; data = measured."],
+        ["Field names: <IMU> = an IMU name (T1 ... S2), <SENSOR> = an EMG sensor name; several fields of one row are on separate lines."]], [150])
+    wb.save(path)
+
+
+# ---------------- one row per recording ----------------
+def _json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+INDEX_COLS = ["system", "folder", "date", "subject", "task", "trial", "firmware", "frame_us", "duration_s", "frames",
+              "missing_frames", "missing_pct", "imus", "imu_filled", "sync_ok", "emg_rate_hz", "emg_samples",
+              "emg_channels", "videos", "files"]
+
+
+def index_rows(folder, system="wireless"):
+    """One dict per recording folder (a folder with session.json, or an MVC / RVC repetition with mvc.json)."""
+    out = []
+    for d, sub, names in os.walk(folder):
+        sub.sort()
+        if "session.json" not in names and "mvc.json" not in names:
+            continue
+        se, su = _json(os.path.join(d, "session.json")), _json(os.path.join(d, "summary.json"))
+        mv, em = _json(os.path.join(d, "mvc.json")), _json(os.path.join(d, "emg.json"))
+        vdir = os.path.join(d, "video")
+        vids = [n for n in (os.listdir(vdir) if os.path.isdir(vdir) else []) if n.lower().endswith(".mp4")]
+        row = {"system": system, "folder": os.path.relpath(d, folder).replace(os.sep, "/"),
+               "date": se.get("date") or mv.get("date"), "subject": se.get("subject_id") or se.get("subject") or mv.get("subject"),
+               "task": se.get("task") or mv.get("test"), "trial": se.get("trial") or mv.get("rep"),
+               "duration_s": su.get("duration_s"), "videos": len(vids), "files": ";".join(sorted(names))}
+        if system == "wired":
+            fw, dq, sy = se.get("firmware") or {}, _json(os.path.join(d, "daq_meta.json")), su.get("daq_sync") or {}
+            n, miss = su.get("frames_received"), su.get("missing_frames")
+            row.update(firmware=" ".join(str(fw.get(k)) for k in ("fw", "ver") if fw.get(k)), frame_us=su.get("frame_us"),
+                       frames=n, missing_frames=miss,
+                       missing_pct=round(100.0 * miss / (n + miss), 3) if n and miss is not None else None,
+                       imus=";".join(sorted(su.get("pods") or {})), sync_ok=sy.get("ok"),
+                       emg_rate_hz=dq.get("rate_hz"), emg_samples=dq.get("n_samples"),
+                       emg_channels=";".join(f"{c.get('name')}={c.get('side')} {c.get('muscle')}".strip()
+                                             for c in dq.get("channel_labels") or [] if c.get("name") != "SYNC"))
+        else:
+            bd = se.get("board") or {}
+            row.update(firmware=bd.get("fw") or bd.get("ver"), frame_us=se.get("frame_us"), frames=su.get("frames"),
+                       missing_frames=su.get("missing"), missing_pct=su.get("missing_pct"),
+                       imus=";".join(se.get("imus") or su.get("imus") or []), imu_filled="imu_filled.csv" in names,
+                       emg_rate_hz=(em.get("rates") or {}).get("emg"), emg_samples=(em.get("samples") or {}).get("emg"),
+                       emg_channels=";".join(str(x) for x in em.get("names") or []))
+        out.append(row)
+    return out
+
+
+def write_index(folder, system, path):
+    rows = index_rows(folder, system)
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, INDEX_COLS, lineterminator="\n")
+        w.writeheader()
+        w.writerows(rows)
+    return len(rows)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--update", action="store_true")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--data")
+    ap.add_argument("--system", choices=[s[0] for s in SYSTEMS], default="wireless")
+    ap.add_argument("--xlsx", action="store_true")
+    ap.add_argument("--index")
+    ap.add_argument("--out")
     a = ap.parse_args(argv)
     rows = read_rows()
     bad = resolve(rows)
@@ -266,19 +408,26 @@ def main(argv=None):
         with open(MD_PATH, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
         print(f"updated {len(rows)} rows, {os.path.relpath(CSV_PATH, ROOT)} and {os.path.relpath(MD_PATH, ROOT)}")
+    if a.xlsx:
+        write_xlsx(rows)
+        print("wrote", os.path.relpath(XLSX_PATH, ROOT))
+    if a.index:
+        if not a.out:
+            ap.error("--index needs --out <file.csv>")
+        print(f"{write_index(a.index, a.system, a.out)} recordings -> {a.out}")
     stale = [r for r in rows if r["source_lines"] != r["_lines"]]
     if a.check:
         with open(MD_PATH, encoding="utf-8") as f:
             md_ok = f.read() == md_with(rows)
         for r in stale:
-            print(f"LINE MOVED: {r['file']} / {r['field']}: {r['source_lines']} -> {r['_lines']}")
+            print(f"LINE MOVED: {r['system']} {r['file']} / {r['field']}: {r['source_lines']} -> {r['_lines']}")
         if not md_ok:
             print("docs/data_dictionary.md tables are not up to date")
         if stale or not md_ok:
             print("run: python tools/data_dictionary.py --update")
         print(f"{len(rows)} rows, {sum(len(r['_src']) for r in rows)} citations, {len(bad)} not found, {len(stale)} moved")
     if a.data:
-        res = check_data(rows, a.data)
+        res = check_data(rows, a.data, a.system)
         print("files compared:", ", ".join(f"{k} x{v}" for k, v in sorted(res["files"].items())))
         if res["skipped"]:
             print("files the dictionary does not cover:", ", ".join(f"{k} x{v}" for k, v in sorted(res["skipped"].items())))

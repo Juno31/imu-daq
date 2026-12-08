@@ -5,7 +5,10 @@ D2  the "source_lines" column and the tables of docs/data_dictionary.md are up t
     (python tools/data_dictionary.py --update)
 D3  a recording written by recorder.Recording (IMU, accelerometer + gyroscope, jig columns, magnetometer comparison,
     events) has no column the dictionary does not name, and every imu.csv / mag.csv row of the dictionary is there
-D4  every events.csv kind the server writes with a fixed name is in the dictionary
+D4  every events.csv kind the server writes with a fixed name is in the dictionary (both systems)
+D5  a recording written by the wired system's session.Session (frames with sensors, samples, events, pings,
+    imu_synced.csv, summary.json) has no column or key the dictionary does not name. Skipped without pandas.
+D6  the recording index (--index) has one row per recording, with the values of summary.json
 """
 import os
 import re
@@ -26,6 +29,7 @@ class DataDictionary(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.rows = dd.read_rows()
+        cls.wl = [r for r in cls.rows if r["system"] == "wireless"]
         cls.bad = dd.resolve(cls.rows)
 
     def test_d1_cited_code_exists(self):
@@ -70,9 +74,56 @@ class DataDictionary(unittest.TestCase):
         with open(os.path.join(HOST, "recorder.py"), encoding="utf-8") as f:
             src += f.read()
         used = set(re.findall(r"\.event\(\"([a-z_]+)\"", src))
-        known = {v.strip() for r in self.rows if r["file"] == "events.csv" and r["field"].startswith("kind = ")
+        known = {v.strip() for r in self.wl if r["file"] == "events.csv" and r["field"].startswith("kind = ")
                  for v in r["field"][7:].split(",")}
         self.assertEqual(sorted(used - known), [])
+        with open(os.path.join(dd.ROOT, "host", "server.py"), encoding="utf-8") as f:
+            used = set(re.findall(r"\.event\([^,]+, \"([a-z_]+)\"", f.read()))
+        kinds = dd.kinds_of([r for r in self.rows if r["system"] == "wired"])
+        self.assertGreater(len(used), 8)
+        self.assertEqual(sorted(k for k in used if not any(rx.match(k) for rx, _ in kinds)), [])
+
+    def test_d5_wired_recording(self):
+        try:
+            import pandas  # noqa: F401
+        except ImportError:
+            self.skipTest("pandas is not installed (the wired system needs it)")
+        code = (
+            "import sys, time\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import session, clocksync\n"
+            "s = session.Session(sys.argv[2], {'subject': '1', 'date': '261208', 'task': 'flexion', 'trial': 1}, ['T1', 'L3'], sensors=True)\n"
+            "for k in range(4):\n"
+            "    s.frame(k, 10000 * k, [1, 1, 1, 0, 0, 0] * 2 + [1, 1, 1, 0, 0, 9.8, 0, 0, 0, 1, 2, 3, 3] * 2)\n"
+            "    s.sample(0, 0x08, k, 10000 * k, 3, [1, 0, 0, 0])\n"
+            "    s.ping(k, 100.0 + k, 100.001 + k, 1000000 * k)\n"
+            "s.event(time.time(), 'marker', 'm1', 100, 1)\n"
+            "s.finalize(clocksync.ClockSync().fit_samples, 10000, {'frames': '4'})\n"
+            "print(s.dir)\n")
+        import subprocess
+        with tempfile.TemporaryDirectory() as root:      # its own process: the wired host has modules of the same names
+            out = subprocess.run([sys.executable, "-c", code, os.path.join(dd.ROOT, "host"), root],
+                                 capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(out.returncode, 0, out.stderr)
+            res = dd.check_data(self.rows, root, "wired")
+            idx = dd.index_rows(root, "wired")
+        self.assertEqual(res["unknown"], {})
+        for fn in ("imu.csv", "imu_synced.csv", "imu_samples.csv", "events.csv", "clock_sync.csv", "session.json", "summary.json"):
+            self.assertIn(fn, res["files"])
+        self.assertEqual([r["field"] for r in res["not_seen"] if r["file"] in ("imu_samples.csv", "clock_sync.csv")], [])
+        self.assertEqual([(r["subject"], r["task"], r["frames"], r["missing_frames"]) for r in idx], [("sub01", "flexion", 4, 0)])
+
+    def test_d6_index(self):
+        with tempfile.TemporaryDirectory() as root:
+            rec = recorder.Recording(root, {"date": "261208", "subject": "S900", "task": "walking"}, ["T1", "T7"])
+            rec.begin("TRIAL001.CSV")
+            for k in (0, 1, 3):
+                rec.frame({"frame": k, "q": [[1.0, 0.0, 0.0, 0.0]] * 2, "ok": [1, 1], "fresh": [1, 1], "age_us": [1, 1]}, 10000 * k, 1.0)
+            rec.close()
+            idx = dd.index_rows(root)
+        self.assertEqual(len(idx), 1)
+        self.assertEqual((idx[0]["subject"], idx[0]["task"], idx[0]["frames"], idx[0]["missing_frames"], idx[0]["imus"]),
+                         ("S900", "walking", 3, 1, "T1;T7"))
 
 
 if __name__ == "__main__":
