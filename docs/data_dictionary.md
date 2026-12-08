@@ -132,7 +132,7 @@ Run on the trial named in section 1; scripts were not kept in the repository.
 
 ## 6. Files, columns and keys
 
-`<IMU>`, `<SENSOR>`, `<UP>`, `<LO>`, `<JOINT>`, `<TEST>`, `<CAM>` stand for names. A row with several fields
+`<IMU>`, `<SENSOR>`, `<UP>`, `<LO>`, `<JOINT>`, `<TEST>`, `<CAM>` stand for names, `<N>` for a number. A row with several fields
 describes them together. For JSON files the top-level keys are listed, with nested keys where they carry data.
 
 <!-- BEGIN GENERATED TABLES (tools/data_dictionary.py --update) -->
@@ -232,7 +232,7 @@ describes them together. For JSON files the top-level keys are listed, with nest
 | Field | Type | Unit | Meaning | Rate / time base | Written by | Basis |
 |---|---|---|---|---|---|---|
 | `sample`<br>`t_s` | int, float (6 decimals) | count, s | As &lt;emg&gt;.csv, for the AUX data port: t_s = sample / AUX rate. | emg.json rates.aux_hz (148.148 Hz fixed) | [delsys.py:131](../imu_wireless/host/delsys.py#L131) | code+data |
-| `<SENSOR>_aux1 .. <SENSOR>_aux9` | float (float32 printed in full) | depends on the sensor mode | The 9 AUX channels of the slot as delivered by the Trigno SDK AUX data port. What they hold (accelerometer, gyroscope, orientation, nothing) depends on the sensor type and mode (emg.json sensors[].mode; SDK guide section 7); the unit of each channel is in emg.json sensors[].channels[].units. In the checked recordings the sensors ran in mode 40 (EMG only, no AUX channel) and every AUX value is 0. | emg.json rates.aux_hz | [delsys.py:11](../imu_wireless/host/delsys.py#L11)<br>[delsys.py:199](../imu_wireless/host/delsys.py#L199) | code+data |
+| `<SENSOR>_aux<N>` | float (float32 printed in full) | depends on the sensor mode | The 9 AUX channels of the slot as delivered by the Trigno SDK AUX data port. What they hold (accelerometer, gyroscope, orientation, nothing) depends on the sensor type and mode (emg.json sensors[].mode; SDK guide section 7); the unit of each channel is in emg.json sensors[].channels[].units. In the checked recordings the sensors ran in mode 40 (EMG only, no AUX channel) and every AUX value is 0. | emg.json rates.aux_hz | [delsys.py:11](../imu_wireless/host/delsys.py#L11)<br>[delsys.py:199](../imu_wireless/host/delsys.py#L199) | code+data |
 
 #### `<emg>_timing.csv`
 

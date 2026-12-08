@@ -118,7 +118,7 @@ def md_with(rows):
 
 
 # ---------------- compare with recordings ----------------
-PLACE = {"<SENSOR>": r".+?"}
+PLACE = {"<SENSOR>": r".+?", "<N>": r"\d+"}
 
 
 def pattern(name):
@@ -142,7 +142,7 @@ def fields_of(rows, fn):
 
 
 def keys_of(rows, fn):
-    """Top-level JSON keys the dictionary names for file fn -> row; None = any key (a name that is a placeholder)."""
+    """Top-level JSON keys the dictionary names for file fn -> its rows; None = any key (a name that is a placeholder)."""
     out = {}
     for r in rows:
         if r["file"] != fn:
@@ -152,7 +152,7 @@ def keys_of(rows, fn):
             if x.startswith(("(", ".")):
                 continue
             k = x.split(".")[0].split("[")[0]
-            out[None if k.startswith("<") else k] = r
+            out.setdefault(None if k.startswith("<") else k, []).append(r)
     return out
 
 
@@ -171,6 +171,12 @@ def dict_file(path, emg_names):
         return "data/link_tests/<time>.json"
     if parent == "video" and base in ("video.json", "sync.json", "sync_tap.json"):
         return "video/" + base
+    if parent == "video" and base.lower().endswith(".mp4"):
+        return "video/<trial>_<CAM>.mp4"
+    if base in ("session_info_last.json", "spine_cal_last.json"):
+        return "data/session_info_last.json, data/spine_cal_last.json"
+    if base == "participants.xlsx":
+        return "data/participants.xlsx"
     return base
 
 
@@ -192,11 +198,14 @@ def check_data(rows, folder):
             p = os.path.join(d, nm)
             fn = dict_file(p, emg)
             low = nm.lower()
-            if fn not in known or not low.endswith((".csv", ".json")):
-                if not low.endswith((".mp4", ".xlsx", ".tmp")) and fn not in known:
-                    skipped[fn] = skipped.get(fn, 0) + 1
+            if fn not in known:
+                skipped[fn] = skipped.get(fn, 0) + 1
                 continue
             files[fn] = files.get(fn, 0) + 1
+            whole = [r for r in rows if r["file"] == fn and r["field"].startswith("(")]   # rows about the file as a whole
+            seen.update((fn, r["field"]) for r in whole if r["field"] not in ALL_OF)
+            if not low.endswith((".csv", ".json")) or (whole and low.endswith(".json")):
+                continue
             if low.endswith(".csv"):
                 with open(p, newline="", encoding="utf-8", errors="replace") as f:
                     rd = csv.reader(f)
@@ -225,20 +234,15 @@ def check_data(rows, folder):
                     unknown.setdefault(f"{fn}: not readable as JSON", p)
                     continue
                 ks = keys_of(rows, fn)
-                for r in rows:
-                    if r["file"] == fn and r["field"].startswith("("):
-                        seen.add((fn, r["field"]))
-                        ks = None
-                if ks is None or not isinstance(data, dict):
+                if not isinstance(data, dict):
                     continue
                 for k in data:
                     hit = ks.get(k) or ks.get(None)
                     if hit is None:
                         unknown.setdefault(f"{fn}: key {k}", p)
                     else:
-                        seen.add((fn, hit["field"]))
-    not_seen = [r for r in rows if (r["file"], r["field"]) not in seen
-                and not (r["file"] in files and r["field"].startswith("(") and r["file"].endswith(".json"))]
+                        seen.update((fn, r["field"]) for r in hit)
+    not_seen = [r for r in rows if (r["file"], r["field"]) not in seen]
     return {"files": files, "unknown": unknown, "not_seen": not_seen, "skipped": skipped}
 
 
