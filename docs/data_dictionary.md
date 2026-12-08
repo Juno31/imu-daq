@@ -29,7 +29,7 @@ was (section 5); what could not be tested is listed in section 7.
 
 **Recordings used for the check** (lab PC, read only): the whole data folder as of 2026-12-08, sessions 261207 and
 261208: 148 IMU trials, 182 EMG recordings (67 of them MVC / RVC repetitions), 76 trials with the magnetometer
-comparison, 53 with a fetched SD copy, 43 with video. Firmware 2.6, USB dongle link. The numerical checks of
+comparison, 53 with a fetched SD copy, 43 with video. Firmware 2.4 (72 recordings), 2.5 (1) and 2.6 (75); the trial of the numerical checks used 2.6 and the USB dongle link. The numerical checks of
 section 5 were run on one trial (subject S017, task `flexion`, trial 01, 2026-12-07, 37.35 s).
 
 **Wired system:** the whole top-level `data/` folder of the lab PC, 18 recordings of 2026-11-18 to 2026-11-27 (bench
