@@ -12,3 +12,6 @@ build/
 *.bak
 # Claude Code local settings and worktrees
 .claude/
+
+# output of imu_wireless/tools/data_dictionary.py --index (names subjects' ids)
+trial_index*.csv

@@ -94,7 +94,7 @@ Install, wiring, time sync and file formats: [docs/imu_daq.md](docs/imu_daq.md).
 | `hardware/wiring/` | the wired system's pin-level drawings (Teensy, muxes, NI USB-6363, EMG) |
 | `hardware/jig/` | the IMU calibration jig: generator script, printable files, fit validation |
 | `hardware/dimension/` | manufacturers' dimension drawings and CAD files of the boards, with sources (`sources.json`; README in Korean) |
-| `docs/` | `imu_daq.md` (wired system), `architecture.html`, `system_diagram/`, `presentation/` (progress slides, 2026-11) |
+| `docs/` | `data_dictionary.md` + `.csv` + `.xlsx` (every column and key of the recordings of both systems), `imu_daq.md` (wired system), `architecture.html`, `system_diagram/`, `presentation/` (progress slides, 2026-11) |
 | `archive/old-patches/` | patches saved from earlier work; all are in `main` already, kept for reference only |
 | `setup.bat`, `start.bat`, `make_shortcut.ps1`, `requirements.txt`, `environment.yml`, `assets/` | set-up and start of the wired system |
 

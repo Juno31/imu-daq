@@ -279,6 +279,8 @@ A repeat of an existing trial number is saved as `…_trial<NN>_2`; nothing is o
 | `emg_norm.json` | EMG normalization used (offset, noise, MVC / RVC per channel), if made |
 | `session_info.json`, `participant.json`, `jig_alignment.json`, `setup_check.json` | experiment information from steps 1–3, if saved |
 
+Every column and key of these files, with the code line that writes it: [data_dictionary.md](data_dictionary.md), section 6.2.
+
 Read the DAQ file in Python:
 ```python
 import json, numpy as np
