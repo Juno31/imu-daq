@@ -362,7 +362,7 @@ from the jig alignment, not from north.
 `data/<date>/<subject>/<subject>_<task>_trialNN/`
 
 Every column and JSON key with its unit, frame, rate, clock and the code line that writes it:
-[docs/data_dictionary.md](../docs/data_dictionary.md) (table form: [data_dictionary.csv](../docs/data_dictionary.csv)).
+[docs/data_dictionary.md](../docs/data_dictionary.md) (table form: [data_dictionary.csv](../docs/data_dictionary.csv), [data_dictionary.xlsx](../docs/data_dictionary.xlsx)).
 
 | File | Content |
 |---|---|
@@ -560,7 +560,7 @@ Run from `imu_wireless/`. The tools with options list them with `--help`; the tw
 |---|---|
 | `tools/gopro_sync.py` | video ↔ IMU offset from a tap (`video/sync_tap.json`); `--summary` over many trials |
 | `tools/emg_sync.py` | EMG ↔ IMU offset from a tap (`emg_sync_tap.json`); `--summary` over many trials |
-| `tools/data_dictionary.py` | keeps `docs/data_dictionary.csv` / `.md` tied to the code (`--update`, `--check`) and compares them with recordings (`--data data`) |
+| `tools/data_dictionary.py` | keeps `docs/data_dictionary.csv` / `.md` tied to the code (`--update`, `--check`) compares them with recordings of either system (`--data data`, `--system wired`), writes the Excel workbook (`--xlsx`) and a list of the recordings on this PC (`--index`) |
 | `tools/emg_hwcheck.py` | records a few EMG trials with the Trigno base, without the IMU board, and checks them |
 | `tools/restart_report.py` | groups `data/imu_restart_log.csv` into incidents and names the likely cause of each |
 | `tools/hw_recover_test.py` | on the real Teensy over USB: leaves each IMU and mux stuck mid-byte (`#J`) and checks the bus recovery (`#R`, automatic, at boot) |

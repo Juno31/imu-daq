@@ -1,12 +1,16 @@
-# Data dictionary — IMU Wireless recordings (IMU, EMG, events, calibration)
+# Data dictionary — recordings of both systems (IMU, EMG, events, calibration)
 
-Every file a recording of the wireless system holds, and every column or key in it: type, unit, frame and sign
-convention, sample rate, time base, and the line of code that writes it.
+Every file a recording holds, and every column or key in it: type, unit, frame and sign convention, sample rate,
+time base, and the line of code that writes it. Sections 2 to 5 describe the wireless system (`imu_wireless/`, in
+use); the wired system (NI USB-6363, MyoWare EMG; 18 older recordings) has its own part in each section and its
+tables in 6.2.
 
-- **Machine-readable copy:** [data_dictionary.csv](data_dictionary.csv) (one row per column / key; opens in Excel,
-  pandas or R). The tables in section 6 are generated from it.
-- **Scope:** `imu_wireless/` only. The wired system's files are described in [imu_daq.md](imu_daq.md).
-- **State:** written 2026-12-08 against `main` b8993de (firmware 2.7, GUI server 1.0.0).
+- **Machine-readable copy:** [data_dictionary.csv](data_dictionary.csv) (one row per column / key, with a `system`
+  column; opens in pandas or R). The tables in section 6 are generated from it.
+- **Excel workbook:** [data_dictionary.xlsx](data_dictionary.xlsx), the same rows with one sheet per system, filters
+  and wrapped text. Generated from the csv (`--xlsx`); edit the csv, not the workbook.
+- **List of the recordings on a PC:** `tools/data_dictionary.py --index` writes one row per recording (section 2).
+- **State:** written 2026-12-08 against `main` 6582fdf (wireless firmware 2.7, GUI server 1.0.0).
 
 ## 1. How each statement was established
 
@@ -27,6 +31,12 @@ was (section 5); what could not be tested is listed in section 7.
 261208: 148 IMU trials, 182 EMG recordings (67 of them MVC / RVC repetitions), 76 trials with the magnetometer
 comparison, 53 with a fetched SD copy, 43 with video. Firmware 2.6, USB dongle link. The numerical checks of
 section 5 were run on one trial (subject S017, task `flexion`, trial 01, 2026-12-07, 37.35 s).
+
+**Wired system:** the whole top-level `data/` folder of the lab PC, 18 recordings of 2026-11-18 to 2026-11-27 (bench
+tests and one subject id), made with three firmware generations: `imu_daq` 1.3.0 (2 IMUs), `imu_daq` 2.1.2 to 2.5.3
+(6 or 7 IMUs) and the SID Lab brace firmware `teensy_spine_imu` (6 or 8 IMUs, 120 Hz). Column names, JSON keys and
+event types were compared; no numerical check of units or frames was run on wired data, so its units are the ones
+the firmware comments state.
 
 ## 2. Where the files are
 
@@ -56,6 +66,44 @@ imu_wireless/data/
 name and lists the names actually used under `files`. IMU names (`<IMU>`) are `T1 T7 T12 L3 L5 S2`; EMG column
 names (`<SENSOR>`) are the names typed in Settings (on the lab PC `LES_R LES_L MF_R MF_L OB_R OB_L`).
 
+**Task keys** (`<task>` in the folder name and `session.json` `task`) come from
+[tasks.json](../imu_wireless/host/static/tasks.json): `walking` (Walking), `sit2stand` (5-Sit-to-Stand), `pickup` (Light Pick-Up), `flexion` (Upper Body Flexion), `lateral` (Lateral Bending), `rotation` (Axial Rotation), `lifting` (Light Lifting), `frt` (Functional Reach Test (FRT)), `singleleg` (Single-leg Stance). Calibration recordings use `calstill` (still hold),
+`calbend` (forward bend), `calrezero` (heading re-zero) and `jigcal` (six-face jig calibration). The wired system
+has the same nine task keys in its own `host/static/tasks.json`, plus `static_cal`, `emg_rest`, `emg_rvc` and
+`emg_mvc`-type normalization recordings and free bench labels.
+
+**Wired system** (`data/` at the top of the repository):
+
+```
+data/
+  calibration_last.json  spine_cal_last.json  expinfo_last.json            (GUI state, not per recording)
+  <date>/<subNN>/                           yymmdd / sub01 ...
+    session_info.json  participant.json  jig_alignment.json  setup_check.json  emg_norm.json     per date + subject
+    <subNN>_<task>_trialNN/    <subNN>_static_cal/         a repeat of the same name gets _2, _3 ...
+      imu.csv  events.csv  clock_sync.csv  session.json  summary.json
+      imu_synced.csv                                   imu.csv + PC time + DAQ time: the file to analyse
+      daq_raw.f32  daq_meta.json  daq_pulses.csv  emg.csv      DAQ recorded (SYNC + EMG)
+      imu_daq.csv                                      IMU packets on the DAQ data line (SID Lab firmware)
+      imu_samples.csv                                  firmware that sends every sensor sample
+      imu_sd.csv  imu_live.csv                         Teensy SD copy used
+      spine_cal.json  calibration.json  setup_check.json     copies taken at the start
+      video/video.json  video/<trial>_camN.mp4
+```
+
+**Which recordings exist** is not part of this dictionary, because the list names subjects' ids and the repository
+is public. Make it on the PC that holds the data (the output file is ignored by git):
+
+```
+cd imu_wireless
+python tools/data_dictionary.py --index data --out trial_index_wireless.csv
+python tools/data_dictionary.py --index ../data --system wired --out trial_index_wired.csv
+```
+
+One row per recording: folder, date, subject id, task, trial, firmware, frame period, duration, frames, missing
+frames, IMUs, whether `imu_filled.csv` exists (wireless) or the SYNC check passed (wired), EMG rate, samples and
+channel names, number of videos, and the files in the folder. All values are read from `session.json`,
+`summary.json`, `emg.json` / `daq_meta.json` and `mvc.json`.
+
 ## 3. Signals at a glance
 
 | Signal | File and columns | Unit | Rate | Frame |
@@ -74,6 +122,13 @@ names (`<SENSOR>`) are the names typed in Settings (on the lab PC `LES_R LES_L M
 `v_world = q ⊗ v_sensor ⊗ conj(q)`. The game rotation vector of each BNO085 has its own heading zero, set when that
 chip starts. Two IMUs can therefore be compared only after the jig alignment (`spine_cal.json` `align`), and an IMU
 that restarts gets a new heading (`events.csv` `imu_restart`, `session.json` `jig_zero`).
+
+**Wired system:** `imu_synced.csv` has the same quaternion columns (`<IMU>_w,_x,_y,_z`, game rotation vector unless
+`session.json` `orientation_mode` is `rv`) at the frame rate of `session.json` `firmware.frame_us` (20000, 10000 or
+8333 µs in the 18 recordings). Firmware `imu_daq` adds accelerometer (m/s²), gyroscope (rad/s) and magnetometer (µT)
+columns with `_new` flags; the SID Lab firmware adds `<IMU>_age_us` instead. EMG is `emg.csv` `EMG1_V` … `EMG8_V`
+(or `EMG01_V` …): volts at the DAQ input, 20 kHz, with the muscle of each channel in `daq_meta.json`
+`channel_labels` (the channel map changed between 2026-11-19 and 2026-11-27).
 
 ## 4. Clocks and synchronisation
 
@@ -108,6 +163,13 @@ Three clocks appear in the files. None of them is synchronised to another by har
 Order at Start: cameras, then EMG, then the IMU start command; at Stop: IMU, then EMG (after a short tail), then
 cameras. EMG and video therefore cover the whole IMU recording.
 
+**Wired system:** here the IMU and the EMG do share a hardware time base. The board raises its SYNC line at every
+frame and the NI DAQ samples that line together with the EMG, so `imu_synced.csv` `daq_time_s` and `emg.csv`
+`daq_time_s` are the same clock (one DAQ sample = 50 µs at 20 kHz), and `emg.csv` `imu_frame` names the frame of
+every EMG sample. This holds only where `summary.json` `daq_sync.ok` is true: 11 of the 16 recordings with DAQ data;
+in the others `daq_time_s` can be partly or wholly missing. `pc_unix_s` comes from ping round trips over USB
+(`clock_sync.csv`); 8 of the 18 recordings have no pings and therefore no `pc_unix_s`.
+
 ## 5. Checks on real data
 
 Run on the trial named in section 1; scripts were not kept in the repository.
@@ -129,6 +191,24 @@ Run on the trial named in section 1; scripts were not kept in the repository.
 | EMG rate measured on the PC clock (`emg.json`) | 1999.979 Hz; AUX 148.147 Hz |
 | AUX values | all 0 (sensors in mode 40, EMG only, `aux_channels` = 0) |
 | `spine_kinematics.csv` `t_s` against `imu.csv` `t_us`; norm of `rel_*` | identical; 1.000000 |
+
+**Whole wireless data folder** (2026-12-08; values read from `summary.json`, `session.json`, `emg.json`, and the
+`_ok` and `_emg` columns of every file):
+
+| Quantity | Result |
+|---|---|
+| Recordings | 148 IMU recordings (146 of session 261207, 2 of 261208): 114 task trials of 9 tasks, 18 `calstill`, 9 `calbend`, 6 `calrezero`, 1 `magtest`; 67 MVC / RVC / rest repetitions (EMG only); 27 recordings hold 3 downloaded video files each |
+| Frames lost on the link (`summary.json` `missing_pct`) | median 0, largest 9.17 %; above 1 % in 13 recordings. 53 recordings have `imu_filled.csv` |
+| New samples per second per IMU (`summary.json` `rates_hz`) | quaternion: median 87.5, range 9.7 to 93.1; accelerometer: median 62.2, range 6.8 to 63.6; gyroscope: median 49.6, range 5.4 to 50.1. The low ends are IMUs that stopped during a recording |
+| Recordings in which an IMU has `<IMU>_ok` = 0 in more than 1 % of the frames | 18 of 148 (largest share 89 %). Such frames repeat the last quaternion: treat them as missing |
+| Jig-relative columns (`<IMU>_j*`) valid (`session.json` `jig_zero.valid`) | true in 2 of 147 recordings that have the key: in all others every IMU had restarted since the jig alignment, so the `_j*` columns of those recordings are not usable as jig-relative orientation |
+| EMG | 182 recordings, all sensors in mode 40 (EMG only), nominal 2000 Hz; rate measured on the PC clock 1999.0 to 2001.0 Hz (median 1999.99) |
+| Width of `emg.json` `sync.emg_t0_window` | 2.54 to 4.08 s, median 3.29 s |
+| EMG columns that are exactly 0 for a whole recording | `OB_R_emg` and `OB_L_emg` in repetitions 2 and 3 of the MVC test `esmf` of S016, S017 and S018 (6 recordings); all six channels in the `magtest` recording. The cause was not investigated |
+
+**Wired data folder:** `tools/data_dictionary.py --data ../data --system wired` on the 18 recordings: 0 columns, keys
+or event types outside the dictionary; 4 dictionary rows had nothing to compare with (basis `code`). All 18 have 0
+missing frames; the SYNC check passed in 11 of 16 recordings with DAQ data.
 
 ## 6. Files, columns and keys
 
@@ -590,7 +670,7 @@ describes them together. For JSON files the top-level keys are listed, with nest
 | `board_t_us`<br>`frame`<br>`type`<br>`detail` | int or empty; int or empty; text; text | us; count | Board time and frame of the event where the board reported them, the event type (rows below) and its text. |  | [session.py:120](../host/session.py#L120) | code+data |
 | `type = start`<br>`stop` |  |  | The board's answer to start / stop (frame 0 at start; the frame count at stop), or the first frame seen and the stop of the frame clock with the SID Lab firmware. |  | [server.py:281](../host/server.py#L281)<br>[server.py:286](../host/server.py#L286) | code+data |
 | `type = marker`<br>`spine_cal` |  |  | marker: the operator's marker with its text. spine_cal: the Spine view calibration was changed during the recording (detail = the sensor map). |  | [server.py:526](../host/server.py#L526)<br>[server.py:1009](../host/server.py#L1009) | code+data |
-| `type = board_<KIND>`<br>`board_error` |  |  | An event line of the board about one IMU (for example board_stall, board_restarted, board_found) or an error line of the board. |  | [server.py:299](../host/server.py#L299)<br>[server.py:303](../host/server.py#L303) | code+data |
+| `type = board_<EVENT>`<br>`board_error` |  |  | An event line of the board about one IMU (the type is whatever the board names; the code handles stall, restarted and found, the recordings on the lab PC hold only board_restart_failed) or an error line of the board. |  | [server.py:299](../host/server.py#L299)<br>[server.py:303](../host/server.py#L303) | code+data |
 | `type = daq_error`<br>`daq_missing`<br>`abort` |  |  | DAQ problems during the recording and a recording that was aborted (detail = the reason). |  | [server.py:599](../host/server.py#L599)<br>[server.py:613](../host/server.py#L613)<br>[server.py:764](../host/server.py#L764) | code+data |
 | `type = gopro_start`<br>`gopro_stop` |  |  | The GoPro cameras that started / stopped (detail = their names). Request times are in video/video.json. |  | [server.py:581](../host/server.py#L581)<br>[server.py:760](../host/server.py#L760) | code+data |
 
@@ -686,6 +766,14 @@ These points are not answered by the code or by the recordings that were checked
   `jig_calibration.*`, the three sync offset files, `summary.json` `sensor_correction`, and the `events.csv` kinds
   `link`, `emg_start_error`, `emg_stop_error`, `emg_stop_trigger`.
 - **Accelerometer rate** above the requested 50 Hz (section 5).
+- **Oblique EMG channels at exactly 0** in six MVC repetitions (section 5): whether the sensors were off, unpaired
+  or not sending is not in the files that were read.
+- **Electrode positions** of the wireless EMG: the files hold the sensor names only (`LES_R` …). The wired
+  `daq_meta.json` holds a muscle and side per channel as typed into the channel map.
+- **Wired system:** which MyoWare 2 output (raw, rectified or envelope) was wired to the DAQ is not in any file;
+  the direction of the quaternion and the sensor units were not tested on wired data; `session_info.json`,
+  `participant.json`, `jig_alignment.json`, `emg_norm.json`, and the `summary.json` keys `dir`, `sd_card`,
+  `daq_data_line`, `aborted` were not seen in the 18 recordings.
 
 ## 8. Keeping this file true
 
@@ -696,8 +784,10 @@ cd imu_wireless
 python tools/data_dictionary.py --update          finds the cited lines again, rewrites the tables above
 python tools/data_dictionary.py --check           fails when a cited line is gone or the tables are out of date
 python tools/data_dictionary.py --data data       compares with the recordings on this PC
+python tools/data_dictionary.py --data ../data --system wired
+python tools/data_dictionary.py --xlsx            writes data_dictionary.xlsx again (needs openpyxl)
 python -m unittest host.tests.test_data_dictionary
 ```
 
-The test also records a short simulated trial and fails when `imu.csv`, `mag.csv` or `events.csv` get a column
-that this dictionary does not name.
+The test also records a short simulated trial with each system and fails when a file gets a column or key that
+this dictionary does not name.

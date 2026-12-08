@@ -274,6 +274,8 @@ A repeat of an existing trial number is saved as `…_trial<NN>_2`; nothing is o
 | `clock_sync.csv` | every ping used for the PC clock fit |
 | `session.json` | subject, trial, notes, firmware, DAQ settings |
 | `summary.json` | quality report: rate, missing frames, % new data, clock fit, SYNC check |
+
+Every column and key of these files, with the code line that writes it: [data_dictionary.md](data_dictionary.md), section 6.2.
 | `spine_cal.json` | spine calibration used (neutral quaternions, body axes, sensor map, height) |
 | `calibration.json` | static calibration used (still hold results) |
 | `emg_norm.json` | EMG normalization used (offset, noise, MVC / RVC per channel), if made |

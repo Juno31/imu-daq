@@ -19,8 +19,8 @@ separated by " | "). This script finds those lines, so the dictionary can cite f
                                                     length, lost frames, EMG). The result names subjects' ids:
                                                     keep it out of git.
 
-Field names use placeholders: <IMU> <UP> <LO> <JOINT> <TEST> <CAM> <KIND> <PAIR> (letters and digits) and <SENSOR>
-(any text). Standard library only.
+Field names use placeholders: <IMU> <UP> <LO> <JOINT> <TEST> <CAM> <KIND> <PAIR> (letters and digits), <SENSOR> and
+<EVENT> (any text), <N> (digits). Standard library only.
 """
 import argparse
 import csv
@@ -135,7 +135,7 @@ def md_with(rows):
 
 
 # ---------------- compare with recordings ----------------
-PLACE = {"<SENSOR>": r".+?", "<N>": r"\d+"}
+PLACE = {"<SENSOR>": r".+?", "<EVENT>": r".+?", "<N>": r"\d+"}
 
 
 def pattern(name):
@@ -368,11 +368,12 @@ def index_rows(folder, system="wireless"):
                                              for c in dq.get("channel_labels") or [] if c.get("name") != "SYNC"))
         else:
             bd = se.get("board") or {}
-            row.update(firmware=bd.get("fw") or bd.get("ver"), frame_us=se.get("frame_us"), frames=su.get("frames"),
+            nm = em.get("names") or {}
+            row.update(firmware=" ".join(str(bd.get(k)) for k in ("fw", "ver") if bd.get(k)), frame_us=se.get("frame_us"), frames=su.get("frames"),
                        missing_frames=su.get("missing"), missing_pct=su.get("missing_pct"),
                        imus=";".join(se.get("imus") or su.get("imus") or []), imu_filled="imu_filled.csv" in names,
-                       emg_rate_hz=(em.get("rates") or {}).get("emg"), emg_samples=(em.get("samples") or {}).get("emg"),
-                       emg_channels=";".join(str(x) for x in em.get("names") or []))
+                       emg_rate_hz=(em.get("rates") or {}).get("emg_hz"), emg_samples=(em.get("samples") or {}).get("emg"),
+                       emg_channels=";".join(str(nm[k]) for k in nm) if isinstance(nm, dict) else "")
         out.append(row)
     return out
 
