@@ -171,7 +171,7 @@ def dict_file(path, emg_names):
         return "data/link_tests/<time>.json"
     if parent == "video" and base in ("video.json", "sync.json", "sync_tap.json"):
         return "video/" + base
-    if parent == "video" and base.lower().endswith(".mp4"):
+    if parent in ("video", "h264") and base.lower().endswith(".mp4"):
         return "video/<trial>_<CAM>.mp4"
     if base in ("session_info_last.json", "spine_cal_last.json"):
         return "data/session_info_last.json, data/spine_cal_last.json"
@@ -198,6 +198,8 @@ def check_data(rows, folder):
             p = os.path.join(d, nm)
             fn = dict_file(p, emg)
             low = nm.lower()
+            if fn not in known and low.endswith(".txt"):       # the operator's own notes
+                continue
             if fn not in known:
                 skipped[fn] = skipped.get(fn, 0) + 1
                 continue
