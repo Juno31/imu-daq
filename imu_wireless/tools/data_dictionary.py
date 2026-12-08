@@ -211,7 +211,7 @@ def check_data(rows, folder):
                     rd = csv.reader(f)
                     head = next(rd, [])
                     ki = head.index("kind") if fn == "events.csv" and "kind" in head else None
-                    vals = {r[ki] for r in rd if ki is not None and len(r) > ki}
+                    vals = {r[ki] for r in rd if len(r) > ki} if ki is not None else set()   # only events.csv is read to its end
                 pats = fields_of(rows, fn)
                 for h in head:
                     hit = next((r for rx, r in pats if rx.match(h)), None)
