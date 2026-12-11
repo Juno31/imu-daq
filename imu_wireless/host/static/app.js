@@ -691,11 +691,20 @@
   }
 
   // ---------------- status tiles, top bar, banners ----------------
+  // Step 1 "Connect & check" in the step strip (2026-12-11, user, with every card green and Cameras "Off": "This
+  // should be checked done on the nav bar"; no rule existed for this step, so it was never marked). Done = each
+  // of the six cards is green, or "Off" because that part is switched off in Settings (trials without video /
+  // EMG / IMU), and at least one is green. A yellow or red card, or a part that is on but not connected, is not
+  // done. The mark follows the cards live: it goes away when the link drops and comes back with it.
+  const TILE_IDS = ["stWifi", "stLink", "stImu", "stSd", "stCam", "stEmg"], TILE_STATE = {};
   function tile(id, cls, big, small) {
     const t = $(id);
     t.className = "stile " + cls;
     t.querySelector("b").textContent = big;
     t.querySelector(".sd").textContent = small;
+    TILE_STATE[id] = /^ok\b/.test(cls) ? "ok" : cls === "" && big === "Off" ? "off" : "no";
+    if (TILE_IDS.every((k) => TILE_STATE[k]))      // wait until every card has been drawn once
+      markFlow("connect", TILE_IDS.every((k) => TILE_STATE[k] !== "no") && TILE_IDS.some((k) => TILE_STATE[k] === "ok"));
   }
   // ---------------- top bar: IMU / EMG configuration summary ----------------
   function topPop(which, open) {
