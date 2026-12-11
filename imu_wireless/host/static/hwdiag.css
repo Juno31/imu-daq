@@ -85,3 +85,9 @@ figure.hd-fig { margin: 0; }
 .hd-foot .btn.ghost { width: 90px; }
 .hd-foot .btn.primary { background: var(--accent); color: var(--on-accent); border-color: transparent; }
 .hd-foot .btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, #000); }
+/* Connection check header: with the Hardware diagnose button next to Re-scan, the long status text ("no IMU scan
+   seen since connecting ...") wrapped the row at 1366 px and pushed the card down 36 px (seen 2026-12-11). The row
+   stays on one line; the status text is the part that shortens. */
+.cx-card > h2 { flex-wrap: nowrap; white-space: nowrap; }
+.cx-card > h2 > .btn, .cx-card > h2 > .pill { flex: none; white-space: nowrap; }
+.cx-card > h2 > #connScan { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

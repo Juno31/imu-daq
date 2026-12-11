@@ -7,11 +7,16 @@
   D4  wiggle test: an IMU that drops out during the window is listed with the part ("cable mux A ch1 -> T7"), the step
       fails, and a second clean run does not turn it into a pass
   D5  refused while a recording runs
-  D6  power switches: a power-on reset reported by the IMUs = pass; "nopwr:A" (the IMUs report a reset command) = warning
+  D6  power switches: the IMUs start again = pass; their reset cause is shown but not judged ("nopwr:A" still passes)
   D7  bridge wires through a second link (a fake one): both directions pass; no lines from the Teensy = TX2 fails;
       the Teensy's packet counter does not move = RX2 fails; no radio link remembered = skipped
   D8  firmware older than the sketch in this folder: warning that names the version to flash
   D9  cancel while it runs: phase "cancelled", nothing left running
+  D10 bridge wires fail at first and pass after the bridge was restarted ('Z'): warning, the restart is listed; nothing
+      through the dongle: the dongle is restarted ('Y') first
+  D11 the board records by itself: the scan is refused, 'E' ends the recording, the scan then runs (warning item)
+  D12 Teensy restart ("#!T"): the helper waits for the new "@info"; a board that does not answer the scan is restarted
+      once and the scan repeated
 
     python -m unittest host.tests.test_hwdiag -v        (from the top folder; standard library only)
 """
@@ -102,6 +107,7 @@ class Healthy(Base):
         self.assertEqual(st["bridge"]["status"], "skip")
         self.assertEqual(len([i for i in st["scan"]["items"] if i["status"] == "pass"]), 8)      # 2 muxes + 6 IMUs
         self.assertIn("power-on reset", self.item(st["power"], "switch A")["text"])
+        self.assertEqual(self.d.snapshot()["restarts"], [])
         self.d.action({"action": "wiggle"})
         self.assertTrue(wait_for(lambda: self.d.s["phase"] == "wiggle", 2))
         self.assertTrue(wait_for(lambda: self.d.s["phase"] == "ready", 8))
@@ -144,16 +150,32 @@ class Healthy(Base):
         class FakeLink:                                           # the second connection through the bridge
             teensy_tx, teensy_rx = True, True
 
+            sent = []                                             # restarts asked for: ("bridge" | "dongle", text)
+            cure = None                                           # the restart that makes both wires work
+
             def __init__(self, on_frame, on_text, on_bridge):
                 self.on_text, self.on_bridge, self.connected, self.error = on_text, on_bridge, False, None
 
+            def send_bridge(self, text):
+                FakeLink.sent.append(("bridge", text))
+                if FakeLink.cure == "bridge":
+                    FakeLink.teensy_tx = FakeLink.teensy_rx = FakeLink.radio = True
+
+            def send_dongle(self, text):
+                FakeLink.sent.append(("dongle", text))
+                if FakeLink.cure == "dongle":
+                    FakeLink.radio = True
+            radio = True
+
             def connect(self, kind, addr):
                 self.connected = True
+
+            def send(self, chars):                                # the probe's 'p': what comes back shows what works
+                if not self.radio:
+                    return
                 self.on_bridge("@bridge up_s=5")
                 if self.teensy_tx:
                     self.on_text("@stat frame=1")
-
-            def send(self, chars):
                 if self.teensy_rx:
                     fake["rx"] += 1
 
@@ -178,9 +200,69 @@ class Healthy(Base):
         FakeLink.teensy_tx, FakeLink.teensy_rx = True, False
         d._bridge()
         self.assertEqual(self.item(d._step("bridge"), "XIAO -> Teensy RX2 (pin 7)")["status"], "fail")
+        # D10: both wires dead until the bridge is restarted
+        FakeLink.teensy_tx = FakeLink.teensy_rx = False
+        FakeLink.sent.clear()
+        FakeLink.cure = "bridge"
+        d._bridge()
+        b = d._step("bridge")
+        self.assertEqual(FakeLink.sent, [("bridge", "restart")])
+        self.assertEqual(b["status"], "warn", b)
+        self.assertIn("that cured it", self.item(b, "bridge restart")["text"])
+        self.assertEqual(self.item(b, "XIAO -> Teensy RX2 (pin 7)")["status"], "pass")
+        self.assertTrue(d.s["restarts"][-1]["cured"])
+        # ... and a restart that does not help leaves the failure
+        FakeLink.teensy_tx, FakeLink.teensy_rx, FakeLink.cure = True, False, None
+        d._bridge()
+        self.assertEqual(d._step("bridge")["status"], "fail")
+        self.assertIn("no change", self.item(d._step("bridge"), "bridge restart")["text"])
+        # nothing through the dongle: the dongle is restarted first
+        FakeLink.teensy_tx = FakeLink.teensy_rx = True
+        FakeLink.radio, FakeLink.cure = False, "dongle"
+        FakeLink.sent.clear()
+        d.s["prev"] = {"kind": "dongle", "addr": "COM3"}
+        d._bridge()
+        self.assertEqual(FakeLink.sent, [("dongle", "restart")])
+        self.assertEqual(d._step("bridge")["status"], "warn")
+        self.assertIn("that cured it", self.item(d._step("bridge"), "dongle restart")["text"])
         d.s["prev"] = None
         d._bridge()
         self.assertEqual(d._step("bridge")["status"], "skip")
+        d.active = False
+
+    def test_d11_board_recording_by_itself(self):
+        self.app.link.send("S")
+        self.assertTrue(wait_for(lambda: self.sim.recording, 3))
+        self.d.active = True
+        found = self.d._scan()
+        sc = self.d._step("scan")
+        self.assertEqual(len(found), 6, sc)
+        self.assertEqual(self.item(sc, "board recording")["status"], "warn")
+        self.assertEqual(sc["status"], "warn")
+        self.assertFalse(self.sim.recording)
+        self.d.active = False
+
+    def test_d12_teensy_restart(self):
+        d = self.d
+        d.active = True
+        up = float(self.app.stat.get("up_s", 0))
+        time.sleep(2.2)
+        self.assertTrue(d._reboot_teensy(15))
+        self.assertTrue(wait_for(lambda: float(self.app.stat.get("up_s", 99)) < 2.2, 5), "the simulator did not restart")
+        # a board that ignores the scan command: restarted once, the scan repeated
+        cmd, deaf = self.sim.cmd, {"k": True}
+
+        def cmd2(c):
+            if c == "k" and deaf["k"]:
+                return None
+            return cmd(c)
+        self.sim.cmd = cmd2
+        reboot = d._reboot_teensy
+        d._reboot_teensy = lambda *a: (deaf.update(k=False), reboot(15))[1]
+        found = d._scan()
+        self.assertEqual(len(found), 6)
+        self.assertIn("that cured it", self.item(d._step("scan"), "Teensy restart")["text"])
+        self.assertEqual(d._step("scan")["status"], "warn")
         d.active = False
 
     def test_d8_old_firmware(self):
@@ -231,11 +313,12 @@ class DeadBus(Base):
 class SwitchDoesNotCut(Base):
     faults = ("nopwr:A",)
 
-    def test_d6_power_switch_warning(self):
+    def test_d6_reset_cause_is_shown_not_judged(self):
         st = self.run_auto()
-        self.assertEqual(self.item(st["power"], "switch A")["status"], "warn")
-        self.assertEqual(self.item(st["power"], "switch B")["status"], "pass")
-        self.assertEqual(st["power"]["status"], "warn")
+        self.assertEqual(self.item(st["power"], "switch A")["status"], "pass")
+        self.assertIn("internal reset", self.item(st["power"], "switch A")["text"])
+        self.assertIn("power-on reset", self.item(st["power"], "switch B")["text"])
+        self.assertEqual(st["power"]["status"], "pass")
 
 
 if __name__ == "__main__":

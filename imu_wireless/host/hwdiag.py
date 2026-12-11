@@ -6,7 +6,12 @@ several swaps by hand. This runs the same checks as one guided procedure on the 
 lab PC (no radio in between, so a radio problem cannot hide a wiring fault), the firmware's own commands are sent,
 and every result names the part to look at.
 
-It uses only commands every firmware since 2.1 has ('i', 'k', '#Pa' / '#Pb', 'p'); the fault location of a loss
+Restarts (2026-12-11, asked for by the operator): where a restart can cure what a check found, the diagnose does it
+itself, once, and repeats the check: the Teensy ("#!T") when it is silent on USB, does not answer the scan or its
+IMUs do not start; the bridge ('Z' restart) when its serial wires fail; the dongle ('Y' restart) when nothing comes
+through it. A check that passed only after a restart is a warning, and the restart is listed with it.
+
+It uses only commands every firmware since 2.1 has ('i', 'k', '#Pa' / '#Pb', '#T', 'p'); the fault location of a loss
 (nomux / noimu) and the BNO085's own reset cause ("@imuid") need firmware 2.7. Nothing is recorded and no file on the
 SD card is written. The scan and the power-switch test restart the IMUs: their headings change, so the spine
 calibration (step 3) has to be done again afterwards. It is refused while a recording runs.
@@ -17,7 +22,7 @@ Steps (App.hwdiag.start() runs them in a thread; the popup in static/hwdiag.js s
   sd        the SD card ("@stat sd=", free space)
   scan      'k': does each mux answer, and is a BNO085 (0x4A / 0x4B) behind every channel that should have one
   stream    5 s of "@stat": every IMU's report rate, I2C errors per bus, missed frame ticks
-  power     "#Pa" / "#Pb": the bus power switches (only where the firmware has them set)
+  power     "#Pa" / "#Pb": the bus power switches (only where the firmware has them set): do the IMUs come back
   bridge    the Teensy <-> XIAO serial wires, through the radio link the GUI used last (a second connection)
   wiggle    the operator bends every cable and plug for 30 s; every loss in that time is listed with its location
 
@@ -113,7 +118,7 @@ class HwDiag:
         return {"phase": "idle", "steps": [{"id": i, "title": t, "status": "pending", "detail": "", "advice": "", "items": []}
                                            for i, t in STEPS],
                 "events": [], "wiggle": {"left_s": 0, "total_s": WIGGLE_S, "runs": 0}, "verdict": None, "report": None,
-                "prev": None, "port": None, "error": None, "started": None, "restored": False}
+                "prev": None, "port": None, "error": None, "started": None, "restored": False, "restarts": []}
 
     # ---------------- what the popup sees ----------------
     def ports(self):
@@ -330,7 +335,7 @@ class HwDiag:
             s["wiggle"]["left_s"] = 0
             rep = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "port": s["port"], "result": phase, "verdict": s["verdict"],
                    "info": dict(a.info), "last_stat": {k: v for k, v in a.stat.items() if k != "t"},
-                   "steps": s["steps"], "events": s["events"], "wiggle_runs": s["wiggle"]["runs"], "error": s["error"],
+                   "steps": s["steps"], "restarts": s["restarts"], "events": s["events"], "wiggle_runs": s["wiggle"]["runs"], "error": s["error"],
                    "thresholds": {"rate_min": RATE_MIN, "stream_s": STREAM_S, "sd_min_mb": SD_MIN_MB, "wiggle_s": WIGGLE_S}}
         try:
             os.makedirs(self.folder, exist_ok=True)
@@ -346,6 +351,31 @@ class HwDiag:
               "hardware diagnose " + ("cancelled" if phase == "cancelled" else "stopped by an error" if phase == "error" else
                                       ("failed: " + "; ".join(bad) if bad else f"finished: {self.s['verdict']}"))
               + (f" -> {self.s['report']}" if self.s["report"] else ""), "diag")
+
+    # ---- restarts ----
+    def _restarted(self, what, why, ok):
+        """Note a restart the diagnose did itself; returns the item for the step's list."""
+        text = f"{what} restarted by the diagnose ({why}): " + ("that cured it" if ok else "no change")
+        with self.lock:
+            self.s["restarts"].append({"what": what, "why": why, "cured": bool(ok), "t": round(time.time() - (self.s["started"] or time.time()), 1)})
+        self.app.log("warn", "hardware diagnose: " + text, "diag")
+        return {"name": f"{what} restart", "status": "warn", "text": text}
+
+    def _reboot_teensy(self, seconds=30):
+        """"#!T": restart the Teensy (the '!' also while it records by itself). True when its "@info" is back. On USB the
+        port disappears for a moment; the link opens it again by itself."""
+        a = self.app
+        self._flush()
+        a.link.send("#!T")
+        went = False                                        # an "@info" counts only after the restart was seen
+        for head, kv, text in self._lines(seconds):
+            went |= (not a.link.connected or (head == "reset" and kv.get("what") == "teensy")
+                     or (head == "#" and text.startswith("# Teensy 4.1 IMU logger")))
+            if went and head == "info" and kv.get("ver"):
+                for _h, _k, _t in self._lines(1.0):         # let the start-up lines pass
+                    pass
+                return True
+        return False
 
     # ---- 1 usb ----
     def _usb(self, port):
@@ -368,8 +398,17 @@ class HwDiag:
             self._set("usb", "pass", f"{'simulator' if port == 'sim' else port}: {a.info.get('fw', '?')} {a.info.get('ver')} answers")
             self._flush()
             return True
-        if a.link.connected:
-            self._set("usb", "fail", f"{port} opened, but the Teensy sent no \"@info\" in 10 s",
+        if a.link.connected:                                # the port is open but the sketch is silent: restart it once
+            self._set("usb", "running", "no answer in 10 s: restarting the Teensy")
+            ok = self._reboot_teensy() and a.info.get("ver")
+            item = self._restarted("Teensy", "silent on USB", ok)
+            if ok:
+                self._set("usb", "warn", f"{port}: {a.info.get('fw', '?')} {a.info.get('ver')} answers, but only after a restart",
+                          "The Teensy was running but did not answer until it was restarted. If this repeats, note what was "
+                          "done before (the log of the Connect page).", [item])
+                self._flush()
+                return True
+            self._set("usb", "fail", f"{port} opened, but the Teensy sent no \"@info\" in 10 s, also not after a restart command",
                       "Is this the Teensy's port? Is the sketch teensy_imu_wifi on it (USB Type \"Serial\")? "
                       "Unplug and replug the USB cable and run again.")
         else:
@@ -453,21 +492,39 @@ class HwDiag:
         a = self.app
         pods = parse_pods(a.info)
         self._set("scan", "running", "scanning both muxes (the IMUs stop for a moment)")
-        self._flush()
-        a.link.send("k")
-        scans = {}
-        for head, kv, text in self._lines(8):
-            if head == "scan" and kv.get("bus"):
-                scans[kv["bus"]] = kv
-                if len(scans) == 2:
+
+        def do_scan():
+            self._flush()
+            a.link.send("k")
+            scans, rec = {}, False
+            for head, kv, text in self._lines(8):
+                if head == "scan" and kv.get("bus"):
+                    scans[kv["bus"]] = kv
+                    if len(scans) == 2:
+                        break
+                elif head == "#" and "scan: not while recording" in text:
+                    rec = True
                     break
-            elif head == "#" and "scan: not while recording" in text:
-                break
+            return scans, rec
+        scans, rec = do_scan()
+        items = []
+        if not scans and rec:                               # the board records by itself (left from before): end that
+            a.link.send("E")
+            for _ in self._lines(1.5):
+                pass
+            scans, rec = do_scan()
+            items.append({"name": "board recording", "status": "warn", "text": "the board was recording without the GUI; ended ('E')"
+                          + ("" if scans else ", still no scan")})
+        if not scans:                                       # still nothing: restart the Teensy once and scan again
+            self._set("scan", "running", "no answer to the scan: restarting the Teensy")
+            if self._reboot_teensy():
+                scans, rec = do_scan()
+            items.append(self._restarted("Teensy", "no answer to the scan", bool(scans)))
         if not scans:
-            self._set("scan", "warn", "the Teensy did not answer the scan command ('k') in 8 s",
-                      "The board may be recording by itself (press Stop board in Record), or the firmware is too old.")
+            self._set("scan", "warn", "the Teensy did not answer the scan command ('k'), also not after a restart",
+                      "The firmware may be too old for the scan command; upload the sketch of this folder.", items)
             return [p["name"] for p in pods if a.stat.get("ok", "")[pods.index(p):pods.index(p) + 1] == "1"]
-        items, adv, found = [], [], []
+        adv, found = [], []
         for bus in ("A", "B"):
             kv = scans.get(bus)
             mine = [p for p in pods if p["bus"] == bus]
@@ -525,19 +582,25 @@ class HwDiag:
         if not want:
             return self._set("stream", "skip", "no IMU answered the scan")
         self._set("stream", "running", "waiting for the IMUs to start again after the scan")
-        base = None
-        for head, kv, _ in self._lines(25):
-            if head == "stat":
-                ok = kv.get("ok", "")
-                if all(ok[names.index(n):names.index(n) + 1] == "1" for n in want):
-                    base = kv
-                    break
+
+        def all_running(seconds):
+            for head, kv, _ in self._lines(seconds):
+                if head == "stat":
+                    ok = kv.get("ok", "")
+                    if all(ok[names.index(n):names.index(n) + 1] == "1" for n in want):
+                        return kv
+            return None
+        base, pre = all_running(25), []
+        if base is None:                                    # an IMU answers on I2C but does not start: restart the Teensy once
+            self._set("stream", "running", "not every IMU started: restarting the Teensy")
+            base = all_running(25) if self._reboot_teensy() else None
+            pre.append(self._restarted("Teensy", "not every IMU started after the scan", base is not None))
         if base is None:
             ok = a.stat.get("ok", "")
             dead = [n for n in want if ok[names.index(n):names.index(n) + 1] != "1"]
-            items = [{"name": n, "status": "fail" if n in dead else "pass",
-                      "text": "answers on I2C but does not start streaming" if n in dead else "streaming"} for n in want]
-            return self._set("stream", "fail", "not every IMU started within 25 s of the scan",
+            items = pre + [{"name": n, "status": "fail" if n in dead else "pass",
+                            "text": "answers on I2C but does not start streaming" if n in dead else "streaming"} for n in want]
+            return self._set("stream", "fail", "not every IMU started within 25 s of the scan, also not after a Teensy restart",
                              "An IMU that answers but does not stream: unplug and replug its cable (this power-cycles the "
                              "IMU) and run again.", items)
         self._set("stream", "running", f"measuring for {STREAM_S} s")
@@ -550,7 +613,7 @@ class HwDiag:
         if not stats:
             return self._set("stream", "warn", "no status lines during the measurement")
         expect = 1e6 / int(a.info.get("frame_us") or 10000)
-        items, adv = [], []
+        items, adv = list(pre), []
         for n in want:
             hz = [float(parse_pairs(s.get("hz")).get(n, 0) or 0) for s in stats]
             lo = min(hz)
@@ -621,19 +684,13 @@ class HwDiag:
                 items.append({"name": name, "status": "fail", "text": f"after the power cycle {', '.join(gone)} did not start again in 25 s"})
                 adv.append(f"Bus {bus} did not come back after its power cycle: power switch {bus} (the MOSFET, its gate "
                            "resistor and solder joints) may not switch on again cleanly.")
-            elif not cause:
-                items.append({"name": name, "status": "pass", "text": f"cycled, {', '.join(mine)} started again (the IMUs' reset "
-                              "cause is not reported by this firmware, so a real power cut is not confirmed)"})
             else:
-                notpor = {n: c for n, c in cause.items() if c != 1}
-                if notpor:
-                    items.append({"name": name, "status": "warn", "text": "cycled, but " + ", ".join(
-                        f"{n} reports {CAUSES.get(c, c)}" for n, c in notpor.items()) + " instead of a power-on reset"})
-                    adv.append(f"Power switch {bus} was switched, but the IMUs did not see their supply drop: the switch may be "
-                               "bridged or not wired (this reading of the reset cause is not verified on the real boards).")
-                else:
-                    items.append({"name": name, "status": "pass", "text": f"cuts the supply: {', '.join(sorted(cause))} report a "
-                                  "power-on reset and started again"})
+                # The reset cause is shown, not judged: on 2026-12-11 the IMUs of the lab board reported "internal reset"
+                # after the whole module had lost its 5 V, because the firmware sends each IMU a reset command when it
+                # starts it. So the cause cannot tell a real power cut from a switch that did nothing.
+                said = ", ".join(f"{n}: {CAUSES.get(c, c)}" for n, c in sorted(cause.items()))
+                items.append({"name": name, "status": "pass", "text": f"cycled, {', '.join(mine)} started again"
+                              + (f" (reset cause {said})" if said else "") + "; that the supply really dropped is not measured here"})
         self._set("power", worst(i["status"] for i in items), "", " ".join(adv), items)
 
     # ---- 7 bridge wires ----
@@ -648,6 +705,7 @@ class HwDiag:
         got = {"text": 0, "bridge": 0}
         lk = self.link_factory(on_frame=lambda f: None, on_text=lambda t: got.__setitem__("text", got["text"] + 1),
                                on_bridge=lambda t: got.__setitem__("bridge", got["bridge"] + 1))
+        dongle = prev["kind"] == "dongle"
 
         def pong_rx(seconds):
             self._flush()
@@ -656,18 +714,19 @@ class HwDiag:
                 if head == "pong" and str(kv.get("rx", "")).isdigit():
                     return int(kv["rx"])
             return None
-        try:
-            rx0 = pong_rx(3)
-            lk.connect(prev["kind"], prev["addr"])
-            end = time.time() + 8
+
+        def wait_up(seconds):
+            end = time.time() + seconds
             while time.time() < end and not lk.connected:
                 if self.cancel.is_set():
                     raise Cancelled()
                 time.sleep(0.1)
-            if not lk.connected:
-                return self._set("bridge", "warn", f"the bridge was not reached over {prev['kind']} {prev['addr']}: {lk.error or 'no connection'}",
-                                 "Is the XIAO powered (5 V from Teensy VIN) and, for WiFi, on the lab network? Without the "
-                                 "radio link the two serial wires cannot be tested from here.")
+            return lk.connected
+
+        def probe():
+            """(anything arrives, the Teensy's lines arrive, packets the Teensy got from the bridge or None)"""
+            got.update(text=0, bridge=0)
+            rx0 = pong_rx(3)
             for _ in self._lines(3):                         # the Teensy sends "@stat" every second
                 if got["text"] and got["bridge"]:
                     break
@@ -675,26 +734,53 @@ class HwDiag:
             for _ in self._lines(1.0):
                 pass
             rx1 = pong_rx(3)
+            return got["bridge"] > 0 or got["text"] > 0, got["text"] > 0, (None if rx0 is None or rx1 is None else rx1 - rx0)
+        pre = []
+        try:
+            lk.connect(prev["kind"], prev["addr"])
+            if not wait_up(8):
+                # WiFi: a bridge that is not reached cannot be told to restart. Dongle: its COM port did not open.
+                return self._set("bridge", "warn", f"the bridge was not reached over {prev['kind']} {prev['addr']}: {lk.error or 'no connection'}",
+                                 ("Is the dongle plugged in? " if dongle else "Is the XIAO powered (5 V from Teensy VIN) and on the lab "
+                                  "network? It could not be restarted from here because it does not answer; unplugging the USB cable "
+                                  "for a few seconds restarts the whole module. ") + "Without the radio link the two serial wires "
+                                 "cannot be tested.")
+            alive, tx, drx = probe()
+            if dongle and not alive:                         # nothing through the dongle: restart the dongle, then look again
+                self._set("bridge", "running", "nothing arrives through the dongle: restarting the dongle")
+                lk.send_dongle("restart")
+                for _ in self._lines(6):
+                    pass
+                wait_up(8)
+                alive, tx, drx = probe()
+                pre.append(self._restarted("dongle", "nothing arrived through it", alive))
+            if alive and not (tx and drx):                   # the bridge answers but a serial wire seems dead: restart the bridge
+                self._set("bridge", "running", "restarting the bridge")
+                lk.send_bridge("restart")
+                for _ in self._lines(5):
+                    pass
+                wait_up(15)
+                for _ in self._lines(2):
+                    pass
+                alive, tx, drx = probe()
+                pre.append(self._restarted("bridge", "its serial wires to the Teensy did not pass data", bool(alive and tx and drx)))
         finally:
             lk.close()
-        items, adv = [], []
-        alive = got["bridge"] > 0 or got["text"] > 0
+        items, adv = list(pre), []
         if not alive:
-            return self._set("bridge", "warn", "connected, but neither the bridge nor the Teensy sent anything in 3 s",
-                             "Over the dongle: is the bridge paired and in range? Then run again.")
-        tx = got["text"] > 0
+            return self._set("bridge", "warn", "connected, but neither the bridge nor the Teensy sent anything",
+                             "Over the dongle: is the bridge paired and in range? Then run again.", items)
         items.append({"name": "Teensy TX2 (pin 8) -> XIAO", "status": "pass" if tx else "fail",
                       "text": "the Teensy's lines arrive through the bridge" if tx else "the bridge answers, the Teensy's lines do not arrive"})
         if not tx:
             adv.append("Check the wire Teensy pin 8 (TX2) -> XIAO RX (D7) and the common GND.")
-        if rx0 is None or rx1 is None:
+        if drx is None:
             items.append({"name": "XIAO -> Teensy RX2 (pin 7)", "status": "warn", "text": "no \"@pong\" answer on USB, not tested"})
         else:
-            rx = rx1 > rx0
-            items.append({"name": "XIAO -> Teensy RX2 (pin 7)", "status": "pass" if rx else "fail",
-                          "text": f"commands sent through the bridge reach the Teensy ({rx1 - rx0} packets)" if rx
+            items.append({"name": "XIAO -> Teensy RX2 (pin 7)", "status": "pass" if drx > 0 else "fail",
+                          "text": f"commands sent through the bridge reach the Teensy ({drx} packets)" if drx > 0
                           else "commands sent through the bridge do not reach the Teensy"})
-            if not rx:
+            if drx <= 0:
                 adv.append("Check the wire XIAO TX (D6) -> Teensy pin 7 (RX2).")
         self._set("bridge", worst(i["status"] for i in items), f"through {prev['kind']} {prev['addr']}", " ".join(adv), items)
 
