@@ -562,6 +562,7 @@ Run from `imu_wireless/`. The tools with options list them with `--help`; the tw
 | `tools/hw_recover_test.py` | on the real Teensy over USB: leaves each IMU and mux stuck mid-byte (`#J`) and checks the bus recovery (`#R`, automatic, at boot) |
 | `tools/i2c_cable_test.py` | on the real Teensy over USB: 400 kHz streaming (rates, I2C errors, drop-outs), 5 start-ups at 100 kHz, one bus recovery per bus; compare known-good wiring with new cables |
 | `tools/themes/` | generates and validates the GUI colour themes (`static/themes.css`) |
+| `tools/logo/` | the SIDLAB logo of the top bar as a vector drawing: `gen_logo.py` writes `static/img/sidlab_logo.svg` (tagline in the theme's text colour) and `sidlab_logo_light.svg` (dark tagline, for light backgrounds outside the GUI) from `params.json`; `fit_logo.py --check` compares the drawing with the lab's PNG |
 | `host/sensor_correction.py` | accelerometer / gyroscope correction from a six-face jig calibration (`imu_corrected.csv`) |
 | `host/mag_compare.py` | magnetometer comparison of a trial (`mag_compare.json`) |
 
