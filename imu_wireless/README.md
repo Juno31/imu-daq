@@ -354,8 +354,11 @@ frame is shown. Display only, the recorded quaternions are unchanged.
 module with the Teensy plugged into the lab PC, so no radio is between the PC and the board (`host/hwdiag.py`,
 `static/hwdiag.js`). It was added on 2026-12-11 after the contact fault on bus A (see *Open hardware questions* in
 `CLAUDE.md`) took several manual swaps to locate. The popup has five pages: prepare (module and IMUs on the table),
-move the USB cable from the power bank to the PC (each with a schematic drawing), the automatic checks, the wiggle
-test, and the result.
+move the USB cable from the power bank to the PC (each with a schematic drawing), the checks, the wiggle test, and
+the result. Nothing runs or moves on by itself (the operator's request, 2026-12-11): *Open the port* connects and runs
+only the USB check; every other check runs when its own *Run* button or the footer's *Run next check* is pressed, and
+then waits; a check can be run again; the page changes only on a button press. Checks that were never run are
+"skipped (not run)" in the report.
 
 | Check | What is done | Pass |
 |---|---|---|

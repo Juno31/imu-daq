@@ -33,7 +33,7 @@ figure.hd-fig { margin: 0; }
 .hd-foot .spacer { flex: 1; } .hd-foot .hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* results */
 .hd-checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-.hd-check { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 2px 8px; align-items: center; padding: 8px 10px; border: 1px solid var(--border);
+.hd-check { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto auto; gap: 2px 8px; align-items: center; padding: 8px 10px; border: 1px solid var(--border);
   border-radius: 9px; font-size: 13px; }
 .hd-check .hd-st { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; background: var(--surface-2); color: var(--text-3); }
 .hd-check.pass .hd-st { background: var(--ok-soft); color: var(--ok); }
@@ -45,7 +45,7 @@ figure.hd-fig { margin: 0; }
 .hd-check .hd-title { font-weight: 600; }
 .hd-check .hd-word { font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--text-3); }
 .hd-check.pass .hd-word { color: var(--ok); } .hd-check.warn .hd-word { color: var(--warn); } .hd-check.fail .hd-word { color: var(--bad); }
-.hd-check .hd-more { grid-column: 2 / 4; font-size: 12.5px; color: var(--text-2); line-height: 1.45; }
+.hd-check .hd-more { grid-column: 2 / -1; font-size: 12.5px; color: var(--text-2); line-height: 1.45; }
 .hd-check .hd-more:empty { display: none; }
 .hd-items { display: flex; flex-wrap: wrap; gap: 4px 6px; margin: 4px 0 0; padding: 0; list-style: none; }
 .hd-items li { margin: 0; padding: 2px 8px; border-radius: 999px; font-size: 12px; background: var(--surface-2); color: var(--text-2); }
@@ -91,3 +91,6 @@ figure.hd-fig { margin: 0; }
 .cx-card > h2 { flex-wrap: nowrap; white-space: nowrap; }
 .cx-card > h2 > .btn, .cx-card > h2 > .pill { flex: none; white-space: nowrap; }
 .cx-card > h2 > #connScan { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hd-check .hd-run { width: 92px; justify-content: center; }      /* fixed: "Run" and "Run again" take the same space */
+.hd-check.next { border-color: var(--accent); }                   /* the check the footer's "Run next check" runs */
+.hd-check .hd-word { min-width: 62px; text-align: right; }

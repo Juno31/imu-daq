@@ -778,6 +778,7 @@
           <ol>
             <li>Unplug the USB cable from the power bank.</li>
             <li>Plug that end into a USB port of this PC. The cable must have data wires (a charge-only cable shows no port).</li>
+            <li>Press Open the port: the GUI connects to the Teensy and checks that it answers. Nothing else runs yet.</li>
           </ol>
           <p class="hd-cap">The module restarts when the cable is moved, and the WiFi or dongle link drops: that is expected. Close the Arduino Serial Monitor if it is open, it would hold the port.</p>
           <div class="hd-port"><span class="hd-dot" id="hdPortDot"></span><select id="hdPort" aria-label="Teensy USB port"></select></div>
@@ -786,8 +787,8 @@
       </div>
     </section>
     <section class="hd-page">
-      <h3>Automatic checks</h3>
-      <p class="hd-cap">Where a restart can cure a fault, the Teensy, the bridge or the dongle is restarted once and the check repeated. A check that passed only after a restart is shown as a warning with the restart named.</p>
+      <h3>Checks</h3>
+      <p class="hd-cap">Each check runs when you press its Run button, or Run next check below for the one framed in orange, and then waits for you. Where a restart can cure a fault, the Teensy, the bridge or the dongle is restarted once and the check repeated. A check that passed only after a restart is shown as a warning with the restart named.</p>
       <ul class="hd-checks" id="hdChecks"></ul>
     </section>
     <section class="hd-page">

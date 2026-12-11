@@ -1,6 +1,8 @@
 // Hardware diagnose over the Teensy's USB cable: the popup (2026-12-11). The server side is host/hwdiag.py; this file
 // only shows its state (GET /api/hwdiag, four times a second while the popup is open) and sends the buttons
-// (POST /api/hwdiag {action}). Five pages: prepare, connect the cable, automatic checks, wiggle test, result.
+// (POST /api/hwdiag {action}). Five pages: prepare, connect the cable, the checks, wiggle test, result.
+// Every check runs only when its button is pressed, and the popup changes page only when a button is pressed: the
+// operator asked for this on 2026-12-11 ("don't move onto next automatically. wait for manual button click").
 // The drawings are schematic (not to scale): the parts and cables are the ones of hardware/wiring.html.
 (() => {
   "use strict";
@@ -8,8 +10,8 @@
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const dlg = $("hwDiag");
   if (!dlg) return;
-  const PAGES = ["Prepare", "Connect USB", "Automatic checks", "Wiggle test", "Result"];
-  const WORD = { pass: "pass", warn: "check", fail: "fail", skip: "skipped", running: "running", pending: "waiting" };
+  const PAGES = ["Prepare", "Connect USB", "Checks", "Wiggle test", "Result"];
+  const WORD = { pass: "pass", warn: "check", fail: "fail", skip: "skipped", running: "running", pending: "not run" };
   const MARK = { pass: "✓", warn: "!", fail: "✕", skip: "–", running: "", pending: "" };
   let page = 0, D = null, timer = null, sig = "", busyBtn = false;
 
@@ -74,10 +76,16 @@
 
   // ---------------- rendering ----------------
   const stepOf = (id) => (D && D.steps.find((s) => s.id === id)) || { status: "pending", items: [], detail: "", advice: "", title: id };
-  function checkHtml(s) {
+  // run: a Run button in the row (page 3); its label is one of two words of the same width class, and the button has a
+  // fixed width, so a finished check does not move anything
+  function checkHtml(s, run) {
     const items = (s.items || []).map((i) => `<li class="${esc(i.status)}"><b>${esc(i.name)}</b> ${esc(i.text)}</li>`).join("");
-    return `<li class="hd-check ${esc(s.status)}"><span class="hd-st">${MARK[s.status] || ""}</span><span class="hd-title">${esc(s.title)}</span>` +
-      `<span class="hd-word">${WORD[s.status] || ""}</span><div class="hd-more">${esc(s.detail)}` +
+    const live = D && (D.phase === "running" || D.phase === "wiggle"), usbOk = stepOf("usb").status === "pass" || stepOf("usb").status === "warn";
+    const btn = run ? `<button class="btn small hd-run" data-step="${esc(s.id)}"${live || D.phase !== "ready" || (s.id !== "usb" && !usbOk) ? " disabled" : ""}>` +
+      `${s.status === "pending" ? "Run" : "Run again"}</button>` : "";
+    const isNext = run && D && D.next === s.id && D.phase === "ready";
+    return `<li class="hd-check ${esc(s.status)}${isNext ? " next" : ""}"><span class="hd-st">${MARK[s.status] || ""}</span><span class="hd-title">${esc(s.title)}</span>` +
+      `<span class="hd-word">${WORD[s.status] || ""}</span>${btn}<div class="hd-more">${esc(s.detail)}` +
       (items ? `<ul class="hd-items">${items}</ul>` : "") + (s.advice ? `<p class="hd-adv">${esc(s.advice)}</p>` : "") + `</div></li>`;
   }
   function show(p) {
@@ -103,7 +111,7 @@
       ? "Teensy found. Press Run the checks." : "Waiting for the Teensy to show up on USB (Windows needs a few seconds after plugging in).";
     // page 3: automatic checks
     const auto = D.steps.filter((s) => s.id !== "wiggle");
-    const h = auto.map(checkHtml).join("");
+    const h = auto.map((st) => checkHtml(st, true)).join("");
     if ($("hdChecks").dataset.h !== h) { $("hdChecks").dataset.h = h; $("hdChecks").innerHTML = h; }
     // page 4: wiggle
     const w = D.wiggle || {}, on = ph === "wiggle";
@@ -127,7 +135,7 @@
       : v === "warn" ? `Look at ${bad.length} point${bad.length === 1 ? "" : "s"} <small>no check failed, but not everything is clean</small>`
       : v === "fail" ? `${bad.filter((s) => s.status === "fail").length === 1 ? "1 check" : bad.filter((s) => s.status === "fail").length + " checks"} failed <small>the parts to look at are named below</small>`
       : "Not finished yet";
-    const rh = D.steps.slice().sort((a, b) => ["fail", "warn", "pass", "skip", "pending", "running"].indexOf(a.status) - ["fail", "warn", "pass", "skip", "pending", "running"].indexOf(b.status)).map(checkHtml).join("");
+    const rh = D.steps.slice().sort((a, b) => ["fail", "warn", "pass", "skip", "pending", "running"].indexOf(a.status) - ["fail", "warn", "pass", "skip", "pending", "running"].indexOf(b.status)).map((st) => checkHtml(st, false)).join("");
     if ($("hdResult").dataset.h !== rh) { $("hdResult").dataset.h = rh; $("hdResult").innerHTML = rh; }
     $("hdReport").textContent = D.report ? `Saved as ${D.report} in the data folder. The IMUs were restarted: run the spine calibration (step 3) again before recording.` : "";
     const prev = D.prev;
@@ -138,8 +146,12 @@
     const back = $("hdBack"), next = $("hdNext");
     back.disabled = page === 0 || page >= 2;
     let label = "Next", dis = false;
-    if (page === 1) { label = "Run the checks"; dis = !ports.length || !!D.busy || live; }
-    else if (page === 2) { label = "Next: wiggle test"; dis = ph === "running"; if (ph === "done" || ph === "error" || ph === "cancelled") label = "Result"; }
+    const nextAuto = D.next && D.next !== "wiggle";
+    if (page === 1) { label = "Open the port"; dis = !ports.length || !!D.busy || live; }
+    else if (page === 2) {                               // one check per press; then the wiggle test page, on a press too
+      label = ph === "running" || (ph === "ready" && nextAuto) ? "Run next check" : "Next: wiggle test"; dis = ph === "running";
+      if (ph === "done" || ph === "error" || ph === "cancelled") label = "Result";
+    }
     else if (page === 3) { label = "Finish"; dis = ph === "wiggle"; }
     else if (page === 4) { label = "Close"; }
     next.textContent = label; next.disabled = dis;
@@ -149,11 +161,7 @@
   async function poll() {
     try {
       D = await api();
-      // a run started in another tab, or the popup was reopened: go where the run is
-      if (D.phase === "running" && page < 2) show(2);
-      else if ((D.phase === "ready" || D.phase === "wiggle") && page < 2) show(2);
-      else if ((D.phase === "done" || D.phase === "error" || D.phase === "cancelled") && (page === 2 || page === 3) && sig !== D.phase) show(D.steps[0].status === "fail" || D.phase !== "done" ? 4 : page === 3 ? 4 : 2);
-      else render();
+      render();                                          // never a page change here: only a button press changes the page
       sig = D.phase;
     } catch (e) { say(`No answer from the server: ${e.message}`); }
   }
@@ -190,10 +198,18 @@
   $("hdNext").onclick = async () => {
     if (page === 0) show(1);
     else if (page === 1) { if (await act("start", { port: $("hdPort").value })) show(2); }
-    else if (page === 2) show(D && (D.phase === "ready" || D.phase === "wiggle") ? 3 : 4);
+    else if (page === 2) {
+      const ph = D && D.phase;
+      if (ph === "ready" && D.next && D.next !== "wiggle") await act("run", { step: D.next });
+      else show(ph === "ready" || ph === "wiggle" ? 3 : 4);
+    }
     else if (page === 3) { if (D && D.phase === "ready") await act("finish"); show(4); }
     else close();
   };
+  $("hdChecks").addEventListener("click", (e) => {   // a check's own Run / Run again button
+    const b = e.target.closest(".hd-run");
+    if (b && !b.disabled) act("run", { step: b.dataset.step });
+  });
   $("hdWiggleBtn").onclick = () => act(D && D.phase === "wiggle" ? "stop_wiggle" : "wiggle");
   $("hdRestore").onclick = () => act("restore");
   window.HwDiag = { open, close };
