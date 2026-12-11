@@ -33,6 +33,11 @@ body { font-family: var(--font); font-size: 14px; line-height: 1.45; text-render
 .viewhead .hint { font-size: 13px; }
 .brand { font-size: 16px; font-weight: 650; letter-spacing: -.015em; display: inline-flex; align-items: center; gap: 9px; }
 .brand .logo { display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--accent); transform: rotate(45deg); flex: none; }
+/* SIDLAB logo as the brand (2026-12-11; drawing: tools/logo/, file static/img/sidlab_logo.svg). The tagline of the
+   logo is drawn in the bar's text colour (white on dark, dark on light); the orange wordmark is the logo's own colour
+   in every theme. 27.5 px high = 118 px wide (the width the text brand had), inside the 122 px the lead block leaves next to the connection chip, so
+   the bar keeps its 58 px and the step strip its place. */
+.brand .brandlogo { display: block; height: 27.5px; width: auto; aspect-ratio: 644 / 150; flex: none; }
 .divider { font-size: 11px; letter-spacing: .08em; }
 
 /* ---------- form controls: one height, one radius ---------- */
