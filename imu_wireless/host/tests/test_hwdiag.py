@@ -15,6 +15,9 @@
   D10 bridge wires fail at first and pass after the bridge was restarted ('Z'): warning, the restart is listed; nothing
       through the dongle: the dongle is restarted ('Y') first
   D11 the board records by itself: the scan is refused, 'E' ends the recording, the scan then runs (warning item)
+  D13 nothing goes on by itself: after the start only "usb" has run, and the run waits; each "run" press runs exactly
+      one check (the next one, or a named one, also again); a press while a check runs is refused; a check before the
+      Teensy answered on USB is refused; checks never pressed are "skip" ("not run") in the report
   D12 Teensy restart ("#!T"): the helper waits for the new "@info"; a board that does not answer the scan is restarted
       once and the scan repeated
 
@@ -85,8 +88,12 @@ class Base(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def run_auto(self, timeout=60):
+        """Press every check's button in turn, as the operator would (each waits for its press since 2026-12-11)."""
         self.d.action({"action": "start", "port": "sim"})
-        self.assertTrue(wait_for(lambda: self.d.s["phase"] != "running", timeout), "the automatic checks did not finish")
+        self.assertTrue(wait_for(lambda: self.d.s["phase"] == "ready", 15), "the USB check did not finish")
+        while self.d.s["next"] and self.d.s["next"] != "wiggle":
+            self.d.action({"action": "run"})
+            self.assertTrue(wait_for(lambda: self.d.s["phase"] == "ready", timeout), "a check did not finish")
         return {st["id"]: st for st in self.d.snapshot()["steps"]}
 
     def finish(self):
@@ -109,7 +116,7 @@ class Healthy(Base):
         self.assertIn("power-on reset", self.item(st["power"], "switch A")["text"])
         self.assertEqual(self.d.snapshot()["restarts"], [])
         self.d.action({"action": "wiggle"})
-        self.assertTrue(wait_for(lambda: self.d.s["phase"] == "wiggle", 2))
+        self.assertEqual(self.d.s["phase"], "wiggle")
         self.assertTrue(wait_for(lambda: self.d.s["phase"] == "ready", 8))
         snap = self.finish()
         self.assertEqual(snap["verdict"], "pass", snap["steps"])
@@ -136,6 +143,45 @@ class Healthy(Base):
         self.assertTrue(wait_for(lambda: self.d.s["wiggle"]["runs"] == 2 and self.d.s["phase"] == "ready", 8))
         self.assertEqual(self.d._step("wiggle")["status"], "fail")
         self.assertEqual(self.finish()["verdict"], "fail")
+
+    def test_d13_one_check_per_press(self):
+        d = self.d
+        d.action({"action": "start", "port": "sim"})
+        self.assertTrue(wait_for(lambda: d.s["phase"] == "ready", 15))
+        time.sleep(2.0)                                           # nothing runs by itself
+        st = {x["id"]: x["status"] for x in d.snapshot()["steps"]}
+        self.assertEqual(st["usb"], "pass")
+        self.assertEqual([k for k, v in st.items() if v != "pending"], ["usb"], st)
+        self.assertEqual(d.s["next"], "firmware")
+        d.action({"action": "run"})                               # the next one only
+        with self.assertRaises(RuntimeError):                     # a second press while it runs
+            d.action({"action": "run"})
+        self.assertTrue(wait_for(lambda: d.s["phase"] == "ready", 10))
+        time.sleep(1.5)
+        st = {x["id"]: x["status"] for x in d.snapshot()["steps"]}
+        self.assertEqual(st["firmware"], "pass")
+        self.assertEqual(st["sd"], "pending")
+        self.assertEqual(d.s["next"], "sd")
+        d.action({"action": "run", "step": "scan"})               # a named one, out of order
+        self.assertTrue(wait_for(lambda: d.s["phase"] == "ready", 15))
+        self.assertEqual(d._step("scan")["status"], "pass")
+        self.assertEqual(d._step("sd")["status"], "pending")
+        d.action({"action": "run", "step": "firmware"})           # again
+        self.assertTrue(wait_for(lambda: d.s["phase"] == "ready", 10))
+        snap = self.finish()
+        st = {x["id"]: x for x in snap["steps"]}
+        self.assertEqual(st["sd"]["status"], "skip")
+        self.assertEqual(st["sd"]["detail"], "not run")
+        self.assertEqual(st["wiggle"]["status"], "skip")
+
+    def test_d13b_checks_need_usb_first(self):
+        d = self.d
+        with d.lock:                                              # an open run whose USB check failed
+            d.s = d._blank()
+            d.s.update(phase="ready", port="COM9")
+            d._step("usb")["status"] = "fail"
+        with self.assertRaises(RuntimeError):
+            d.action({"action": "run", "step": "scan"})
 
     def test_d5_refused_while_recording(self):
         self.app.start({"subject": "S1", "task": "t"})
@@ -278,6 +324,8 @@ class Healthy(Base):
 
     def test_d9_cancel(self):
         self.d.action({"action": "start", "port": "sim"})
+        self.assertTrue(wait_for(lambda: self.d.s["phase"] == "ready", 15))
+        self.d.action({"action": "run", "step": "stream"})
         time.sleep(1.0)
         self.d.action({"action": "cancel"})
         self.assertTrue(wait_for(lambda: self.d.s["phase"] == "cancelled", 5))

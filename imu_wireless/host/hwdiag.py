@@ -16,7 +16,10 @@ It uses only commands every firmware since 2.1 has ('i', 'k', '#Pa' / '#Pb', '#T
 SD card is written. The scan and the power-switch test restart the IMUs: their headings change, so the spine
 calibration (step 3) has to be done again afterwards. It is refused while a recording runs.
 
-Steps (App.hwdiag.start() runs them in a thread; the popup in static/hwdiag.js shows them):
+Steps (App.hwdiag.start() opens the port and runs "usb"; every other step runs only when the operator presses its
+button in the popup (static/hwdiag.js), and the run then waits for the next press: nothing goes on by itself. The
+operator asked for this on 2026-12-11 ("don't move onto next automatically. wait for manual button click"). Steps that
+were not run are "skip" in the report.
   usb       the Teensy answers on its USB port with "@info"
   firmware  its version against the sketch in this folder, why it last started, the buses at power-up
   sd        the SD card ("@stat sd=", free space)
@@ -109,7 +112,8 @@ class HwDiag:
         self.active = False                 # text lines are queued only while a run is on
         self.thread = None
         self.cancel = threading.Event()
-        self.user = queue.Queue()           # the popup's buttons: "wiggle", "finish"
+        self.user = queue.Queue()           # the popup's buttons: ("run", step id), ("finish", None), ("stop", None)
+        self.found = None                   # IMUs that answered the last scan (None = no scan run yet)
         self.sim_link = None                # (kind, addr) of the board simulator: stands in for the USB port
         self.link_factory = link_factory or linkmod.Link
         self.s = self._blank()
@@ -118,7 +122,8 @@ class HwDiag:
         return {"phase": "idle", "steps": [{"id": i, "title": t, "status": "pending", "detail": "", "advice": "", "items": []}
                                            for i, t in STEPS],
                 "events": [], "wiggle": {"left_s": 0, "total_s": WIGGLE_S, "runs": 0}, "verdict": None, "report": None,
-                "prev": None, "port": None, "error": None, "started": None, "restored": False, "restarts": []}
+                "prev": None, "port": None, "error": None, "started": None, "restored": False, "restarts": [],
+                "next": None, "current": None}
 
     # ---------------- what the popup sees ----------------
     def ports(self):
@@ -245,14 +250,23 @@ class HwDiag:
         act = b.get("action")
         if act == "start":
             return self.start(b)
-        if act in ("wiggle", "finish"):
-            if self.s["phase"] != "ready":
-                raise RuntimeError("not now: the automatic checks are still running" if self.s["phase"] == "running"
-                                   else "no diagnose run is waiting")
-            self.user.put(act)
+        if act in ("run", "wiggle", "finish"):
+            ph = self.s["phase"]
+            if ph != "ready":
+                raise RuntimeError("wait: a check is still running" if ph in ("running", "wiggle") else "no diagnose run is open")
+            if act == "finish":
+                self.user.put(("finish", None))
+                return {"ok": True}
+            sid = "wiggle" if act == "wiggle" else str(b.get("step") or self.s.get("next") or "")
+            if sid not in [i for i, _ in STEPS]:
+                raise ValueError("unknown check")
+            if sid != "usb" and self._step("usb")["status"] not in ("pass", "warn"):
+                raise RuntimeError("the Teensy does not answer on USB yet: run that check first")
+            self._phase("wiggle" if sid == "wiggle" else "running")   # at once, so a second press is refused
+            self.user.put(("run", sid))
             return {"ok": True}
         if act == "stop_wiggle":
-            self.user.put("stop")
+            self.user.put(("stop", None))
             return {"ok": True}
         if act == "cancel":
             self.cancel.set()
@@ -279,21 +293,62 @@ class HwDiag:
         return {"ok": True}
 
     # ---------------- the run ----------------
+    def _next_pending(self):
+        return next((st["id"] for st in self.s["steps"] if st["status"] == "pending"), None)
+
+    def _run_step(self, sid, port):
+        with self.lock:
+            self.s["current"] = sid
+        if sid == "usb":
+            self._usb(port)
+        elif sid == "firmware":
+            self._firmware()
+        elif sid == "sd":
+            self._sd()
+        elif sid == "scan":
+            self.found = self._scan()
+        elif sid == "stream":
+            self._stream(self._found())
+        elif sid == "power":
+            self._power(self._found())
+        elif sid == "bridge":
+            self._bridge()
+        elif sid == "wiggle":
+            self._wiggle()
+        with self.lock:
+            self.s["current"] = None
+            self.s["next"] = self._next_pending()
+            self.s["phase"] = "ready"
+
+    def _found(self):
+        """IMUs to measure: those that answered the scan, or (scan not run) those the board reports running."""
+        if self.found is not None:
+            return self.found
+        names = [p["name"] for p in parse_pods(self.app.info)]
+        ok = self.app.stat.get("ok", "")
+        return [n for i, n in enumerate(names) if ok[i:i + 1] == "1"]
+
     def _run(self, port, b):
         a = self.app
         try:
-            if self._usb(port):
-                self._firmware()
-                self._sd()
-                found = self._scan()
-                self._stream(found)
-                self._power(found)
-                self._bridge()
-                self._phase("ready")
-                self._wait_user()
-            else:
-                for sid, _ in STEPS[1:]:
-                    self._set(sid, "skip", "not run: the Teensy did not answer on USB")
+            self._run_step("usb", port)                     # the press of "Open the port" on the Connect USB page
+            end = time.time() + IDLE_END_S
+            while time.time() < end:                        # then one check per press, nothing by itself
+                if self.cancel.is_set():
+                    raise Cancelled()
+                try:
+                    act, sid = self.user.get(timeout=0.2)
+                except queue.Empty:
+                    continue
+                if act == "finish":
+                    break
+                if act == "run":
+                    self._set(sid, "running", "", "", [])
+                    self._run_step(sid, port)
+                    end = time.time() + IDLE_END_S
+            for st in self.s["steps"]:
+                if st["status"] == "pending":
+                    self._set(st["id"], "skip", "not run")
             self._finish("done")
         except Cancelled:
             for st in self.s["steps"]:
@@ -307,24 +362,6 @@ class HwDiag:
             self._finish("error")
         finally:
             self.active = False
-
-    def _wait_user(self):
-        end = time.time() + IDLE_END_S
-        while time.time() < end:
-            if self.cancel.is_set():
-                raise Cancelled()
-            try:
-                act = self.user.get(timeout=0.2)
-            except queue.Empty:
-                continue
-            if act == "wiggle":
-                self._wiggle()
-                self._phase("ready")
-                end = time.time() + IDLE_END_S
-            elif act == "finish":
-                break
-        if self._step("wiggle")["status"] == "pending":
-            self._set("wiggle", "skip", "not run")
 
     def _finish(self, phase):
         a = self.app
@@ -795,7 +832,6 @@ class HwDiag:
         pods = {p["name"]: p for p in parse_pods(a.info)}
         with self.lock:
             self.s["wiggle"].update(runs=self.s["wiggle"]["runs"] + 1, left_s=WIGGLE_S, total_s=WIGGLE_S)
-            self.s["phase"] = "wiggle"
             n0 = len(self.s["events"])
         self._set("wiggle", "running", f"watching for {WIGGLE_S} s")
         self._flush()
@@ -810,7 +846,7 @@ class HwDiag:
             with self.lock:
                 self.s["wiggle"]["left_s"] = max(0, round(WIGGLE_S - (time.time() - t0)))
             try:
-                if self.user.get_nowait() == "stop":
+                if self.user.get_nowait()[0] == "stop":
                     break
             except queue.Empty:
                 pass
