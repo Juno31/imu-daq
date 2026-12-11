@@ -31,6 +31,7 @@ sys.path.insert(0, HERE)
 import link as linkmod                    # noqa: E402
 import mag_compare                        # noqa: E402
 import linktest                           # noqa: E402
+import hwdiag                             # noqa: E402
 from gopro import GoProRig                # noqa: E402
 from delsys import Trigno                  # noqa: E402
 import mvc                                # noqa: E402
@@ -117,6 +118,8 @@ class App:
         self.dongle, self.dongle_seen, self.radio_up = {}, {}, None
         self.radio_hist = collections.deque(maxlen=7)     # (t, stream packets received, lost) from the dongle, ~6 s
         self.linktest = linktest.LinkTest(self, os.path.join(data_dir, "link_tests"))
+        # hardware diagnose over the Teensy's USB cable (hwdiag.py): guided bench check, saved in data/hw_diag
+        self.hwdiag = hwdiag.HwDiag(self, os.path.join(data_dir, "hw_diag"))
         self.names = []
         self.recent_t = collections.deque(maxlen=240)
         self.last_frame_pc = 0.0
@@ -576,6 +579,7 @@ class App:
             self.counters.append(row)
 
     def _on_text(self, text):
+        self.hwdiag.on_text(text)                             # hardware diagnose: reads the same lines while it runs
         if text.startswith("@"):
             head, kv = linkmod.parse_kv(text)
             with self.lock:
@@ -2595,6 +2599,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(APP.status())
             if path == "/api/boards":
                 return self._json({"wifi": APP.beacons.list(), "beacon_error": APP.beacons.error, "usb": linkmod.list_ports()})
+            if path == "/api/hwdiag":                  # hardware diagnose popup: steps, results, Teensy ports
+                return self._json(APP.hwdiag.snapshot())
             if path == "/api/linktest/history":
                 return self._json({"tests": APP.linktest.history()})
             if path == "/api/spine_cal":
@@ -2731,6 +2737,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(APP.dongle_cmd(b))
             if path == "/api/linktest":                # measure the link for some seconds (linktest.py)
                 return self._json(APP.linktest.start(b.get("seconds", 30), b.get("extras"), b.get("label", "")))
+            if path == "/api/hwdiag":                  # {action: start (port) | wiggle | stop_wiggle | finish | cancel | restore | reset}
+                return self._json(APP.hwdiag.action(b))
             if path == "/api/reset":                   # hardware resets (firmware 2.1 '#' commands, bridge 'Z')
                 return self._json(APP.reset(b))
             if path == "/api/gopro":                   # Settings drawer: Record video / Download after stop / Require
@@ -3012,6 +3020,7 @@ def main():
         sim_board.start_background(a.sim_drop, a.sim_port, faults=[f for f in a.sim_fault.split(",") if f], jig=a.sim_jig,
                                    dongle=a.sim_dongle)
         sim_link = ("dongle" if a.sim_dongle else "wifi", ("tcp:" if a.sim_dongle else "") + f"127.0.0.1:{a.sim_port}")
+        APP.hwdiag.sim_link = sim_link               # the simulator stands in for the USB cable
         if APP.imu_on:
             APP.connect(*sim_link, remember=False)
         else:
