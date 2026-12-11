@@ -13,6 +13,7 @@
 <link rel="stylesheet" href="/static/wl.css">
 <link rel="stylesheet" href="/static/ui.css">
 <link rel="stylesheet" href="/static/mvc.css">
+<link rel="stylesheet" href="/static/hwdiag.css">
 </head>
 <body data-route="connect">
 <!-- Layout follows the IMU DAQ GUI (host/static/index.html): step strip in the top bar, one view per step,
@@ -200,6 +201,7 @@
       <section class="card stepcard cx-card">
         <h2>Connection check · live pin-out <span class="pill" id="connPill">—</span><span class="spacer"></span>
           <span class="hint" id="connScan"></span>
+          <button class="btn small" id="btnHwDiag" title="Guided bench check with the Teensy on this PC's USB: muxes, IMUs, I2C errors, power switches, SD card, bridge wires and a cable wiggle test"><i class="ic ic-target" aria-hidden="true"></i>Hardware diagnose</button>
           <button class="btn small" id="btnConnScan" title="Restart the IMUs: each one reports OK or why not (r)"><i class="ic ic-refresh" aria-hidden="true"></i>Re-scan IMUs</button></h2>
         <div class="ctiles" id="connTiles"></div>
         <div class="cx-grid">
@@ -747,11 +749,81 @@
   </section>
 </template>
 
+<!-- Hardware diagnose over the Teensy's USB cable (hwdiag.js, host/hwdiag.py): five pages in one dialog of fixed size -->
+<dialog class="hd-dialog" id="hwDiag" aria-labelledby="hdTitle">
+  <div class="hd-head"><h2 id="hdTitle">Hardware diagnose · Teensy on USB</h2><span class="spacer"></span>
+    <button class="btn small ghost iconly" id="hdClose" title="Close (Esc)" aria-label="Close"><i class="ic ic-x" aria-hidden="true"></i></button></div>
+  <ol class="hd-steps" id="hdSteps"></ol>
+  <div class="hd-body">
+    <section class="hd-page">
+      <div class="hd-two">
+        <figure class="hd-fig"><div id="hdFigBench"></div><figcaption>Schematic, not to scale.</figcaption></figure>
+        <div>
+          <h3>Before you start</h3>
+          <p class="hd-note">Not during a session. The checks restart the IMUs, so their headings change and the spine calibration (step 3) has to be done again afterwards.</p>
+          <ol>
+            <li>Take the body module and the six IMUs off the participant and lay them on the table.</li>
+            <li>Leave every cable plugged in as in a session: both mux leads, the six IMU cables, the SD card.</li>
+            <li>Keep the power bank at hand: the next page moves its cable to this PC.</li>
+          </ol>
+          <p class="hd-cap">Takes about two minutes. Nothing is recorded and nothing is written to the SD card. The result is saved in the data folder (hw_diag).</p>
+        </div>
+      </div>
+    </section>
+    <section class="hd-page">
+      <div class="hd-two">
+        <figure class="hd-fig"><div id="hdFigUsb"></div><figcaption>The Teensy end of the cable stays where it is.</figcaption></figure>
+        <div>
+          <h3>Connect the Teensy to this PC</h3>
+          <ol>
+            <li>Unplug the USB cable from the power bank.</li>
+            <li>Plug that end into a USB port of this PC. The cable must have data wires (a charge-only cable shows no port).</li>
+          </ol>
+          <p class="hd-cap">The module restarts when the cable is moved, and the WiFi or dongle link drops: that is expected. Close the Arduino Serial Monitor if it is open, it would hold the port.</p>
+          <div class="hd-port"><span class="hd-dot" id="hdPortDot"></span><select id="hdPort" aria-label="Teensy USB port"></select></div>
+          <p class="hd-cap" id="hdPortText"></p>
+        </div>
+      </div>
+    </section>
+    <section class="hd-page">
+      <h3>Automatic checks</h3>
+      <p class="hd-cap">Where a restart can cure a fault, the Teensy, the bridge or the dongle is restarted once and the check repeated. A check that passed only after a restart is shown as a warning with the restart named.</p>
+      <ul class="hd-checks" id="hdChecks"></ul>
+    </section>
+    <section class="hd-page">
+      <div class="hd-two">
+        <figure class="hd-fig"><div id="hdFigWiggle"></div><figcaption>1 lead A and its plugs · 2 lead B · 3 IMU cables of mux A · 4 IMU cables of mux B · 5 USB plug</figcaption></figure>
+        <div>
+          <h3>Wiggle test</h3>
+          <ol>
+            <li>Press Start, then bend and gently pull each cable and plug in the order 1 to 5, a few seconds each.</li>
+            <li>Watch the list: a loss names the part the moment you touch it.</li>
+            <li>Run it again for one cable alone to confirm.</li>
+          </ol>
+          <div class="hd-timer"><span class="hd-count" id="hdCount">30</span><div class="hd-bar"><i id="hdBar"></i></div>
+            <button class="btn" id="hdWiggleBtn"><i class="ic ic-play" aria-hidden="true"></i>Start 30 s</button></div>
+          <p class="hd-cap" id="hdWiggleState"></p>
+          <ul class="hd-events" id="hdEvents"></ul>
+        </div>
+      </div>
+    </section>
+    <section class="hd-page">
+      <div class="hd-verdict" id="hdVerdict"></div>
+      <ul class="hd-checks" id="hdResult"></ul>
+      <p class="hd-cap" id="hdReport"></p>
+      <p class="hd-cap">When you are done: plug the USB cable back into the power bank, wait for the module to start, then reconnect.
+        <button class="btn small" id="hdRestore">Reconnect</button></p>
+    </section>
+  </div>
+  <div class="hd-foot"><span class="hint" id="hdMsg"></span><span class="spacer"></span>
+    <button class="btn ghost" id="hdBack">Back</button><button class="btn primary" id="hdNext">Next</button></div>
+</dialog>
 <script src="/static/stream.js"></script>
 <script src="/static/flownav.js"></script>
 <script src="/static/headingbar.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/connections.js"></script>
 <script src="/static/mvc.js"></script>
+<script src="/static/hwdiag.js"></script>
 </body>
 </html>

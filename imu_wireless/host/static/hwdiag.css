@@ -1,0 +1,93 @@
+/* Hardware diagnose popup (hwdiag.js). The dialog has one fixed size, so nothing moves between its pages or when
+   results arrive; only its own body scrolls. Colours are the theme's tokens. */
+.hd-dialog { width: min(940px, 94vw); height: min(700px, 92vh); padding: 0; border: 1px solid var(--border-strong); border-radius: 14px;
+  background: var(--surface); color: var(--text); box-shadow: 0 24px 80px rgba(0, 0, 0, .35); overflow: hidden; }
+.hd-dialog::backdrop { background: rgba(0, 0, 0, .45); }
+.hd-dialog[open] { display: grid; grid-template-rows: auto auto 1fr auto; }
+.hd-head { display: flex; align-items: center; gap: 10px; padding: 14px 18px 10px; }
+.hd-head h2 { margin: 0; font-size: 16px; font-weight: 650; }
+.hd-head .spacer { flex: 1; }
+.hd-steps { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; padding: 0 18px 12px; border-bottom: 1px solid var(--border); list-style: none; margin: 0; }
+.hd-steps li { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 12px; color: var(--text-3); white-space: nowrap; overflow: hidden; }
+.hd-steps li b { flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 650;
+  background: var(--surface-2); color: var(--text-3); }
+.hd-steps li.cur { color: var(--text); } .hd-steps li.cur b { background: var(--accent); color: var(--on-accent); }
+.hd-steps li.was b { background: var(--ok-soft); color: var(--ok); }
+.hd-body { overflow: auto; padding: 16px 18px; }
+.hd-page { display: none; } .hd-page.on { display: block; }
+.hd-two { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+@media (max-width: 760px) { .hd-two { grid-template-columns: 1fr; } }
+.hd-fig { border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); padding: 6px; }
+.hd-fig svg { display: block; width: 100%; height: auto; }
+.hd-fig figcaption, .hd-cap { font-size: 12px; color: var(--text-3); padding: 4px 6px 2px; }
+figure.hd-fig { margin: 0; }
+.hd-page h3 { margin: 0 0 8px; font-size: 14px; font-weight: 650; }
+.hd-page ol, .hd-page ul.hd-list { margin: 0 0 10px; padding-left: 20px; font-size: 13px; line-height: 1.5; }
+.hd-page li + li { margin-top: 4px; }
+.hd-note { font-size: 12.5px; line-height: 1.45; padding: 8px 10px; border-radius: 8px; background: var(--warn-soft); color: var(--text); margin: 0 0 10px; }
+.hd-port { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; min-height: 34px; }
+.hd-port select { flex: 1; min-width: 0; }
+.hd-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--idle); }
+.hd-dot.ok { background: var(--ok); } .hd-dot.bad { background: var(--bad); }
+.hd-foot { display: flex; align-items: center; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--border); }
+.hd-foot .spacer { flex: 1; } .hd-foot .hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* results */
+.hd-checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.hd-check { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 2px 8px; align-items: center; padding: 8px 10px; border: 1px solid var(--border);
+  border-radius: 9px; font-size: 13px; }
+.hd-check .hd-st { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; background: var(--surface-2); color: var(--text-3); }
+.hd-check.pass .hd-st { background: var(--ok-soft); color: var(--ok); }
+.hd-check.warn .hd-st { background: var(--warn-soft); color: var(--warn); }
+.hd-check.fail .hd-st { background: var(--bad-soft); color: var(--bad); }
+.hd-check.running .hd-st { border: 2px solid var(--accent); border-right-color: transparent; background: none; animation: hdSpin .8s linear infinite; }
+@keyframes hdSpin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .hd-check.running .hd-st { animation: none; } }
+.hd-check .hd-title { font-weight: 600; }
+.hd-check .hd-word { font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--text-3); }
+.hd-check.pass .hd-word { color: var(--ok); } .hd-check.warn .hd-word { color: var(--warn); } .hd-check.fail .hd-word { color: var(--bad); }
+.hd-check .hd-more { grid-column: 2 / 4; font-size: 12.5px; color: var(--text-2); line-height: 1.45; }
+.hd-check .hd-more:empty { display: none; }
+.hd-items { display: flex; flex-wrap: wrap; gap: 4px 6px; margin: 4px 0 0; padding: 0; list-style: none; }
+.hd-items li { margin: 0; padding: 2px 8px; border-radius: 999px; font-size: 12px; background: var(--surface-2); color: var(--text-2); }
+.hd-items li b { font-weight: 650; color: var(--text); }
+.hd-items li.pass b { color: var(--ok); } .hd-items li.warn { background: var(--warn-soft); } .hd-items li.fail { background: var(--bad-soft); }
+.hd-items li.warn b { color: var(--warn); } .hd-items li.fail b { color: var(--bad); }
+.hd-adv { margin: 6px 0 0; padding: 6px 9px; border-left: 3px solid var(--warn); background: var(--surface-2); border-radius: 0 6px 6px 0; font-size: 12.5px; color: var(--text); }
+.hd-check.fail .hd-adv { border-left-color: var(--bad); }
+/* wiggle */
+.hd-timer { display: flex; align-items: center; gap: 12px; margin: 10px 0; min-height: 40px; }
+.hd-count { font-family: "Geist Mono", ui-monospace, monospace; font-size: 26px; font-weight: 600; width: 3.2ch; text-align: right; }
+.hd-bar { flex: 1; height: 8px; border-radius: 4px; background: var(--surface-2); overflow: hidden; }
+.hd-bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .25s linear; }
+.hd-events { list-style: none; margin: 0; padding: 0; height: 170px; overflow: auto; border: 1px solid var(--border); border-radius: 9px; font-size: 12.5px; }
+.hd-events li { display: grid; grid-template-columns: 5.5ch minmax(0, 1fr); gap: 8px; padding: 5px 9px; margin: 0; border-bottom: 1px solid var(--border); }
+.hd-events li:last-child { border-bottom: 0; }
+.hd-events li time { font-family: "Geist Mono", ui-monospace, monospace; color: var(--text-3); }
+.hd-events li span b { color: var(--bad); font-weight: 650; }
+.hd-events li.warn span b { color: var(--warn); }
+.hd-events .hd-empty { display: block; color: var(--text-3); padding: 10px; }
+.hd-verdict { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; margin: 0 0 12px; font-size: 14px; font-weight: 600; background: var(--surface-2); }
+.hd-verdict.pass { background: var(--ok-soft); color: var(--ok); } .hd-verdict.warn { background: var(--warn-soft); color: var(--warn); }
+.hd-verdict.fail { background: var(--bad-soft); color: var(--bad); }
+.hd-verdict small { font-weight: 400; color: var(--text-2); font-size: 12.5px; }
+/* drawings */
+.hd-svg text { font-family: inherit; font-size: 11px; fill: var(--text-2); }
+.hd-svg .t-b { font-weight: 650; fill: var(--text); }
+.hd-svg .box { fill: var(--surface); stroke: var(--border-strong); stroke-width: 1.4; }
+.hd-svg .teensy { fill: var(--ok-soft); stroke: var(--ok); }
+.hd-svg .wire { fill: none; stroke: var(--text-3); stroke-width: 2; stroke-linecap: round; }
+.hd-svg .usb { fill: none; stroke: var(--accent); stroke-width: 3.5; stroke-linecap: round; }
+.hd-svg .gone { fill: none; stroke: var(--text-3); stroke-width: 2; stroke-dasharray: 4 5; stroke-linecap: round; }
+.hd-svg .num { fill: var(--accent); } .hd-svg .numt { fill: var(--on-accent); font-weight: 700; font-size: 11px; text-anchor: middle; }
+.hd-svg .table { stroke: var(--border-strong); stroke-width: 2; }
+.hd-svg .hl { fill: none; stroke: var(--accent); stroke-width: 2; stroke-dasharray: 3 4; }
+.hd-foot .btn { width: 168px; justify-content: center; }      /* fixed widths: the labels change, the buttons stay put */
+.hd-foot .btn.ghost { width: 90px; }
+.hd-foot .btn.primary { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+.hd-foot .btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, #000); }
+/* Connection check header: with the Hardware diagnose button next to Re-scan, the long status text ("no IMU scan
+   seen since connecting ...") wrapped the row at 1366 px and pushed the card down 36 px (seen 2026-12-11). The row
+   stays on one line; the status text is the part that shortens. */
+.cx-card > h2 { flex-wrap: nowrap; white-space: nowrap; }
+.cx-card > h2 > .btn, .cx-card > h2 > .pill { flex: none; white-space: nowrap; }
+.cx-card > h2 > #connScan { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

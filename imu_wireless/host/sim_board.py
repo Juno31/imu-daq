@@ -11,6 +11,8 @@
         tx            Teensy TX2 -> XIAO RX wire broken     rx              XIAO TX -> Teensy RX2 wire broken
         stuck:<name>  IMU hangs until its RST pulse (#Ln) or a power cycle    stuckbus:A / B  bus hangs until #Pa / #Pb
         sdalow:A / B  a device holds SDA low: freed by the SCL-clock bus recovery (#Ra / #Rb)
+        flaky:<name>  that IMU drops out for 0.3 s every 8 s, the mux answering and the IMU not (a loose IMU cable; for the
+                      wiggle test of the hardware diagnose)       nopwr:A / B   the bus power switch does not cut the supply
         oldfw         firmware before 2.3: no "#Fnnn" (fetch an SD file by number), only 'D' (the last closed file)
 
 Six IMUs (T1 T7 T12 L3 L5 S2): 8 s standing still, then 8 s bending forward (with a little side bend and twist). Commands as the firmware:
@@ -218,6 +220,11 @@ class Sim:
             self.reset_line("pwr", bus, "on", "-", "1")
             for i in range(3 * k, 3 * k + 3):
                 self.later(0.5 + 0.02 * i, lambda i=i: self.pod(i, self.native(i)))
+                # firmware 2.7: the BNO085's own reset cause after a start that cost the heading (1 = power-on reset;
+                # "nopwr": the switch did not cut the supply, the IMU only saw the reset command = 2)
+                if self.native(i) == "ok":
+                    self.later(0.6 + 0.02 * i, lambda i=i: self.say(
+                        f"@imuid {NAMES[i]} cause={2 if f'nopwr:{bus}' in self.faults else 1} sw=3.2.7"))
         self.later(0.32, on)
 
     def reboot(self, by, bridge=False):
@@ -538,6 +545,10 @@ class Sim:
                           if self.dongle else "")).encode())
         if self.dongle:
             self.dongle_status()
+        for i, n in enumerate(NAMES):                      # "flaky:<name>": a loose IMU cable (see the top of this file)
+            if f"flaky:{n}" in self.faults and self.ok[i] and int(time.perf_counter() - self.t0) % 8 == 5:
+                threading.Thread(target=self.lose, args=(i, "i2c"), daemon=True,      # lose() takes the lock held here
+                                 kwargs={"kept": True, "down_ms": 300, "extra": " nomux=0 noimu=3 errs=3"}).start()
 
     # ---------------- commands ----------------
     def cmd(self, c):
@@ -579,6 +590,18 @@ class Sim:
                 self.say(f"# {n}: {text}")
                 self.say(f"@pod {n} bus={bus} ch={ch} addr={'4A' if st in ('ok', 'nostart', 'lost') else '-'} state={st}")
             self.info()
+        elif c == "k":                                     # as scanMuxes(): what answers on every mux channel, then the IMUs start again
+            if self.recording:
+                return self.say("# scan: not while recording")
+            for k, bus in enumerate("AB"):
+                if f"bus{bus}" in self.faults:
+                    self.say(f"@scan bus={bus} mux=none")
+                    continue
+                chs = " ".join(f"ch{c}={'4A' if c < 3 and f'imu:{NAMES[3 * k + c]}' not in self.faults else '-'}" for c in range(4))
+                self.say(f"@scan bus={bus} mux=ok {chs}")
+            for i in range(len(NAMES)):
+                self.state[i], self.ok[i] = "starting", 0
+                self.later(0.4 + 0.05 * i, lambda i=i: self.pod(i, self.native(i)))
         elif c == "S":
             if self.recording:
                 self.say(f"@rec already file={self.trial}")

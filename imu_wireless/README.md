@@ -348,6 +348,50 @@ recording with every IMU excluded is refused. A Delsys sensor slot that is paire
 (`conj(offset) · q`) once a jig alignment exists, so boards that sit parallel read the same; the header says which
 frame is shown. Display only, the recorded quaternions are unchanged.
 
+### Hardware diagnose (Teensy on USB)
+
+*Hardware diagnose* (Connection check card, step 1) opens a popup that leads through a bench check of the body
+module with the Teensy plugged into the lab PC, so no radio is between the PC and the board (`host/hwdiag.py`,
+`static/hwdiag.js`). It was added on 2026-12-11 after the contact fault on bus A (see *Open hardware questions* in
+`CLAUDE.md`) took several manual swaps to locate. The popup has five pages: prepare (module and IMUs on the table),
+move the USB cable from the power bank to the PC (each with a schematic drawing), the automatic checks, the wiggle
+test, and the result.
+
+| Check | What is done | Pass |
+|---|---|---|
+| Teensy on USB | the port is opened and `@info` awaited for 10 s | the firmware answers |
+| Firmware and start-up | version against `FW_VERSION` of the sketch in this folder, `srsr`, `boot_bus` | not older than the sketch; not started by the watchdog; both buses idle at power-up |
+| SD card | `@stat sd=`, `free_mb` (no file is written) | card found, at least 500 MB free |
+| Muxes and IMUs | `k` (scan): every mux at 0x70, every channel of the pod list | each mux answers, a BNO085 at 0x4A / 0x4B behind each channel in use, nothing on the others |
+| Data rate and I2C errors | 5 s of `@stat` after the IMUs started again | each IMU at least 90 % of the frame rate; no I2C error, no missed frame tick |
+| Bus power switches | `#Pa`, `#Pb` where `@info bus_pwr` has them | the IMUs of the bus start again within 25 s (their reset cause, `@imuid`, is shown but not judged) |
+| Serial wires to the XIAO | a second connection over the radio link used last (WiFi or dongle) while USB stays connected | the Teensy's lines arrive through the bridge (TX2, pin 8); a command sent through the bridge raises `@pong rx=` (RX2, pin 7) |
+| Cable wiggle test | 30 s (repeatable) in which the operator bends every cable; every `@pod` loss, I2C error, `@vdip`, Teensy restart and USB drop is listed as it happens | no event |
+
+A failed check names the part to look at: "mux does not answer" points to the Teensy → mux lead and the Teensy
+pins of that bus, "nothing behind channel n" to that IMU's cable, and in the wiggle test the firmware's `nomux` /
+`noimu` counts (firmware 2.7) say whether the mux or the IMU stopped answering. The numbers 90 %, 5 s, 500 MB and
+30 s are lab choices without a literature source. The result is saved as `data/hw_diag/hwdiag_<time>.json`, and
+*Reconnect* on the last page goes back to the WiFi or dongle link once the cable is back on the power bank.
+
+**Restarts:** where a restart can cure what a check found, the diagnose does it itself, once, and repeats the check:
+the Teensy (`#!T`) when it is silent on USB, does not answer the scan or not every IMU starts after it; the bridge
+(`Z` restart) when its serial wires pass no data; the dongle (`Y` restart) when nothing arrives through it. A board
+that records by itself is first told to end (`E`). A check that passed only after a restart is a warning, and the
+restart is listed with it and in the report (`restarts`). A bridge that is not reached over WiFi cannot be restarted
+from the PC; the popup then says to unplug the USB cable for a few seconds.
+
+Limits: the power-switch check shows that the firmware cycled the bus and the IMUs came back, not that the supply
+really dropped: on 2026-12-11 the lab board's IMUs reported "internal reset" after the whole module had lost its
+5 V, because the firmware sends each IMU a reset command at start, so the reset cause cannot confirm a power cut.
+The scan and the power-switch test restart the IMUs (new headings: do the spine calibration again), so the
+diagnose is refused while a recording, an SD fetch or a link test runs. The IMU and mux reset wires are only
+reported as set in the firmware, not tested. With the simulator (`--sim`) the simulator stands in for the USB port
+and the bridge check is skipped; `--sim-fault flaky:T7` gives the wiggle test something to find, `nopwr:A` a power
+switch that does not cut. **Checked on the simulator and in a browser only (2026-12-11). Not tested on the real
+board:** the USB run on the Teensy (also how the COM port comes back after the Teensy restart), the bridge check
+over the dongle, and the bridge and dongle restarts.
+
 ### Spine view
 
 The 3D spine model (Task recording panel, the Spine page, and the *Spine model* card in Data review) is posed from
