@@ -42,7 +42,7 @@ TIP = 2.5                          # pillar sticks out above the lid by this, ch
 R_OUT = 1.2
 # ---------------- snap socket for a gel ECG electrode (centre of the base, underneath) ----------------
 SNAP = True
-SNAP_HOLE = 4.1                    # plain hole for the stud head: 4.1 = test "c", printed and fits (final)
+SNAP_HOLE = 4.0                    # plain hole for the stud head: 4.0 printed and fits (final, user 2026-12-11); 4.1 (test "c") was wanted a bit tighter
 SNAP_HEAD = 4.0                    # electrode stud head diameter (standard ECG snap ~3.9-4.0; measure yours)
 SNAP_MOUTH = 3.5                   # mouth: narrower than the head -> the slotted rim flexes and the head clicks past
 SNAP_POCKET = 4.3                  # pocket above the mouth holds the head
